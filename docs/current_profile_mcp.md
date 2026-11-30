@@ -97,7 +97,9 @@ python3 -m pip install pytest && python3 -m pytest -q tests   # 전체 자동 �
 
 - `command`의 python은 2장에서 패키지를 설치한 그 python(가상환경이면 `cp_venv/bin/python`)이어야 합니다.
 - 작업공간을 특정 폴더로 고정하려면 `"environment": {"CP_WORKSPACE": "/절대경로/폴더"}`를 추가합니다.
-- 스크립트 실행 제한 시간(기본 60초)은 `"environment": {"MCP_SCRIPT_TIMEOUT_SEC": "120"}`으로 바꿀 수 있습니다.
+- 스크립트 실행 제한 시간(기본 300초 = 5분)은 `"environment": {"MCP_SCRIPT_TIMEOUT_SEC": "600"}`처럼 바꿀 수 있습니다.
+- opencode 쪽에도 MCP 호출 제한 시간이 있을 수 있습니다. MCP 서버 쪽 제한을 늘렸는데도 일정 시간(예: 60초)에서 끊기면,
+  opencode 설정의 MCP 서버 항목에 제한 시간 옵션(버전에 따라 `timeout` 등)이 있는지 사내 opencode 문서에서 확인하세요.
 - 설정 키 이름은 opencode 버전에 따라 다를 수 있습니다. 사내 opencode 문서의 MCP(local) 항목과 맞춰 보세요.
 - `MCP.py`를 고친 뒤에는 opencode를 재시작해야 반영됩니다. `scripts/` 안의 코드만 고쳤으면 재시작이 필요 없습니다.
 
@@ -255,9 +257,13 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 |---|---|
 | HSPICE PWL 10만 점 (`+` 이어쓰기 / 한 줄 / `.DATA`) 불러오기 | 약 0.4초 |
 | CSV/TXT 10만 줄 불러오기 | 약 0.5초 |
-| CSV 1천만 줄(320 MB) 불러오기 / 분석 / 저장 | 약 6초 / 11초 / 24초 |
+| CSV 1천만 줄(320 MB) 불러오기 | 약 5초 |
+| 1천만 점 분석 / 1ms 구간 최대 평균 포함 분석 | 약 1.6초 / 4.4초 |
+| 1천만 점 정렬(align) / 반복 / 그래프(HTML) | 약 1.7초 / 3초 / 1.2초 |
+| 1천만 점 CSV / HSPICE .inc 저장 | 약 7.5초 / 8.3초 |
 
-- 스크립트 한 번은 60초 제한입니다 (`MCP_SCRIPT_TIMEOUT_SEC`로 변경).
+- 스크립트 한 번은 300초(5분) 제한입니다 (`MCP_SCRIPT_TIMEOUT_SEC`로 변경). 위 시간은 테스트 머신 기준이라, 느린 서버나
+  네트워크 디스크에서는 몇 배 걸릴 수 있어서 여유 있게 잡았습니다.
 - 결과 하나당 최대 2천만 점입니다 (`CP_MAX_POINTS`로 변경). 넘으면 줄이는 방법을 안내하며 되묻습니다.
 - 1천만 점 CSV를 읽을 때 메모리를 약 2 GB 씁니다.
 - 작업공간 디스크가 차면 "디스크 공간 부족" 안내가 나옵니다. "지워줘"로 정리하거나 `CP_WORKSPACE`를 옮기세요.
@@ -273,7 +279,7 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 | "데이터 묶음(block)이 N개" | 시간이 처음 근처로 N−1번 되돌아가는 파일. 목록의 시간 범위를 보고 번호 / `all` / `concat` 선택 |
 | "전류 열을 하나로 정할 수 없습니다" / "PWL 소스가 여러 개" | 정상 동작. 에이전트가 목록을 보여주면 어느 것인지 답하면 됩니다 |
 | 값이 1000배 다름 | 단위 표기가 없어 A로 가정한 경우. warnings 확인 후 `current_unit='mA'`로 다시 불러오기 |
-| 60초 초과 | 파일을 직접 `python3 scripts/current_profile.py load --path=... --json`으로 실행해 시간 확인. 너무 크면 구간을 잘라서 사용 |
+| 제한 시간 초과 | 파일을 직접 `time python3 scripts/current_profile.py load --path=... --json`으로 실행해 시간 확인. `MCP_SCRIPT_TIMEOUT_SEC`를 늘리거나, 너무 크면 구간을 잘라서 사용. 정확히 60초쯤에서 끊기면 opencode 쪽 제한 시간 확인 |
 | `ModuleNotFoundError` | MCP 서버를 실행하는 python에 `requirements.txt` 설치 |
 
 ---

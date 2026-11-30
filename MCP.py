@@ -42,8 +42,9 @@ except ImportError:  # mcp 1.x
 # ═════════════════════════════════════════════════════════════════════════════
 BASE_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = BASE_DIR / "scripts"
-# 스크립트 한 번 실행 제한 시간 (기본 60초, 환경변수 MCP_SCRIPT_TIMEOUT_SEC로 변경)
-SCRIPT_TIMEOUT_SEC = int(os.environ.get("MCP_SCRIPT_TIMEOUT_SEC", "60"))
+# 스크립트 한 번 실행 제한 시간. 1천만 점 파형도 느린 서버에서 끝나도록 기본 300초(5분),
+# 환경변수 MCP_SCRIPT_TIMEOUT_SEC로 변경
+SCRIPT_TIMEOUT_SEC = int(os.environ.get("MCP_SCRIPT_TIMEOUT_SEC", "300"))
 # current profile 작업공간: CP_WORKSPACE(상대경로면 서버 시작 폴더 기준) 또는 '서버 시작 폴더/cp_workspace'.
 # opencode는 MCP 서버를 opencode를 실행한 폴더에서 띄우므로, 보통 그 프로젝트 폴더 아래에 생긴다.
 LAUNCH_DIR = Path.cwd()
@@ -130,7 +131,8 @@ def run_script(script: str, args: list, watch_dirs: Optional[list] = None) -> di
                               text=True, encoding="utf-8", errors="replace", timeout=SCRIPT_TIMEOUT_SEC, env=env)
     except subprocess.TimeoutExpired:
         raise ToolError(f"{script} 실행이 {SCRIPT_TIMEOUT_SEC}초를 넘어 중단했습니다. 파일이 너무 크거나 구간이 너무 길 수 있습니다. "
-                        "구간을 줄이거나(t_start/t_end), 간격을 키워(resample_dt) 다시 시도하세요.")
+                        "구간을 줄이거나(t_start/t_end), 간격을 키워(resample_dt) 다시 시도하세요. "
+                        "제한 시간은 MCP 서버 환경변수 MCP_SCRIPT_TIMEOUT_SEC(초)로 늘릴 수 있습니다.")
     if proc.stderr.strip():
         log.info("stderr(%s): %s", script, proc.stderr.strip()[-2000:])
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]

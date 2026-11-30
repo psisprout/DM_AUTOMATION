@@ -124,11 +124,14 @@ def cumint(t, i) -> np.ndarray:
     return c
 
 
-def cumint_at(t, i, c, tq):
-    """누적적분 C(tq)를 정확히 계산 (구간 선형 가정)."""
+def cumint_at(t, i, c, tq, dt=None):
+    """누적적분 C(tq)를 정확히 계산 (구간 선형 가정). dt: 균일 간격이면 넘겨서 위치를 산술로 찾음 (빠름)."""
     tq = np.asarray(tq, dtype=float)
     n = len(t)
-    k = np.clip(np.searchsorted(t, tq, side="right") - 1, 0, n - 2)
+    if dt:
+        k = np.clip(np.floor((tq - t[0]) / dt).astype(np.int64), 0, n - 2)
+    else:
+        k = np.clip(np.searchsorted(t, tq, side="right") - 1, 0, n - 2)
     h = t[k + 1] - t[k]
     slope = (i[k + 1] - i[k]) / h
     d = np.clip(tq, t[0], t[-1]) - t[k]
@@ -145,12 +148,13 @@ def window_mean(t, i, tq, w, c=None):
     """tq를 중심으로 폭 w의 이동평균 (범위 밖은 잘라서 평균)."""
     if c is None:
         c = cumint(t, i)
+    dt = uniform_dt(t)
     a = np.clip(tq - w / 2, t[0], t[-1])
     b = np.clip(tq + w / 2, t[0], t[-1])
     width = b - a
     out = np.interp(tq, t, i)
     ok = width > 0
-    out[ok] = (cumint_at(t, i, c, b[ok]) - cumint_at(t, i, c, a[ok])) / width[ok]
+    out[ok] = (cumint_at(t, i, c, b[ok], dt) - cumint_at(t, i, c, a[ok], dt)) / width[ok]
     return out
 
 
@@ -380,6 +384,12 @@ def wpercentile(t, i, q):
 
 
 def levels(t, i):
+    """idle 레벨(시간가중 5%)과 active 레벨(95%). 균일 간격이면 정렬 없이 O(n)으로."""
+    n = len(t)
+    if n >= 3 and uniform_dt(t) is not None:
+        ks = [int(round(q / 100 * (n - 1))) for q in (5, 95)]
+        part = np.partition(i, ks)
+        return float(part[ks[0]]), float(part[ks[1]])
     return wpercentile(t, i, 5), wpercentile(t, i, 95)
 
 
@@ -501,11 +511,12 @@ def window_extremes(t, i, w):
     if w > T:
         raise UserInputError(f"window({fmt_t(w)})가 분석 구간 길이({fmt_t(float(T))})보다 깁니다.")
     c = cumint(t, i)
+    dt = uniform_dt(t)
     cand = np.concatenate([t, t - w, [t[0], t[-1] - w]])
     cand = cand[(cand >= t[0]) & (cand <= t[-1] - w)]
     if len(cand) > 4 * MAX_POINTS:
         cand = cand[:: int(np.ceil(len(cand) / (4 * MAX_POINTS)))]
-    avg = (cumint_at(t, i, c, cand + w) - cumint_at(t, i, c, cand)) / w
+    avg = (cumint_at(t, i, c, cand + w, dt) - cumint_at(t, i, c, cand, dt)) / w
     kx, kn = int(np.argmax(avg)), int(np.argmin(avg))
     return {
         "length": fmt_t(w),

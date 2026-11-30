@@ -535,28 +535,18 @@ def cmd_export(a):
 
 
 def _write_table(out, t, i, sep, header, prefix=None, footer=()):
-    cols = {"p": np.full(len(t), prefix, dtype=object)} if prefix else {}
-    cols.update({"t": t, "i": i})
-    try:
-        import pandas as pd
-        with open(out, "w", encoding="utf-8", newline="\n") as fh:
-            for h in header:
-                fh.write(h + "\n")
-            df = pd.DataFrame(cols)
-            try:
-                df.to_csv(fh, sep=sep, header=False, index=False, float_format="%.12g", lineterminator="\n")
-            except TypeError:  # pandas < 1.5
-                df.to_csv(fh, sep=sep, header=False, index=False, float_format="%.12g", line_terminator="\n")
-            for f in footer:
-                fh.write(f + "\n")
-    except ImportError:
-        with open(out, "w", encoding="utf-8", newline="\n") as fh:
-            for h in header:
-                fh.write(h + "\n")
-            pre = f"{prefix}{sep}" if prefix else ""
-            np.savetxt(fh, np.column_stack([t, i]), fmt=f"{pre}%.12g{sep}%.12g")
-            for f in footer:
-                fh.write(f + "\n")
+    """빠른 텍스트 저장 (1천만 줄 ≈ 7초). 시간은 유효숫자 15자리, 전류는 12자리."""
+    pre = f"{prefix}{sep}" if prefix else ""
+    fmt = (pre + "{:.15g}" + sep + "{:.12g}").format
+    chunk = 500_000
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        for h in header:
+            fh.write(h + "\n")
+        for k in range(0, len(t), chunk):
+            fh.write("\n".join(map(fmt, t[k:k + chunk].tolist(), i[k:k + chunk].tolist())))
+            fh.write("\n")
+        for f in footer:
+            fh.write(f + "\n")
 
 
 def cmd_delete(a):
