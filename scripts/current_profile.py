@@ -455,10 +455,16 @@ def cmd_plot(a):
     notes = []
     if out.suffix.lower() in (".html", ".htm"):
         from cplib import viewer
+        ma = q_time(a.moving_average, "moving_average") if a.moving_average else None
+        if ma is not None and not ma > 0:
+            raise UserInputError("moving_average(이동평균 창 길이)는 0보다 커야 합니다.")
         notes = viewer.write_html(profs, out, a.title, set(names) if names else None, ts, te,
-                                  "stack" if a.separate else "overlay")
+                                  "stack" if a.separate else "overlay", ma, a.ma_raw)
         kind = "인터랙티브 HTML 그래프"
-        how = " 브라우저(Firefox/Chrome)로 열면 휠로 확대·축소, 드래그로 구간 확대, 오른쪽 목록에서 파형 켜기/끄기, A/B 커서를 쓸 수 있습니다."
+        how = (" 브라우저(Firefox/Chrome)로 열면 휠로 확대·축소, 드래그로 구간 확대, 오른쪽 목록에서 파형 켜기/끄기, A/B 커서, "
+               "위쪽 칸에서 이동평균 창 길이 바꾸기를 할 수 있습니다.")
+        if ma:
+            how += f" {fmt_t(ma)} 이동평균 선을 켜 둔 상태로 열립니다."
         if others:
             how += f" 작업공간의 다른 파형 {len(others)}개도 넣어 두었습니다 (처음엔 꺼져 있음)."
     else:
@@ -645,6 +651,8 @@ def build_parser():
     s = add("plot", "그래프 (기본: 인터랙티브 HTML)")
     s.add_argument("--names", nargs="*", default=[])
     s.add_argument("--all-profiles", action="store_true", help="작업공간의 다른 파형도 넣기 (처음엔 숨김)")
+    s.add_argument("--moving-average", help="처음부터 켜 둘 이동평균 창 길이 (예: 50us)")
+    s.add_argument("--ma-raw", choices=["dim", "show", "hide"], default="dim", help="이동평균을 켰을 때 원본 표시")
     s.add_argument("--t-start")
     s.add_argument("--t-end")
     s.add_argument("--separate", action="store_true")

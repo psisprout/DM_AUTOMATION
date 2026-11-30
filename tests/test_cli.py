@@ -96,7 +96,11 @@ def test_plot_html(files, tmp_path):
     r = run("plot", "--names", "meas", "--all-profiles", f"--output={out}", "--t-start=0.5ms", "--t-end=1ms", "--separate")
     d = _embedded(out)
     assert {t["name"]: t["visible"] for t in d["traces"]} == {"meas": True, "idle": False, "burst": False}
-    assert d["view"] == pytest.approx([0.5e-3, 1e-3]) and d["mode"] == "stack"
+    assert d["view"] == pytest.approx([0.5e-3, 1e-3]) and d["mode"] == "stack" and d["ma"] is None
+    out2 = tmp_path / "ma.html"
+    r = run("plot", "--names", "meas", f"--output={out2}", "--moving-average=50us", "--ma-raw=hide")
+    d = _embedded(out2)
+    assert d["ma"] == pytest.approx(50e-6) and d["ma_raw"] == "hide" and "이동평균" in r["summary"]
     r = run("plot", "--names", "meas", f"--output={out}", expect=2)
     assert r["needs_user_input"] and "overwrite" in r["error"]
 

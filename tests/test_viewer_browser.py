@@ -40,7 +40,10 @@ const { chromium } = require('playwright');
   await p.click('#legend li:nth-child(1)');
   await p.waitForTimeout(100);
   const view = await p.locator('#tblView').innerText();
-  console.log(JSON.stringify({ errs, r0, r1, cur, view }));
+  await p.fill('#maWin', '20us'); await p.press('#maWin', 'Enter'); await p.waitForTimeout(150);
+  const ma = { title: await p.locator('#maTitle').textContent(), tbl: await p.locator('#tblMA').innerText(),
+               on: await p.locator('#chkMA').isChecked() };
+  console.log(JSON.stringify({ errs, r0, r1, cur, view, ma }));
   await b.close();
 })();
 """
@@ -53,7 +56,7 @@ def test_viewer_in_browser(tmp_path):
     a = Profile("burst", t, np.where((t % 1e-4) < 2e-5, 0.15, 0.002))
     c = Profile("idle", t, np.full_like(t, 0.001))
     out = tmp_path / "v.html"
-    viewer.write_html([a, c], out)
+    viewer.write_html([a, c], out, ma=5e-6)
     js = tmp_path / "t.js"
     js.write_text(SCRIPT)
     p = subprocess.run([NODE, str(js), str(out)], capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
@@ -62,3 +65,4 @@ def test_viewer_in_browser(tmp_path):
     assert res["r0"] != res["r1"]                       # 휠 확대가 구간을 바꿈
     assert "A–B 평균" in res["cur"] and "burst" in res["cur"]
     assert "burst" not in res["view"] and "idle" in res["view"]   # 첫 파형을 끄면 표에서 빠짐
+    assert res["ma"]["on"] and res["ma"]["title"] == "이동평균 (창 20 us)" and "idle" in res["ma"]["tbl"]

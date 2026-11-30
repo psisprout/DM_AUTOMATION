@@ -531,6 +531,11 @@ def plot_current_profiles(
     t_start: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 시작. " + TIME_Q)] = None,
     t_end: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 끝. " + TIME_Q)] = None,
     separate: Annotated[bool, Field(description="true면 처음에 파형마다 위아래로 나눠 보기 (화면에서 바꿀 수 있음).")] = False,
+    moving_average: Annotated[Optional[Union[float, str]], Field(
+        description="처음부터 겹쳐 그릴 이동평균 창 길이 (예: '50us', '1ms'). 사용자가 이동평균을 말했을 때만. "
+                    "켜져 있는 모든 파형에 같은 색 굵은 선으로 그려지고, 화면에서 창 길이를 바로 바꿀 수 있다. " + TIME_Q)] = None,
+    moving_average_raw: Annotated[Literal["dim", "show", "hide"], Field(
+        description="이동평균을 켰을 때 원본 파형: dim=흐리게(기본), show=그대로, hide=숨김.")] = "dim",
     title: Annotated[Optional[str], Field(max_length=120, description="그래프 제목. 비우면 파형 이름들.")] = None,
     output_path: Annotated[Optional[str], Field(
         description="그래프를 저장할 절대경로. .html(인터랙티브, 기본) 또는 .png/.svg/.pdf(그림 한 장). "
@@ -541,12 +546,14 @@ def plot_current_profiles(
 
     HTML 한 파일에 데이터가 다 들어 있어 인터넷 없이 Firefox/Chrome으로 열립니다. 열면 할 수 있는 것:
     마우스 휠/드래그로 확대·축소, 이동, 오른쪽 목록에서 파형 켜기/끄기(더블클릭 = 그것만), 겹쳐/나눠 보기,
-    마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표, A/B 커서 구간의 Δt·평균, 다크 모드, PNG 저장.
+    마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표, A/B 커서 구간의 Δt·평균,
+    이동평균 선(창 길이를 화면에서 바로 바꿈, 보이는 구간의 이동평균 최대·최소 표), 다크 모드, PNG 저장.
     확대하면 그 구간의 원래 점으로 다시 그려서 spike가 사라지지 않습니다.
 
     언제 사용하나:
     - "그려줘", "그래프로 보여줘", "두 파형 겹쳐서 보여줘", "정렬 결과 확인하고 싶어", "1ms~2ms 확대해서 보여줘",
-      "작업공간에 있는 거 다 넣고 골라 볼 수 있게 해줘"(all_profiles=true).
+      "작업공간에 있는 거 다 넣고 골라 볼 수 있게 해줘"(all_profiles=true),
+      "50us 이동평균도 같이 그려줘"(moving_average='50us'). 이동평균을 보려고 transform으로 새 파형을 만들 필요는 없다.
 
     사용자에게 받아야 하는 값:
     - names(어떤 파형인지). all_profiles=true면 비워도 된다. 저장 경로는 선택 (말하지 않았으면 비움).
@@ -570,6 +577,8 @@ def plot_current_profiles(
         opt("title", title)
     if all_profiles:
         args.append("--all-profiles")
+    if moving_average is not None and str(moving_average).strip():
+        args += opt("moving-average", moving_average) + [f"--ma-raw={moving_average_raw}"]
     watch = None
     if output_path is not None and str(output_path).strip():
         dst = require_user_path(output_path, what="그래프를 저장할 파일")
