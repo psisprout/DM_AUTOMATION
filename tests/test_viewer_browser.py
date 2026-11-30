@@ -47,7 +47,9 @@ const { chromium } = require('playwright');
   const order = await p.locator('#legend li .nm').allInnerTexts();
   await p.fill('#ay0', '0'); await p.fill('#ay1', '0.2A'); await p.click('#btnAxApply'); await p.waitForTimeout(150);
   const ay1 = await p.inputValue('#ay1');
-  console.log(JSON.stringify({ errs, r0, r1, cur, view, ma, order, ay1 }));
+  await p.click('[data-tool=measure]'); await p.mouse.click(box.x + 400, box.y + 300); await p.waitForTimeout(100);
+  const meas = await p.evaluate(() => document.getElementById('btnClearCur').hidden === false);
+  console.log(JSON.stringify({ errs, r0, r1, cur, view, ma, order, ay1, meas }));
   await b.close();
 })();
 """
@@ -69,5 +71,5 @@ def test_viewer_in_browser(tmp_path):
     assert res["r0"] != res["r1"]                       # 휠 확대가 구간을 바꿈
     assert "A–B 평균" in res["cur"] and "burst" in res["cur"]
     assert "burst" not in res["view"] and "idle" in res["view"]   # 첫 파형을 끄면 표에서 빠짐
-    assert res["order"] == ["idle", "burst"] and res["ay1"] == "200mA"
+    assert res["order"] == ["idle", "burst"] and res["ay1"] == "200mA" and res["meas"]
     assert res["ma"]["on"] and res["ma"]["title"] == "이동평균 (창 20 us)" and "idle" in res["ma"]["tbl"]

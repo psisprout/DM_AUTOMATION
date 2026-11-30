@@ -65,7 +65,7 @@ label.chk { display: inline-flex; align-items: center; gap: 4px; color: var(--te
 .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .plot canvas:focus { outline: none; }
 .plot:focus-within { border-color: var(--axis); }
-.plot canvas.zoom { cursor: crosshair; } .plot canvas.pan { cursor: grab; } .plot canvas.cursor { cursor: col-resize; }
+.plot canvas.zoom { cursor: crosshair; } .plot canvas.pan { cursor: grab; } .plot canvas.cursor, .plot canvas.measure { cursor: col-resize; }
 .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); }
 .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); font-size: 12px; white-space: nowrap; z-index: 2; }
@@ -114,6 +114,7 @@ th { color: var(--text-secondary); font-weight: 500; }
       <button data-tool="zoom" class="on" title="드래그한 영역 확대 (Z)">영역 확대</button>
       <button data-tool="pan" title="드래그로 이동 (P, 또는 Space 누른 채 드래그)">이동</button>
       <button data-tool="cursor" title="클릭으로 커서 A/B 놓기 (C, 또는 마우스 위에서 A/B 키)">커서 A/B</button>
+      <button data-tool="measure" title="클릭한 시각에 값이 그래프 위에 고정 표시되는 측정 커서 (V, 또는 마우스 위에서 V 키). 캡처/PNG에 찍힘">측정 커서</button>
     </div>
     <button id="btnBack" title="이전 보기 (Backspace)">이전 보기</button>
     <button id="btnFit" title="전체 보기 (0, 더블클릭)">전체 보기</button>
@@ -182,6 +183,7 @@ th { color: var(--text-secondary); font-weight: 500; }
       <dt>이동</dt><dd>'이동' 도구로 드래그, 또는 Space를 누른 채 드래그 / 가운데 버튼 드래그. ← → 키.</dd>
       <dt>보기 되돌리기</dt><dd>더블클릭 또는 0 = 전체 보기, Backspace = 이전 보기.</dd>
       <dt>파형 고르기</dt><dd>오른쪽 목록 클릭 = 켜기/끄기, 더블클릭 = 그 파형만.</dd>
+      <dt>측정 커서</dt><dd>'측정 커서' 도구로 클릭하거나 그래프 위에서 V 키. 그 시각의 세로선과 각 파형 값(이동평균을 켜면 그 값도)이 그래프 안에 고정으로 그려져 PNG 저장·화면 캡처에 찍힙니다. 다시 클릭하면 옮겨지고, Esc 또는 '지우기'로 없앱니다.</dd>
       <dt>커서</dt><dd>'커서 A/B' 도구로 클릭(번갈아 A, B), 또는 그래프 위에서 A / B 키. Esc = 지우기. A–B 사이 평균·최대·최소와 Δt가 표에 나옵니다.</dd>
       <dt>이동평균</dt><dd>위의 '이동평균' 칸에 창 길이(예: 10us, 1ms)를 넣고 Enter. 켜져 있는 파형마다 같은 색의 굵은 선으로 겹쳐 그립니다. 각 시각 앞뒤로 창의 절반씩을 시간가중 평균합니다. M 키 = 켜기/끄기. 오른쪽 표에 보이는 구간의 이동평균 최대·최소와 그 시각이 나옵니다.</dd>
       <dt>숫자</dt><dd>'보이는 구간' 표 = 지금 화면 구간의 평균(시간가중)·최대·최소. 확대할 때마다 다시 계산됩니다.</dd>
@@ -354,7 +356,7 @@ th { color: var(--text-secondary); font-weight: 500; }
 
   // ── 상태 ───────────────────────────────────────────────────────────────
   const S = { x0: 0, x1: 1, y0: 0, y1: 1, autoY: true, mode: D.mode === 'stack' ? 'stack' : 'overlay', tool: 'zoom',
-    hover: null, curA: null, curB: null, nextCur: 'A', hist: [], band: null };
+    hover: null, curA: null, curB: null, meas: null, nextCur: 'A', hist: [], band: null };
   let L = null, dirty = false, sideDirty = true, lastHist = 0, spaceDown = false;
   const MA = { on: false, w: null, raw: 'dim' };
   function shade(hex, amt) {   // amt<0: 검정 쪽으로, amt>0: 흰색 쪽으로
@@ -499,6 +501,9 @@ th { color: var(--text-secondary); font-weight: 500; }
     ctx.textAlign = 'right'; ctx.fillText('시간 [' + tu[1] + ']', L.x + L.w, last.y + last.h + 21);
     if (L.direct) drawDirectLabels(L.panels[0]);
     drawCursors();
+    S._occ = [];
+    drawMeasure();
+    drawABBox();
     drawHover();
     if (S.band) {
       const b = S.band; ctx.fillStyle = css('--band'); ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1;
@@ -548,6 +553,87 @@ th { color: var(--text-secondary); font-weight: 500; }
       ctx.fillStyle = css('--text-primary'); ctx.fillRect(px - 8, top, 16, 15);
       ctx.fillStyle = css('--surface-1'); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '600 11px system-ui, sans-serif';
       ctx.fillText(k, px, top + 8);
+    }
+  }
+  function drawABBox() {   // Δt와 A–B 평균을 그래프 안에도 (캡처용), 다른 라벨과 겹치지 않는 높이로
+    if (S.curA === null || S.curB === null) return;
+    const top = L.panels[0].y, P1 = L.panels[L.panels.length - 1], bot = P1.y + P1.h;
+    const a = Math.min(S.curA, S.curB), b = Math.max(S.curA, S.curB);
+    const lines = [['', 'Δt ' + fT(b - a) + (b > a ? ' (' + fmtSI(1 / (b - a), 'Hz') + ')' : '')]];
+    for (const tr of visTr()) lines.push([tr, 'A–B 평균 ' + fI(meanBetween(tr, a, b))]);
+    const xm = Math.max(L.x + 4, Math.min(L.x + L.w - 4, (tx(a) + tx(b)) / 2));
+    const h = lines.length * 16 + 6;
+    const ys = [top + 20, bot - h - 24, (top + bot - h) / 2, top + (bot - top) * 0.25, top + (bot - top) * 0.6];
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const w = Math.max(...lines.map(([tr, t]) => ctx.measureText(t).width + (tr ? 18 : 0))) + 12;
+    const x0 = Math.max(L.x + 2, Math.min(L.x + L.w - w - 2, xm - w / 2));
+    const hit = (y) => (S._occ || []).some((r) => x0 < r.x + r.w && x0 + w > r.x && y < r.y + r.h && y + h > r.y);
+    labelBox(lines, xm, ys.find((y) => !hit(y)) ?? ys[0], 'center');
+  }
+  function labelBox(lines, x, y, align) {   // [[trace or '', text]] 를 바탕 상자에 그림. align: left|right|center
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const lh = 16, pad = 6, key = 14;
+    const w = Math.max(...lines.map(([tr, tx_]) => ctx.measureText(tx_).width + (tr ? key + 4 : 0))) + pad * 2;
+    const h = lines.length * lh + pad;
+    let x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+    x0 = Math.max(L.x + 2, Math.min(L.x + L.w - w - 2, x0));
+    ctx.fillStyle = css('--surface-1'); ctx.globalAlpha = 0.92; ctx.fillRect(x0, y, w, h); ctx.globalAlpha = 1;
+    ctx.strokeStyle = css('--axis'); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x0) + 0.5, Math.round(y) + 0.5, w, h);
+    lines.forEach(([tr, text], k) => {
+      const yy = y + pad / 2 + lh * k + lh / 2;
+      let xx = x0 + pad;
+      if (tr) {
+        ctx.strokeStyle = typeof tr === 'string' ? tr : color(tr); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + key, yy); ctx.stroke(); xx += key + 4;
+      }
+      ctx.fillStyle = css('--text-primary'); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, xx, yy);
+    });
+    return { x: x0, y, w, h };
+  }
+  function drawMeasure() {
+    if (S.meas === null) return;
+    const t = S.meas, px = Math.round(tx(t)) + 0.5;
+    if (px < L.x || px > L.x + L.w) return;
+    const top = L.panels[0].y, P1 = L.panels[L.panels.length - 1], bot = P1.y + P1.h;
+    ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bot); ctx.stroke();
+    const right = px < L.x + L.w * 0.7;
+    // 시각 라벨 (아래쪽, A/B 표시와 겹치지 않게)
+    ctx.font = '600 11.5px system-ui, sans-serif';
+    const tl = fT(t), tw = ctx.measureText(tl).width + 12;
+    const tx0 = Math.max(L.x, Math.min(L.x + L.w - tw, px - tw / 2));
+    ctx.fillStyle = css('--accent'); ctx.fillRect(tx0, bot - 17, tw, 17);
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(tl, tx0 + tw / 2, bot - 8);
+    S._occ.push({ x: tx0, y: bot - 17, w: tw, h: 17 });
+    // 각 파형 값: 교차점에 점, 옆에 값 상자 (겹치지 않게 위아래로 띄움)
+    const items = [];
+    for (const P of L.panels) for (const tr of P.trs) {
+      const v = valAt(tr, t);
+      if (v === null) continue;
+      const vals = [];
+      if (!(MA.on && MA.raw === 'hide')) vals.push([v, color(tr), fI(v), tr]);
+      if (MA.on) { const mv = maAt(tr, t, MA.w); vals.push([mv, maColor(tr), '이동평균 ' + fI(mv), tr]); }
+      for (const [val, col, text] of vals) {
+        const py = P.y + P.h - (val - P.yr[0]) / (P.yr[1] - P.yr[0]) * P.h;
+        const cy = Math.max(P.y + 4, Math.min(P.y + P.h - 4, py));
+        ctx.fillStyle = col; ctx.strokeStyle = css('--surface-1'); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(px, cy, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        items.push({ cy, col, text: (L.panels.length > 1 || visTr().length === 1 ? '' : tr.name + '  ') + text, P });
+      }
+    }
+    items.sort((a, b) => a.cy - b.cy);
+    const gap = 22, lo = top + 22, hi = bot - 30;
+    let prev = -Infinity;
+    for (const it of items) { it.ly = Math.max(it.cy, prev + gap, lo); prev = it.ly; }
+    let next = Infinity;
+    for (let k = items.length - 1; k >= 0; k--) { items[k].ly = Math.min(items[k].ly, hi, next - gap); next = items[k].ly; }
+    for (const it of items) {
+      const b = labelBox([[it.col, it.text]], right ? px + 10 : px - 10, it.ly - 10, right ? 'left' : 'right');
+      S._occ.push(b);
+      if (Math.abs(it.ly - it.cy) > 3) {   // 값 위치와 상자가 떨어졌으면 지시선
+        ctx.strokeStyle = it.col; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(px, it.cy); ctx.lineTo(right ? b.x : b.x + b.w, b.y + b.h / 2); ctx.stroke();
+      }
     }
   }
   function drawHover() {
@@ -663,7 +749,7 @@ th { color: var(--text-secondary); font-weight: 500; }
     }
     const ct = $('tblCur'); ct.replaceChildren();
     const has = S.curA !== null || S.curB !== null;
-    $('btnClearCur').hidden = !has;
+    $('btnClearCur').hidden = !(has || S.meas !== null);
     $('btnZoomAB').hidden = !(S.curA !== null && S.curB !== null);
     if (!has) { $('curInfo').textContent = "'커서 A/B' 도구로 클릭하거나, 그래프 위에서 A / B 키를 누르세요."; return; }
     if (S.curA !== null && S.curB !== null) {
@@ -739,6 +825,8 @@ th { color: var(--text-secondary); font-weight: 500; }
         }
         setX(a, z);
       }
+    } else if (!d.moved && d.tool === 'measure') {
+      S.meas = tAt(d.p.x); request(true);
     } else if (!d.moved && d.tool === 'cursor') {
       setCursor(S.nextCur, tAt(d.p.x)); S.nextCur = S.nextCur === 'A' ? 'B' : 'A';
     }
@@ -805,7 +893,7 @@ th { color: var(--text-secondary); font-weight: 500; }
   $('chkAutoY').addEventListener('change', (e) => { S.autoY = e.target.checked; request(true); });
   $('btnAll').addEventListener('click', () => { TR.forEach((t) => { t.vis = true; }); buildLegend(); request(true); });
   $('btnNone').addEventListener('click', () => { TR.forEach((t) => { t.vis = false; }); buildLegend(); request(true); });
-  $('btnClearCur').addEventListener('click', () => { S.curA = S.curB = null; S.nextCur = 'A'; request(true); });
+  $('btnClearCur').addEventListener('click', () => { S.curA = S.curB = null; S.meas = null; S.nextCur = 'A'; request(true); });
   $('btnZoomAB').addEventListener('click', () => { pushHist(true); setX(Math.min(S.curA, S.curB), Math.max(S.curA, S.curB)); });
   $('btnHelp').addEventListener('click', () => { const h = $('help'); h.hidden = !h.hidden; $('btnHelp').setAttribute('aria-expanded', String(!h.hidden)); });
   function themeLabel() { $('btnTheme').textContent = isDark() ? '라이트 모드' : '다크 모드'; }
@@ -833,8 +921,9 @@ th { color: var(--text-secondary); font-weight: 500; }
     else if (k === '0' || k === 'home') { pushHist(true); fit(); request(true); }
     else if (k === 'backspace') { e.preventDefault(); back(); }
     else if ((k === 'a' || k === 'b') && S.hover && inPlot(S.hover)) setCursor(k.toUpperCase(), tAt(S.hover.x));
-    else if (k === 'escape') { S.curA = S.curB = null; S.nextCur = 'A'; $('help').hidden = true; request(true); }
-    else if (k === 'z') setTool('zoom'); else if (k === 'p') setTool('pan'); else if (k === 'c') setTool('cursor');
+    else if (k === 'v' && S.hover && inPlot(S.hover)) { S.meas = tAt(S.hover.x); request(true); }
+    else if (k === 'escape') { S.curA = S.curB = null; S.meas = null; S.nextCur = 'A'; $('help').hidden = true; request(true); }
+    else if (k === 'z') setTool('zoom'); else if (k === 'p') setTool('pan'); else if (k === 'c') setTool('cursor'); else if (k === 'n') setTool('measure');
     else if (k === 'o') setMode('overlay'); else if (k === 's') setMode('stack');
     else if (k === 'y') { S.autoY = !S.autoY; $('chkAutoY').checked = S.autoY; request(true); }
     else if (k === 'm') setMA(!MA.on);
