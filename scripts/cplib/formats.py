@@ -1,20 +1,13 @@
-"""여러 양식의 전류 파형 파일 읽기.
+"""전류 파형 파일 읽기 — CSV / TXT 표, HSPICE PWL.
 
 모든 reader는 Parsed(블록 → 열 목록)를 만들고, build_profiles()가 그 중
 시간/전류 열을 골라 SI 단위 (t[s], i[A]) 배열로 바꾼다.
 
-지원 양식 요약 (자세한 표는 docs/current_profile_mcp.md):
-- 텍스트 표: csv / tsv / txt / dat / 공백구분 / ';' + 소수점 쉼표 / 앞쪽 메타데이터 줄
-  (Tektronix, Keysight, Rigol, LeCroy, PicoScope 스코프 CSV, Monsoon/Otii/Joulescope CSV,
-   LTspice 'Export data as text'(.step 포함), ngspice wrdata/print, Cadence ViVA CSV/VCSV,
-   HSPICE 표(SI 접미사 1.2m, 10n) 등)
-- PWL: PWL 파일(.pwl, 상대시간 '+'), 넷리스트(.sp/.cir/.net/.scs ...)의 I/V PWL 소스,
-  LTspice 회로도(.asc)의 PWL 값, PWL FILE= 참조
-- SPICE raw: ngspice / LTspice / Xyce / Spectre(nutmeg) — ASCII와 binary, .step
-- HSPICE CSDF, Cadence PSF ASCII
-- 스코프 바이너리: Tektronix .isf, LeCroy .trc, Keysight/Agilent .bin
-- 엑셀 .xlsx/.xlsm/.xls/.ods, JSON, NumPy .npy/.npz, MATLAB .mat(v5, v7.3), HDF5 .h5,
-  Parquet, Feather, NI TDMS(npTDMS 설치 시), 그리고 위 파일들의 .gz 압축본
+- CSV / TXT / TSV / DAT 표: 구분자(쉼표, 탭, 공백, 세미콜론+소수점 쉼표) 자동 판별, 앞쪽 메타데이터 줄,
+  단위 표기(Time (ms), I[mA], current_mA ...), SI 접미사 숫자(1.5n, 2.3m), 시간 열 없는 1열 데이터(dt 메타데이터)
+- HSPICE PWL: 넷리스트의 I/V 소스 'PWL(t1 v1 t2 v2 ...)', '+' 이어쓰기 줄, '$'/'*' 주석, TD=, R,
+  HSPICE 배율 접미사(f p n u m k meg x g t a), 데이터 기반 PWL 'PWL(TIME, col)' + .DATA 블록,
+  넷리스트 없이 PWL 값만 있는 파일
 """
 
 from __future__ import annotations
@@ -22,10 +15,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
-import json
 import re
-import struct
-import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,10 +23,9 @@ from typing import Any, Optional
 
 import numpy as np
 
-from .common import (TIME_UNITS, UserInputError, fmt_t, norm_unit, parse_quantity,
-                     spice_number, split_name_unit, unit_info)
+from .common import (TIME_UNITS, UserInputError, fmt_t, norm_unit, parse_quantity, spice_number, split_name_unit,
+                     unit_info)
 from . import ops
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 자료 구조
@@ -73,6 +62,8 @@ class Parsed:
 
 def unsupported(what: str, how: str):
     raise UserInputError(f"{what} 양식은 직접 읽을 수 없습니다. {how}")
+
+
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -114,100 +105,28 @@ def decode_bytes(data: bytes):
     return data.decode("latin-1"), "latin-1"
 
 
-PWL_EXTS = {".pwl", ".pwlf", ".stim"}
-NETLIST_EXTS = {".sp", ".spi", ".spice", ".cir", ".net", ".ckt", ".inc", ".lib", ".scs", ".mdl", ".netlist"}
+PWL_EXTS = {".pwl", ".sp", ".spi", ".spice", ".cir", ".net", ".ckt", ".inc", ".lib", ".hsp", ".stim", ".netlist"}
+_SOURCE_PWL = re.compile(r"(?im)^\s*[iv]\S*\s+\S+\s+\S+\s+.*\bpwl\b")
 
 
 def sniff(src: Source) -> str:
-    d, ext = src.data, src.ext
-    head = d[:4096]
-    if head.startswith(b"\x93NUMPY"):
-        return "npy"
-    if head.startswith(b"PK\x03\x04"):
-        try:
-            names = zipfile.ZipFile(io.BytesIO(d)).namelist()
-        except zipfile.BadZipFile:
-            names = []
-        if any(n.endswith(".npy") for n in names):
-            return "npz"
-        if any(n.startswith("xl/") for n in names):
-            return "excel"
-        if "content.xml" in names:
-            return "excel"
-        unsupported("ZIP 압축", "압축을 풀고 안의 파일 경로를 알려주세요.")
-    if head.startswith(b"\x89HDF\r\n\x1a\n") or d[512:520] == b"\x89HDF\r\n\x1a\n":
-        return "hdf5"
-    if head.startswith(b"MATLAB 5.0 MAT-file"):
-        return "mat"
-    if head.startswith(b"\xd0\xcf\x11\xe0"):
-        return "excel"  # 예전 .xls (OLE)
-    if head[:4] == b"PAR1":
-        return "parquet"
-    if head[:6] == b"ARROW1":
-        return "feather"
-    if head[:4] == b"TDSm" or ext == ".tdms":
-        return "tdms"
-    if head[:2] == b"AG" and head[2:4] in (b"10", b"11", b"12"):
-        return "keysight_bin"
-    if b"WAVEDESC" in head[:1024]:
-        return "lecroy_trc"
-    if re.search(rb"(?:WFMP|WFMO)[A-Z]*:", head) or (re.search(rb"BYT_N", head) and re.search(rb"CURV", d[:1 << 16])):
-        return "tek_isf"
-    t16 = head.decode("utf-16-le", errors="ignore") if head[1:2] == b"\x00" else ""
-    ta = head.decode("latin-1")
-    for t in (t16, ta):
-        if re.match(r"\s*(Title|Plotname)\s*:", t) and re.search(r"No\. Variables|Variables:", t):
-            return "spice_raw"
-    if ta.lstrip().startswith("#H"):
-        return "csdf"
-    if ta.lstrip().startswith("HEADER") and "PSFversion" in ta:
-        return "psfascii"
-    if b"PSFversion" in head or head.startswith(b"\x00\x00\x04\x00"):
-        unsupported("Cadence PSF binary",
-                    "Spectre를 psfascii 형식으로 출력하거나(Cadence의 psf 변환 유틸리티 사용), ViVA에서 CSV로 export해 주세요.")
-    if ext == ".wfm":
-        unsupported("Tektronix/Rigol .wfm", "스코프에서 CSV나 .isf로 저장해 주세요.")
-    if ext == ".jls":
-        unsupported("Joulescope .jls", "Joulescope UI에서 CSV로 export해 주세요.")
-    if ext == ".dlog":
-        unsupported("Keysight N6705/14585A .dlog", "14585A 또는 N6705 화면에서 CSV로 export해 주세요.")
-    if ext in (".mf4", ".mdf", ".dat") and head[:8] in (b"MDF     ", b"MDF 4.10", b"MDF 4.00", b"MDF 3.30"):
-        unsupported("ASAM MDF", "측정 툴에서 CSV로 export해 주세요.")
-    if ext in (".xlsx", ".xlsm", ".xls", ".ods"):
-        return "excel"
-    if ext in (".json",) or ta.lstrip()[:1] in ("{", "["):
-        try:
-            json.loads(src.text()[0])
-            return "json"
-        except ValueError:
-            pass
-    if b"\x00" in head and not t16:
-        unsupported(f"바이너리({ext or '확장자 없음'})",
-                    "CSV(시간, 전류 열)로 export한 파일을 주세요. 지원 양식 목록은 docs/current_profile_mcp.md 참고.")
+    head = src.data[:4096]
+    utf16 = head[:2] in (b"\xff\xfe", b"\xfe\xff") or (len(head) > 8 and head[1::2].count(0) > 0.4 * len(head[1::2]))
+    if b"\x00" in head and not utf16:
+        raise UserInputError(
+            f"'{src.name}'은(는) 바이너리 파일이라 읽을 수 없습니다. 지원 양식은 CSV/TXT 표와 HSPICE PWL입니다. "
+            "장비나 툴에서 CSV(시간, 전류 열)로 저장해 주세요.")
+    if src.ext in PWL_EXTS:
+        return "pwl"
     text_head = src.text()[0][:200000]
-    if ext == ".asc" and "SYMATTR" in text_head:
-        return "pwl"
-    if ext in PWL_EXTS:
-        return "pwl"
-    if re.search(r"(?im)^\s*[iv]\S*\s+\S+\s+\S+\s+.*\bpwl\b", text_head) or re.match(r"(?is)\s*pwl\s*\(", text_head):
-        return "pwl"
-    if ext in NETLIST_EXTS and re.search(r"(?i)\bpwl\b", text_head):
+    if _SOURCE_PWL.search(text_head) or re.match(r"(?is)\s*(\*[^\n]*\n\s*)*\+?\s*pwl\b", text_head):
         return "pwl"
     return "table"
 
 
-def read_file(path: Path, sheet: Any = None) -> Parsed:
+def read_file(path: Path) -> Parsed:
     src = Source(path)
-    kind = sniff(src)
-    reader = {
-        "npy": read_npy, "npz": read_npz, "hdf5": read_hdf5, "mat": read_mat, "parquet": read_parquet,
-        "feather": read_feather, "tdms": read_tdms, "keysight_bin": read_keysight_bin, "lecroy_trc": read_trc,
-        "tek_isf": read_isf, "spice_raw": read_spice_raw, "csdf": read_csdf, "psfascii": read_psfascii,
-        "json": read_json, "pwl": read_pwl, "table": read_table_text,
-    }.get(kind)
-    if kind == "excel":
-        return read_excel(src, sheet)
-    return reader(src)
+    return read_pwl(src) if sniff(src) == "pwl" else read_table_text(src)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -595,8 +514,9 @@ def _bulk_pandas(buf, spec, encoding="utf-8"):
     sep = r"\s+" if spec.delim == "ws" else spec.delim
     width = max(spec.maxfields, max(spec.cols) + 1)
     src = io.BytesIO(buf) if isinstance(buf, (bytes, bytearray, memoryview)) else io.StringIO(buf)
+    as_str = spec.dc or spec.spice
     kw = dict(sep=sep, header=None, names=list(range(width)), engine="c", skip_blank_lines=True,
-              on_bad_lines="skip", skipinitialspace=True, dtype=str if spec.dc else None, low_memory=False,
+              on_bad_lines="skip", skipinitialspace=True, dtype=str if as_str else None, low_memory=False,
               quotechar='"')
     if isinstance(src, io.BytesIO):
         kw.update(encoding=encoding, encoding_errors="replace")
@@ -604,13 +524,35 @@ def _bulk_pandas(buf, spec, encoding="utf-8"):
     out = np.empty((len(df), len(spec.cols)))
     for k, j in enumerate(spec.cols):
         s = df[j]
-        if s.dtype == object or spec.dc or str(s.dtype) in ("str", "string"):
+        if s.dtype == object or as_str or str(s.dtype) in ("str", "string"):
             s = s.astype(str).str.strip()
             if spec.dc:
                 s = s.str.replace(",", ".", regex=False)
-            s = pd.to_numeric(s, errors="coerce")
+            num = pd.to_numeric(s, errors="coerce")
+            if spec.spice and num.isna().any():
+                num = _spice_series(s, num)
+            s = num
         out[:, k] = s.to_numpy(dtype=float)
     return out
+
+
+_SUFFIX_FACTOR = {"t": 1e12, "g": 1e9, "x": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12,
+                  "f": 1e-15, "a": 1e-18}
+
+
+def _spice_series(s, num):
+    """pandas 문자열 열의 '1.5n', '2.3m', '10meg' 등을 한 번에 숫자로 (common.spice_number와 같은 규칙)."""
+    import pandas as pd  # noqa
+    miss = num.isna()
+    m = s[miss].str.extract(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z\u00b5\u03bc]*)$")
+    base = pd.to_numeric(m[0], errors="coerce")
+    suf = m[1].fillna("").str.lower().str.replace("\u00b5", "u").str.replace("\u03bc", "u")
+    f = suf.str[:1].map(_SUFFIX_FACTOR).fillna(1.0)
+    f[suf.str.startswith("meg")] = 1e6
+    f[suf.str.startswith("mil")] = 25.4e-6
+    num = num.copy()
+    num[miss] = base * f
+    return num
 
 
 def _runs_of(valid):
@@ -621,16 +563,34 @@ def _runs_of(valid):
     return runs
 
 
-def split_on_resets(t: np.ndarray):
-    """시간이 되돌아가는 위치에서 나눈 (시작, 끝) 인덱스 목록."""
-    if len(t) < 2:
-        return [(0, len(t))]
+def segment_time(t: np.ndarray):
+    """시간 열을 '다시 시작'하는 곳에서만 나눈다.
+
+    - 진짜 재시작: 시간이 그 구간 시작 근처(지나온 길이의 5% 이내)로 돌아감 → 새 block
+      (LTspice .step, 스코프 세그먼트, sweep 등)
+    - 그 밖의 작은 역행(출력 반올림, 계단 점 순서 등) → block을 나누지 않고 나중에 시간순 정렬
+    반환: (구간 목록 [(a, b)], 역행 횟수, 최대 역행량)
+    """
+    n = len(t)
+    if n < 2:
+        return [(0, n)], 0, 0.0
     d = np.diff(t)
-    if np.all(d < 0):
-        return [(0, len(t))]
-    cuts = np.nonzero(d < 0)[0] + 1
-    bounds = [0, *cuts.tolist(), len(t)]
-    return [(a, b) for a, b in zip(bounds[:-1], bounds[1:]) if b > a]
+    neg = np.nonzero(d < 0)[0]
+    if len(neg) == 0 or np.all(d <= 0):
+        return [(0, n)], 0, 0.0
+    bounds, start, glitch, maxback = [], 0, 0, 0.0
+    for k in neg:
+        if k + 1 <= start:
+            continue
+        span = t[k] - t[start]
+        if span > 0 and t[k + 1] <= t[start] + 0.05 * span:
+            bounds.append((start, k + 1))
+            start = k + 1
+        else:
+            glitch += 1
+            maxback = max(maxback, float(t[k] - t[k + 1]))
+    bounds.append((start, n))
+    return [(a, b) for a, b in bounds if b > a], glitch, maxback
 
 
 def table_to_parsed(lines, spec: TableSpec, bulk: np.ndarray, fmt: str, labels: Optional[list] = None,
@@ -733,26 +693,36 @@ def table_to_parsed(lines, spec: TableSpec, bulk: np.ndarray, fmt: str, labels: 
     tcol = next((c for c in cols if c.role == "time"), None)
     labels = labels or []
     blocks = []
+    if len(runs) > 1:
+        notes.append(f"데이터 중간의 숫자가 아닌 줄(반복된 헤더, 주석 등) {len(runs) - 1}곳을 건너뛰었습니다.")
     if tcol is not None:
-        seg = split_on_resets(tcol.values[~np.isnan(tcol.values)] if np.isnan(tcol.values).any() else tcol.values)
         if np.isnan(tcol.values).any():
             keep = ~np.isnan(tcol.values)
             for c in cols:
                 c.values = c.values[keep]
                 if c.x is not None:
                     c.x = c.x[keep]
+        seg, nglitch, maxback = segment_time(tcol.values)
         for bi, (a, b) in enumerate(seg):
-            bc = [Column(c.name, c.values[a:b], c.unit, c.role, c.kind,
-                         None if c.x is None else c.x[a:b], c.x_unit) for c in cols]
+            order = None
+            if nglitch:
+                tb = tcol.values[a:b]
+                if np.any(np.diff(tb) < 0):
+                    order = np.argsort(tb, kind="stable")
+            bc = []
+            for c in cols:
+                v = c.values[a:b] if order is None else c.values[a:b][order]
+                x = None if c.x is None else (c.x[a:b] if order is None else c.x[a:b][order])
+                bc.append(Column(c.name, v, c.unit, c.role, c.kind, x, c.x_unit))
             label = labels[bi] if len(labels) == len(seg) else f"block {bi + 1}"
             blocks.append(Block(label, bc))
-    else:
-        for bi in range(len(runs)):
-            a, b = run_bounds[bi], run_bounds[bi + 1]
-            bc = [Column(c.name, c.values[a:b], c.unit, c.role, c.kind,
-                         None if c.x is None else c.x[a:b], c.x_unit) for c in cols]
-            label = labels[bi] if len(labels) == len(runs) else f"block {bi + 1}"
-            blocks.append(Block(label, bc))
+        if nglitch:
+            u = f" {tcol.unit}" if tcol.unit else ""
+            notes.append(f"시간이 {nglitch}곳에서 조금 거꾸로 갑니다 (최대 {maxback:.3g}{u}, 출력 반올림/계단 점 순서로 보임). "
+                         "구간을 나누지 않고 시간순으로 정렬했습니다.")
+    else:   # 시간 열이 없으면 중간의 헤더/주석 줄로 나누지 않고 이어 붙인다
+        blocks.append(Block(labels[0] if len(labels) == 1 else "block 1",
+                            [Column(c.name, c.values, c.unit, c.role, c.kind, c.x, c.x_unit) for c in cols]))
     delim_name = {",": "쉼표", "\t": "탭", ";": "세미콜론", "|": "'|'", "ws": "공백", None: "셀"}[spec.delim]
     fmt2 = f"{fmt} ({delim_name} 구분{', 소수점 쉼표' if spec.dc else ''}{', SPICE 숫자표기' if spec.spice else ''})"
     return Parsed(fmt2, blocks, meta, False, dt, t0, vunit, hunit, notes)
@@ -793,12 +763,12 @@ def read_table_text(src: Source) -> Parsed:
     spec = detect_spec(lines)
     if spec is None:
         raise UserInputError(
-            f"'{src.name}'에서 숫자 표를 찾지 못했습니다. 지원 양식은 csv/txt/PWL/SPICE raw/스코프 파일 등입니다. "
+            f"'{src.name}'에서 숫자 표를 찾지 못했습니다. 지원 양식은 CSV/TXT 표와 HSPICE PWL입니다. "
             "파일 앞부분이 어떤 모양인지 사용자에게 확인해 주세요.")
     nfields = len(tok_line(lines[spec.start], spec.delim))
     bulk = None
     ascii_nl = enc in ("utf-8", "utf-8-sig", "cp949", "latin-1") and b"\r" not in data[:200000].replace(b"\r\n", b"")
-    if not spec.spice and big and ascii_nl:
+    if big and ascii_nl:
         pos = 0
         for _ in range(spec.start):
             pos = data.index(b"\n", pos) + 1
@@ -827,787 +797,146 @@ def read_table_text(src: Source) -> Parsed:
     return p
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 엑셀
-# ─────────────────────────────────────────────────────────────────────────────
-def _cell(c):
-    if c is None:
-        return ""
-    if isinstance(c, float):
-        return "" if c != c else repr(c)
-    if isinstance(c, (int, np.integer)) and not isinstance(c, bool):
-        return str(int(c))
-    if isinstance(c, (np.floating,)):
-        return "" if c != c else repr(float(c))
-    return str(c).strip()
 
 
-def read_excel(src: Source, sheet=None) -> Parsed:
-    try:
-        import pandas as pd
-    except ImportError:
-        raise UserInputError("엑셀 파일을 읽으려면 pandas와 openpyxl이 필요합니다 (pip install pandas openpyxl). CSV로 저장해서 주셔도 됩니다.")
-    try:
-        sheets = pd.read_excel(io.BytesIO(src.data), sheet_name=None, header=None, dtype=object)
-    except ImportError as e:
-        raise UserInputError(f"엑셀 읽기 패키지가 없습니다: {e}. (xlsx: openpyxl, xls: xlrd, ods: odfpy) CSV로 저장해서 주셔도 됩니다.")
-    names = list(sheets.keys())
-    if sheet is not None and str(sheet).strip() != "":
-        s = str(sheet).strip()
-        if s.isdigit() and 1 <= int(s) <= len(names) and s not in names:
-            order = [names[int(s) - 1]]
-        elif s in names:
-            order = [s]
+# ─────────────────────────────────────────────────────────────────────────────
+# HSPICE PWL (넷리스트 / PWL 값만 있는 파일)
+# ─────────────────────────────────────────────────────────────────────────────
+_PWL_OPT = re.compile(r"(?i)\b(td|r)\s*=\s*([^\s(),=]+)")
+
+
+def _spice_lines(text: str):
+    """주석('*'로 시작하는 줄, '$' 뒤)을 지우고 '+' 이어쓰기 줄을 합친 문장 목록. 줄 수에 비례하는 시간."""
+    stmts = []
+    for ln in text.splitlines():
+        if "$" in ln:
+            ln = ln.split("$", 1)[0]
+        s = ln.strip()
+        if not s or s.startswith("*"):
+            continue
+        if s.startswith("+"):
+            if not stmts:
+                stmts.append([])
+            stmts[-1].append(s[1:])
         else:
-            raise UserInputError(f"시트 '{sheet}'가 없습니다. 시트 목록: {', '.join(map(str, names))}")
-    else:
-        order = names
-    last_err = None
-    for sn in order:
-        df = sheets[sn]
-        rows = [[_cell(c) for c in r] for r in df.itertuples(index=False, name=None)]
-        if not rows:
-            continue
-        spec = detect_spec(rows[:3000], delims=(None,))
-        if spec is None:
-            last_err = f"시트 '{sn}'에 숫자 표가 없습니다"
-            continue
-        bulk = _bulk_python(rows[spec.start:], spec)
-        p = table_to_parsed(rows, spec, bulk, f"엑셀 시트 '{sn}'", None, len(rows[spec.start]))
-        if len(names) > 1:
-            p.notes.append(f"시트 목록: {', '.join(map(str, names))} (사용: '{sn}', 다른 시트는 sheet로 지정)")
-        return p
-    raise UserInputError(last_err or "엑셀 파일에 데이터가 없습니다.")
+            stmts.append([s])
+    return [" ".join(parts) for parts in stmts]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 이름 붙은 배열들 (npz / npy / mat / h5 / json / parquet / feather / tdms)
-# ─────────────────────────────────────────────────────────────────────────────
-def from_named_arrays(arrays: dict, meta: dict, fmt: str, units: Optional[dict] = None,
-                      si: bool = False) -> Parsed:
-    units = units or {}
-    cols, notes = [], []
-    for name, a in arrays.items():
-        try:
-            a = np.asarray(a)
-        except Exception:
-            continue
-        if a.dtype.kind not in "biuf" or a.size == 0:
-            continue
-        if a.size == 1:
-            meta.setdefault(name, float(a.reshape(-1)[0]))
-            continue
-        a = np.squeeze(a)
-        if a.ndim == 1:
-            cols.append(Column(str(name), a.astype(float), units.get(name)))
-        elif a.ndim == 2:
-            if a.shape[0] < a.shape[1] and a.shape[0] <= 16:
-                a = a.T
-            if a.shape[1] <= 16:
-                for j in range(a.shape[1]):
-                    cols.append(Column(f"{name}[:,{j}]", a[:, j].astype(float), units.get(name)))
-            else:
-                notes.append(f"'{name}'은 {a.shape} 크기의 2차원 배열이라 건너뛰었습니다.")
-    if not cols:
-        raise UserInputError(f"{fmt}에서 숫자 배열을 찾지 못했습니다.")
-    for c in cols:
-        if c.unit is None:
-            base, u = split_name_unit(c.name)
-            if u:
-                c.unit = u
-    lens = Counter(len(c.values) for c in cols)
-    time_lens = [len(c.values) for c in cols if is_time_name(c.name.split("/")[-1].split(".")[-1])]
-    L = time_lens[0] if time_lens else lens.most_common(1)[0][0]
-    skipped = [c.name for c in cols if len(c.values) != L]
-    cols = [c for c in cols if len(c.values) == L]
-    if skipped:
-        notes.append(f"길이가 다른 배열은 제외했습니다: {', '.join(skipped[:10])}")
-    tcol = None
-    for c in cols:
-        leaf = re.split(r"[/.]", c.name)[-1]
-        if is_time_name(leaf) or unit_info(c.unit)[0] == "time":
-            c.role, tcol = "time", c
-            break
-    if tcol is None and len(cols) >= 2 and _increasing(cols[0].values) and not _consecutive_ints(cols[0].values) \
-            and not is_current(cols[0]):
-        cols[0].role, tcol = "time", cols[0]
-        notes.append(f"'{cols[0].name}'이 계속 증가해서 시간 열로 가정했습니다.")
-    dt, t0, vunit, hunit = timebase_from_meta(meta)
-    blocks = []
-    if tcol is not None:
-        seg = split_on_resets(tcol.values)
-        for bi, (a, b) in enumerate(seg):
-            blocks.append(Block(f"block {bi + 1}", [Column(c.name, c.values[a:b], c.unit, c.role, c.kind) for c in cols]))
-    else:
-        blocks.append(Block("block 1", cols))
-    return Parsed(fmt, blocks, meta, si, dt, t0, vunit, hunit, notes)
-
-
-def _flatten(obj, prefix="", out=None):
-    out = {} if out is None else out
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            _flatten(v, f"{prefix}.{k}" if prefix else str(k), out)
-    elif isinstance(obj, (list, tuple)) and obj and all(isinstance(x, dict) for x in obj):
-        keys = []
-        for x in obj:
-            for k in x:
-                if k not in keys:
-                    keys.append(k)
-        for k in keys:
-            vals = [x.get(k) for x in obj]
-            if all(isinstance(v, (int, float)) and not isinstance(v, bool) or v is None for v in vals):
-                out[f"{prefix}.{k}" if prefix else str(k)] = np.array([np.nan if v is None else v for v in vals], float)
-    elif isinstance(obj, (list, tuple, np.ndarray)):
-        try:
-            a = np.asarray(obj, dtype=float)
-            out[prefix or "data"] = a
-        except (ValueError, TypeError):
-            pass
-    elif isinstance(obj, (int, float, np.integer, np.floating)) and not isinstance(obj, bool):
-        out[prefix or "value"] = np.asarray(obj, dtype=float)
-    elif isinstance(obj, str) and prefix:
-        out.setdefault("__meta__", {})[prefix] = obj
-    elif hasattr(obj, "_fieldnames"):  # scipy mat_struct
-        _flatten({k: getattr(obj, k) for k in obj._fieldnames}, prefix, out)
+def _to_values(toks, what):
+    try:
+        return np.array(toks, dtype=float)
+    except ValueError:
+        pass
+    out = np.empty(len(toks))
+    for k, tk in enumerate(toks):
+        v = spice_number(tk)
+        if v is None:
+            raise UserInputError(
+                f"{what}에서 숫자로 읽을 수 없는 값이 있습니다: '{tk}' ({k + 1}번째 값). "
+                ".PARAM 변수나 수식('...')은 지원하지 않습니다. 숫자로 풀어 쓴 PWL을 주세요.")
+        out[k] = v
     return out
 
 
-def _split_meta(flat):
-    meta = flat.pop("__meta__", {}) if isinstance(flat.get("__meta__"), dict) else {}
-    return flat, meta
+def _check_increasing(t, what):
+    d = np.diff(t)
+    if np.any(d < 0):
+        k = int(np.nonzero(d < 0)[0][0])
+        raise UserInputError(
+            f"{what}의 시간이 {k + 2}번째 점에서 줄어듭니다 ({fmt_t(float(t[k]))} → {fmt_t(float(t[k + 1]))}). "
+            "PWL 시간은 증가해야 합니다. 파일의 해당 부분을 확인해 주세요.")
 
 
-def read_json(src: Source) -> Parsed:
-    obj = json.loads(src.text()[0])
-    flat, meta = _split_meta(_flatten(obj))
-    return from_named_arrays(flat, meta, "JSON")
-
-
-def read_npy(src: Source) -> Parsed:
-    a = np.load(io.BytesIO(src.data), allow_pickle=False)
-    return from_named_arrays({"data": a}, {}, "NumPy .npy")
-
-
-def read_npz(src: Source) -> Parsed:
-    with np.load(io.BytesIO(src.data), allow_pickle=False) as f:
-        arrays = {k: f[k] for k in f.files}
-    meta = {}
-    if "meta" in arrays and arrays["meta"].dtype.kind in "US":
-        try:
-            m = json.loads(str(arrays.pop("meta")))
-            meta.update({k: v for k, v in m.items() if isinstance(v, (str, int, float))})
-        except ValueError:
-            pass
-    strs = {k: str(v) for k, v in arrays.items() if v.dtype.kind in "US" and v.size == 1}
-    meta.update(strs)
-    arrays = {k: v for k, v in arrays.items() if k not in strs}
-    if set(arrays) >= {"t", "i"} and "current_profile" in str(meta.get("format", "")) or set(arrays) == {"t", "i"}:
-        return from_named_arrays({"t": arrays["t"], "i": arrays["i"]}, meta, "NumPy .npz", si=True)
-    return from_named_arrays(arrays, meta, "NumPy .npz")
-
-
-def read_mat(src: Source) -> Parsed:
-    try:
-        import scipy.io
-    except ImportError:
-        raise UserInputError("MATLAB .mat 파일을 읽으려면 scipy가 필요합니다 (pip install scipy). CSV로 저장해서 주셔도 됩니다.")
-    try:
-        m = scipy.io.loadmat(io.BytesIO(src.data), squeeze_me=True, struct_as_record=False)
-    except NotImplementedError:
-        return read_hdf5(src)
-    m = {k: v for k, v in m.items() if not k.startswith("__")}
-    flat, meta = _split_meta(_flatten(m))
-    return from_named_arrays(flat, meta, "MATLAB .mat")
-
-
-def read_hdf5(src: Source) -> Parsed:
-    try:
-        import h5py
-    except ImportError:
-        raise UserInputError("HDF5/MATLAB v7.3 파일을 읽으려면 h5py가 필요합니다 (pip install h5py). CSV로 저장해서 주셔도 됩니다.")
-    arrays, units, meta = {}, {}, {}
-    with h5py.File(io.BytesIO(src.data), "r") as f:
-        def visit(name, obj):
-            if isinstance(obj, h5py.Dataset) and obj.dtype.kind in "biuf" and obj.size <= 50_000_000:
-                arrays[name] = obj[()]
-                for k, v in obj.attrs.items():
-                    if isinstance(v, bytes):
-                        v = v.decode("latin-1")
-                    if _NK(k) in ("units", "unit"):
-                        units[name] = str(v)
-                    elif isinstance(v, (int, float, np.integer, np.floating, str)):
-                        meta.setdefault(k, v if isinstance(v, str) else float(v))
-        f.visititems(visit)
-        for k, v in f.attrs.items():
-            if isinstance(v, (int, float, np.integer, np.floating)):
-                meta.setdefault(k, float(v))
-    return from_named_arrays(arrays, meta, "HDF5", units)
-
-
-def read_parquet(src: Source) -> Parsed:
-    try:
-        import pandas as pd
-        df = pd.read_parquet(io.BytesIO(src.data))
-    except ImportError:
-        raise UserInputError("Parquet 파일을 읽으려면 pandas와 pyarrow가 필요합니다. CSV로 저장해서 주셔도 됩니다.")
-    return from_named_arrays({c: df[c].to_numpy() for c in df.columns}, {}, "Parquet")
-
-
-def read_feather(src: Source) -> Parsed:
-    try:
-        import pandas as pd
-        df = pd.read_feather(io.BytesIO(src.data))
-    except ImportError:
-        raise UserInputError("Feather 파일을 읽으려면 pandas와 pyarrow가 필요합니다. CSV로 저장해서 주셔도 됩니다.")
-    return from_named_arrays({c: df[c].to_numpy() for c in df.columns}, {}, "Feather")
-
-
-def read_tdms(src: Source) -> Parsed:
-    try:
-        from nptdms import TdmsFile
-    except ImportError:
-        raise UserInputError("NI TDMS 파일을 읽으려면 npTDMS가 필요합니다 (pip install npTDMS). CSV로 저장해서 주셔도 됩니다.")
-    f = TdmsFile.read(io.BytesIO(src.data))
-    arrays, units, meta = {}, {}, {}
-    for g in f.groups():
-        for ch in g.channels():
-            nm = f"{g.name}/{ch.name}"
-            arrays[nm] = ch[:]
-            p = ch.properties
-            if "unit_string" in p:
-                units[nm] = str(p["unit_string"])
-            if "wf_increment" in p:
-                meta.setdefault("wf_increment", float(p["wf_increment"]))
-            if "wf_start_offset" in p:
-                meta.setdefault("wf_start_offset", float(p["wf_start_offset"]))
-    return from_named_arrays(arrays, meta, "NI TDMS", units)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# SPICE raw (ngspice / LTspice / Xyce / Spectre nutmeg)
-# ─────────────────────────────────────────────────────────────────────────────
-def _raw_header(text):
-    h = {"title": "", "plotname": "", "flags": "", "command": "", "nvars": 0, "npoints": 0, "vars": []}
-    invars = False
-    for ln in text.replace("\r", "").split("\n"):
-        if invars:
-            parts = ln.split()
-            if len(parts) >= 2 and parts[0].isdigit():
-                h["vars"].append((parts[1], parts[2] if len(parts) > 2 else ""))
-                continue
-            invars = False
-        key, _, val = ln.partition(":")
-        k = key.strip().lower()
-        v = val.strip()
-        if k == "variables":
-            invars = True
-        elif k == "title":
-            h["title"] = v
-        elif k == "plotname":
-            h["plotname"] = v
-        elif k == "flags":
-            h["flags"] = v.lower()
-        elif k == "command":
-            h["command"] = v
-        elif k == "no. variables":
-            h["nvars"] = int(v.split()[0])
-        elif k == "no. points":
-            h["npoints"] = int(v.split()[0])
-    if not h["nvars"]:
-        h["nvars"] = len(h["vars"])
-    return h
-
-
-def read_spice_raw(src: Source) -> Parsed:
-    d = src.data
-    pos, plots, notes = 0, [], []
-    while pos < len(d) - 16:
-        while pos < len(d) and d[pos:pos + 1] in (b"\n", b"\r", b" ", b"\x00"):
-            if d[pos:pos + 1] == b"\x00" and pos + 1 < len(d) and d[pos + 1:pos + 2] != b"\x00":
-                break
-            pos += 1
-        utf16 = d[pos + 1:pos + 2] == b"\x00"
-        enc = "utf-16-le" if utf16 else "latin-1"
-        found = []
-        for mk in ("Binary:", "Values:"):
-            k = d.find(mk.encode(enc), pos)
-            if k >= 0:
-                found.append((k, mk))
-        if not found:
-            break
-        k, mk = min(found)
-        h = _raw_header(d[pos:k].decode(enc, errors="replace"))
-        body = k + len(mk.encode(enc))
-        for nl in ("\r", "\n"):
-            if d[body:body + len(nl.encode(enc))] == nl.encode(enc):
-                body += len(nl.encode(enc))
-        nv, npts, flags = h["nvars"], h["npoints"], h["flags"]
-        if nv < 1 or len(h["vars"]) < nv:
-            raise UserInputError("SPICE raw 헤더의 변수 목록을 읽지 못했습니다.")
-        cplx = "complex" in flags
-        if mk == "Binary:":
-            rem = len(d) - body
-            lt = utf16 or "ltspice" in h["command"].lower() or "linear technology" in h["command"].lower()
-            if cplx:
-                rowsz, layout = 16 * nv, "c16"
-            elif "double" in flags:
-                rowsz, layout = 8 * nv, "f8"
-            else:
-                sz8, szlt = 8 * nv, 8 + 4 * (nv - 1)
-                if lt and npts * szlt <= rem:
-                    rowsz, layout = szlt, "lt"
-                elif npts * sz8 <= rem:
-                    rowsz, layout = sz8, "f8"
-                elif npts * szlt <= rem:
-                    rowsz, layout = szlt, "lt"
-                else:
-                    raise UserInputError("SPICE raw 파일의 데이터 길이가 헤더와 맞지 않습니다 (파일이 잘렸을 수 있음).")
-            if npts == 0:
-                npts = rem // rowsz
-            raw = d[body: body + npts * rowsz]
-            fast = "fastaccess" in flags
-            if layout == "c16":
-                a = np.frombuffer(raw, "<c16").reshape((nv, npts) if fast else (npts, nv))
-                arr = (a.T if fast else a).real.astype(float)
-            elif layout == "f8":
-                a = np.frombuffer(raw, "<f8").reshape((nv, npts) if fast else (npts, nv))
-                arr = (a.T if fast else a).astype(float)
-            else:
-                arr = np.empty((npts, nv))
-                if fast:
-                    arr[:, 0] = np.frombuffer(raw[:8 * npts], "<f8")
-                    rest = np.frombuffer(raw[8 * npts:], "<f4").reshape(nv - 1, npts)
-                    arr[:, 1:] = rest.T
-                else:
-                    dt = np.dtype([("t", "<f8")] + [(f"v{j}", "<f4") for j in range(nv - 1)])
-                    rec = np.frombuffer(raw, dt)
-                    arr[:, 0] = rec["t"]
-                    for j in range(nv - 1):
-                        arr[:, j + 1] = rec[f"v{j}"]
-                arr[:, 0] = np.abs(arr[:, 0])  # LTspice는 시간 부호를 플래그로 쓴다
-            pos = body + npts * rowsz
-        else:
-            rest = d[body:].decode(enc, errors="replace")
-            m = re.search(r"\n\s*(Title|Plotname)\s*:", rest)
-            chunk = rest[: m.start()] if m else rest
-            toks = chunk.split()
-            per = nv + 1
-            if npts == 0:
-                npts = len(toks) // per
-            toks = toks[: npts * per]
-            if len(toks) < npts * per:
-                raise UserInputError("SPICE raw(ASCII) 데이터 개수가 헤더와 맞지 않습니다.")
-            vals = np.array([float(t.split(",")[0]) for t in toks], float).reshape(npts, per)
-            arr = vals[:, 1:]
-            pos = body + len(chunk.encode(enc)) if m else len(d)
-        plots.append((h, arr))
-    if not plots:
-        raise UserInputError("SPICE raw 파일에서 데이터를 찾지 못했습니다.")
-    tran = [(h, a) for h, a in plots if "transient" in h["plotname"].lower() or h["vars"][0][0].lower() == "time"]
-    if not tran:
-        kinds = ", ".join(sorted({h['plotname'] for h, _ in plots}))
-        raise UserInputError(f"raw 파일에 과도해석(transient) 결과가 없습니다 (있는 것: {kinds}). .tran 결과 파일을 주세요.")
-    blocks = []
-    for h, arr in tran:
-        cols = []
-        for j, (nm, typ) in enumerate(h["vars"][:arr.shape[1]]):
-            tl = typ.lower()
-            kind = "current" if "current" in tl else "voltage" if "voltage" in tl else None
-            role = "time" if j == 0 else "data"
-            cols.append(Column(nm, arr[:, j], "s" if j == 0 else ("A" if kind == "current" else "V" if kind == "voltage" else None),
-                               role, kind))
-        seg = split_on_resets(cols[0].values)
-        for si, (a, b) in enumerate(seg):
-            lab = h["plotname"] or "transient"
-            if len(seg) > 1:
-                lab = f"step {si + 1}"
-            if len(tran) > 1:
-                lab = f"{h['title'] or h['plotname']} / {lab}"
-            blocks.append(Block(lab, [Column(c.name, c.values[a:b], c.unit, c.role, c.kind) for c in cols]))
-    prog = "LTspice" if any("ltspice" in h["command"].lower() for h, _ in plots) else "SPICE"
-    return Parsed(f"{prog} raw", blocks, {}, True, notes=notes)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# HSPICE CSDF / Cadence PSF ASCII
-# ─────────────────────────────────────────────────────────────────────────────
-def read_csdf(src: Source) -> Parsed:
-    text = src.text()[0]
-    mN = re.search(r"#N(.*?)#C", text, re.S)
-    if not mN:
-        raise UserInputError("CSDF 파일에서 #N(신호 이름) 구역을 찾지 못했습니다.")
-    names = re.findall(r"'([^']*)'", mN.group(1)) or mN.group(1).split()
-    toks = text[mN.end() - 2:].split()
-    rows, k = [], 0
-    while k < len(toks):
-        if toks[k] == "#C":
-            tval = float(toks[k + 1])
-            n = int(toks[k + 2])
-            vals, j = [], k + 3
-            while len(vals) < n and j < len(toks) and not toks[j].startswith("#"):
-                vals.append(float(toks[j].split(":")[0]))
-                j += 1
-            rows.append([tval] + vals)
-            k = j
-        elif toks[k].startswith("#;"):
-            break
-        else:
-            k += 1
-    nv = min(len(r) for r in rows) - 1
-    arr = np.array([r[: nv + 1] for r in rows], float)
-    cols = [Column("TIME", arr[:, 0], "s", "time")]
-    for j in range(nv):
-        nm = names[j] if j < len(names) else f"sig{j + 1}"
-        kind = "current" if re.match(r"(?i)i\w*\(", nm) else "voltage" if re.match(r"(?i)v\w*\(", nm) else None
-        cols.append(Column(nm, arr[:, j + 1], None, "data", kind))
-    seg = split_on_resets(arr[:, 0])
-    blocks = [Block(f"block {b + 1}", [Column(c.name, c.values[a:e], c.unit, c.role, c.kind) for c in cols])
-              for b, (a, e) in enumerate(seg)]
-    return Parsed("HSPICE CSDF", blocks, {}, True)
-
-
-def read_psfascii(src: Source) -> Parsed:
-    text = src.text()[0]
-    secs = {}
-    cur = None
-    for ln in text.splitlines():
-        s = ln.strip()
-        if s in ("HEADER", "TYPE", "SWEEP", "TRACE", "VALUE", "END"):
-            cur = s
-            secs.setdefault(cur, [])
-            continue
-        if cur:
-            secs[cur].append(s)
-    tunits, cur_t = {}, None
-    for s in secs.get("TYPE", []):
-        m = re.match(r'^"([^"]+)"\s+(FLOAT|INT|COMPLEX|STRUCT|STRING|ARRAY)', s)
-        if m:
-            cur_t = m.group(1)
-        mu = re.search(r'"units"\s+"([^"]*)"', s)
-        if mu and cur_t:
-            tunits[cur_t] = mu.group(1)
-    sweep = None
-    for s in secs.get("SWEEP", []):
-        m = re.match(r'^"([^"]+)"', s)
-        if m:
-            sweep = m.group(1)
-            break
-    trace_type, groups, gname, gleft = {}, {}, None, 0
-    for s in secs.get("TRACE", []):
-        m = re.match(r'^"([^"]+)"\s+GROUP\s+(\d+)', s)
-        if m:
-            gname, gleft = m.group(1), int(m.group(2))
-            groups[gname] = []
-            continue
-        m = re.match(r'^"([^"]+)"\s+"([^"]+)"', s)
-        if m:
-            trace_type[m.group(1)] = m.group(2)
-            if gname and gleft > 0:
-                groups[gname].append(m.group(1))
-                gleft -= 1
-    if not sweep:
-        raise UserInputError("PSF ASCII 파일에서 SWEEP(시간) 변수를 찾지 못했습니다.")
-    data = {}
-    npt = 0
-    for s in secs.get("VALUE", []):
-        m = re.match(r'^"([^"]+)"\s+(.*)$', s)
-        if not m:
-            continue
-        nm, rest = m.group(1), m.group(2)
-        nums = re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", rest.split("PROP")[0])
-        if nm == sweep:
-            npt += 1
-        if nm in groups:
-            for mem, v in zip(groups[nm], nums):
-                data.setdefault(mem, []).append(float(v))
-        elif nums:
-            data.setdefault(nm, []).append(float(nums[0]))
-    if sweep not in data:
-        raise UserInputError("PSF ASCII 파일에서 VALUE 데이터를 찾지 못했습니다.")
-    n = len(data[sweep])
-    cols = [Column(sweep, np.array(data[sweep]), "s", "time")]
-    for nm, v in data.items():
-        if nm == sweep or len(v) != n:
-            continue
-        typ = trace_type.get(nm, "")
-        u = tunits.get(typ)
-        kind = "current" if (u and unit_info(u)[0] == "current") or "branch" in typ.lower() or "current" in typ.lower() \
-            else "voltage" if (u and unit_info(u)[0] == "voltage") or "node" in typ.lower() or "volt" in typ.lower() else None
-        cols.append(Column(nm, np.array(v), u, "data", kind))
-    return Parsed("Cadence PSF ASCII", [Block("transient", cols)], {}, True)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# PWL (파일 / 넷리스트 / LTspice .asc)
-# ─────────────────────────────────────────────────────────────────────────────
-_PWL_KW = re.compile(r"(?i)\b(td|delay|time_scale_factor|value_scale_factor|r|trigger|file)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s()]+)")
-
-
-def _expand_repeats(s, notes):
-    def rep(m):
-        body = m.group(2)
-        cnt = m.group(1)
-        if cnt.lower() == "forever":
-            notes.append("REPEAT FOREVER 구간은 한 번만 넣었습니다. 반복은 transform의 repeat로 하세요.")
-            n = 1
-        else:
-            n = int(float(cnt))
-        return " __REP%d__ %s __END__ " % (n, body)
-    return re.sub(r"(?is)repeat\s+(?:for\s+)?(forever|\d+)\s*\((.*?)\)\s*endrepeat", rep, s)
-
-
-def parse_pwl_body(s: str, file_mode: bool, notes: list):
-    s = "\n".join(re.split(r"[;$]", ln, maxsplit=1)[0] for ln in s.splitlines()
-                  if not ln.lstrip().startswith(("*", "#", "//")))
-    s = re.sub(r"(?is)^.*?\bpwl\b", "", s, count=1) if re.search(r"(?i)\bpwl\b", s) else s
-    s = _expand_repeats(s, notes)
-    opts = {k.lower(): v.strip("\"'") for k, v in _PWL_KW.findall(s)}
-    s = _PWL_KW.sub(" ", s)
-    toks = [t for t in re.split(r"[\s,()]+", s) if t]
-    rep_start = []             # 반복 구간은 (시간, 값) 쌍 단위로 전개
-    pairs = []                 # (time_token, t, v)
-    pending = []
-    for tk in toks:
-        m = re.match(r"__REP(\d+)__", tk)
-        if m:
-            rep_start.append((int(m.group(1)), len(pairs)))
-            continue
-        if tk == "__END__":
-            n, at = rep_start.pop()
-            sect = pairs[at:]
-            del pairs[at:]
-            base = pairs[-1][1] if pairs else 0.0
-            T = sect[-1][1] if sect else 0.0
-            for c in range(n):
-                for (ttk, tv, vv) in sect:
-                    pairs.append(("", base + c * T + tv, vv))
-            notes.append(f"REPEAT 구간({len(sect)}점 × {n}회)을 펼쳤습니다 (LTspice 방식: 구간 안 시간은 반복 시작 기준).")
-            continue
-        v = spice_number(tk)
-        if v is None:
-            if tk.lower() == "endrepeat":
-                continue
-            raise UserInputError(f"PWL에서 숫자로 읽을 수 없는 값이 있습니다: '{tk}'")
-        pending.append((tk, v))
-        if len(pending) == 2:
-            pairs.append((pending[0][0], pending[0][1], pending[1][1]))
-            pending = []
-    if pending:
-        raise UserInputError("PWL 값의 개수가 홀수입니다 (시간, 값 쌍이 맞지 않음).")
-    time_toks = [p[0] for p in pairs if p[0]]
-    all_plus = bool(time_toks) and all(t.startswith("+") for t in time_toks)
-    t_list, v_list = [], []
-    last = 0.0
-    for ttk, tv, vv in pairs:
-        if ttk.startswith("+") and not all_plus and t_list:
-            tv = last + tv
-        t_list.append(tv)
-        v_list.append(vv)
-        last = tv
-    t = np.array(t_list, float)
-    v = np.array(v_list, float)
-    if "time_scale_factor" in opts:
-        t = t * spice_number(opts["time_scale_factor"])
-    if "value_scale_factor" in opts:
-        v = v * spice_number(opts["value_scale_factor"])
-    for key in ("td", "delay"):
-        if key in opts:
-            t = t + spice_number(opts[key])
+def parse_pwl_body(body: str, notes: list, what: str = "PWL"):
+    """'PWL(...)' 또는 값 목록 → (t, v, opts). 반환 t/v는 SI."""
+    m = re.search(r"(?i)\bpwl\b", body)
+    if m:
+        body = body[m.end():]
+    opts = {k.lower(): v for k, v in _PWL_OPT.findall(body)}
+    body = _PWL_OPT.sub(" ", body)
+    toks = [t for t in re.split(r"[\s,()=]+", body) if t]
+    if toks and toks[-1].lower() == "r":       # HSPICE: 끝의 R = 처음부터 반복
+        toks.pop()
+        opts.setdefault("r", "0")
+    vals = _to_values(toks, what)
+    if len(vals) % 2:
+        raise UserInputError(f"{what}의 값 개수({len(vals)})가 홀수입니다. (시간, 값) 쌍이 맞는지 확인해 주세요.")
+    t, v = vals[0::2].copy(), vals[1::2].copy()
+    if "td" in opts:
+        td = spice_number(opts["td"])
+        if td is None:
+            raise UserInputError(f"{what}의 TD 값 '{opts['td']}'을 숫자로 읽을 수 없습니다.")
+        t = t + td
+        notes.append(f"{what}: TD={opts['td']} 만큼 늦췄습니다.")
     if "r" in opts:
-        notes.append("PWL의 R(반복) 옵션은 무시했습니다. 반복이 필요하면 transform의 repeat를 사용하세요.")
-    if "trigger" in opts:
-        notes.append("PWL의 TRIGGER 옵션은 무시했습니다.")
-    return t, v, opts.get("file")
+        notes.append(f"{what}: R(반복) 옵션은 적용하지 않고 한 주기만 불러왔습니다. 반복은 transform의 repeat로 하세요.")
+    return t, v, opts
 
 
-def _netlist_statements(text):
-    out = []
-    for ln in text.splitlines():
-        s = ln.rstrip()
-        if not s.strip() or s.lstrip().startswith("*"):
-            continue
-        if s.lstrip().startswith("+") and out:
-            out[-1] += " " + s.lstrip()[1:]
-        else:
-            out.append(s)
+def _data_blocks(stmts):
+    """HSPICE .DATA 블록: {이름: {열이름: 배열}}"""
+    out, k = {}, 0
+    while k < len(stmts):
+        s = stmts[k]
+        if s.lower().startswith(".data"):
+            head = s.split()
+            if len(head) >= 3 and head[1].lower() not in ("merge", "laminated"):
+                name, cols = head[1], head[2:]
+                toks = []
+                k += 1
+                while k < len(stmts) and not stmts[k].lower().startswith(".enddata"):
+                    toks += stmts[k].replace(",", " ").split()
+                    k += 1
+                vals = _to_values(toks, f".DATA {name}")
+                if len(vals) % len(cols):
+                    raise UserInputError(f".DATA {name}의 값 개수({len(vals)})가 열 개수({len(cols)})로 나누어떨어지지 않습니다.")
+                arr = vals.reshape(-1, len(cols))
+                out[name] = {c.lower(): arr[:, j] for j, c in enumerate(cols)}
+        k += 1
     return out
 
 
 def read_pwl(src: Source) -> Parsed:
     text = src.text()[0]
     notes = []
+    stmts = _spice_lines(text)
     sources = []
-    if src.ext == ".asc":
-        for blk in re.split(r"(?m)^SYMBOL\s+", text)[1:]:
-            sym = blk.split()[0].lower() if blk.split() else ""
-            mi = re.search(r"(?m)^SYMATTR\s+InstName\s+(\S+)", blk)
-            mv = re.search(r"(?m)^SYMATTR\s+Value\s+(.*)$", blk)
-            if mi and mv and re.search(r"(?i)\bpwl\b", mv.group(1)):
-                kind = "current" if "current" in sym or mi.group(1).upper().startswith("I") else "voltage"
-                sources.append((mi.group(1), kind, mv.group(1)))
-    else:
-        for st in _netlist_statements(text):
-            m = re.match(r"^\s*([IiVv][^\s]*)\s+(\S+)\s+(\S+)\s+(.*)$", st)
-            if m and re.search(r"(?i)\bpwl\b", m.group(4)):
-                kind = "current" if m.group(1)[0] in "Ii" else "voltage"
-                sources.append((m.group(1), kind, m.group(4)))
+    for st in stmts:
+        m = re.match(r"^\s*([IiVv][^\s]*)\s+(\S+)\s+(\S+)\s+(.*)$", st)
+        if m and re.search(r"(?i)\bpwl\b", m.group(4)):
+            sources.append((m.group(1), "current" if m.group(1)[0] in "Ii" else "voltage", m.group(4)))
     cols = []
     if sources:
+        datas = None
         for name, kind, body in sources:
-            t, v, fref = parse_pwl_body(body, file_mode=False, notes=notes)
-            if fref:
-                fp = Path(fref).expanduser()
-                if not fp.is_absolute():
-                    fp = src.path.parent / fp
-                if not fp.is_file():
-                    raise UserInputError(f"{name}의 PWL FILE이 가리키는 파일이 없습니다: {fp}")
-                t, v, _ = parse_pwl_body(decode_bytes(fp.read_bytes())[0], file_mode=True, notes=notes)
-                notes.append(f"{name}: PWL FILE={fp} 를 읽었습니다.")
+            inner = re.search(r"(?i)\bpwl\b\s*\(?\s*([A-Za-z_]\w*)\s*,?\s*([A-Za-z_]\w*)\s*\)?\s*$", body)
+            if inner and spice_number(inner.group(1)) is None:     # 데이터 기반 PWL: PWL(TIME, col)
+                datas = _data_blocks(stmts) if datas is None else datas
+                tc, vc = inner.group(1).lower(), inner.group(2).lower()
+                hit = [(dn, d) for dn, d in datas.items() if tc in d and vc in d]
+                if not hit:
+                    raise UserInputError(f"{name}의 PWL({inner.group(1)}, {inner.group(2)})에 해당하는 .DATA 블록을 찾지 못했습니다.")
+                dn, d = hit[0]
+                t, v = d[tc].astype(float), d[vc].astype(float)
+                notes.append(f"{name}: .DATA {dn}의 {inner.group(1)}, {inner.group(2)} 열을 읽었습니다.")
+            else:
+                t, v, _ = parse_pwl_body(body, notes, name)
+            _check_increasing(t, name)
             cols.append(Column(name, v, "A" if kind == "current" else "V", "data", kind, x=t, x_unit="s"))
-        fmt = "LTspice 회로도 PWL" if src.ext == ".asc" else "SPICE 넷리스트 PWL"
+        fmt = "HSPICE 넷리스트 PWL"
     else:
-        t, v, _ = parse_pwl_body(text, file_mode=True, notes=notes)
+        body = " ".join(s for s in stmts if not s.startswith("."))
+        if not body.strip():
+            raise UserInputError(f"'{src.name}'에서 PWL 소스(I.../V... PWL(...))나 PWL 값을 찾지 못했습니다.")
+        t, v, _ = parse_pwl_body(body, notes, "PWL")
+        _check_increasing(t, "PWL")
         cols.append(Column("PWL", v, None, "data", None, x=t, x_unit="s"))
-        notes.append("PWL 파일 값은 SI 단위(초, A)로 해석했습니다.")
-        fmt = "PWL 파일"
-    if not cols or all(len(c.values) < 2 for c in cols):
+        notes.append("PWL 값은 SI 단위(초, A)로 해석했습니다.")
+        fmt = "PWL 값 파일"
+    if all(len(c.values) < 2 for c in cols):
         raise UserInputError("PWL에서 (시간, 값) 쌍을 2개 이상 찾지 못했습니다.")
     return Parsed(fmt, [Block("pwl", cols)], {}, True, notes=notes)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 스코프 바이너리: Tektronix ISF / LeCroy TRC / Keysight BIN
-# ─────────────────────────────────────────────────────────────────────────────
-def read_isf(src: Source) -> Parsed:
-    d = src.data
-    m = re.search(rb"[:;]?CURV[A-Z]*\s+", d)
-    if not m:
-        raise UserInputError("Tektronix ISF 파일에서 CURVE 데이터를 찾지 못했습니다.")
-    hdr = d[: m.start()].decode("latin-1")
-    p = {}
-    for part in hdr.split(";"):
-        part = re.sub(r"^(?:[A-Za-z]+:)+", "", part.strip().lstrip(":"))
-        kv = part.split(None, 1)
-        if len(kv) == 2:
-            p[kv[0].upper()] = kv[1].strip().strip('"')
-
-    def g(*keys, default=None):
-        for k in keys:
-            if k in p:
-                return p[k]
-        return default
-    enc = (g("ENCDG", "ENC", default="BIN") or "BIN").upper()
-    nb = int(float(g("BYT_NR", "BYT_N", default="2")))
-    bfmt = (g("BN_FMT", "BN_F", default="RI") or "RI").upper()
-    order = (g("BYT_OR", "BYT_O", default="MSB") or "MSB").upper()
-    xincr = float(g("XINCR", "XIN"))
-    xzero = float(g("XZERO", "XZE", default="0"))
-    ptoff = float(g("PT_OFF", "PT_O", default="0"))
-    ymult = float(g("YMULT", "YMU"))
-    yoff = float(g("YOFF", "YOF", default="0"))
-    yzero = float(g("YZERO", "YZE", default="0"))
-    xunit = g("XUNIT", "XUN", default="s")
-    yunit = g("YUNIT", "YUN")
-    after = m.end()
-    if enc.startswith("ASC"):
-        raw = np.array([float(x) for x in re.split(r"[,\s]+", d[after:].decode("latin-1").strip()) if x], float)
-    else:
-        if d[after:after + 1] != b"#":
-            raise UserInputError("Tektronix ISF 바이너리 블록 형식을 읽지 못했습니다.")
-        nd = int(chr(d[after + 1]))
-        L = int(d[after + 2: after + 2 + nd]) if nd else len(d) - after - 2
-        start = after + 2 + nd
-        buf = d[start: start + L]
-        dt = ("f" if bfmt == "FP" else "i" if bfmt == "RI" else "u") + str(nb)
-        dt = (">" if order.startswith("MSB") else "<") + dt
-        raw = np.frombuffer(buf[: len(buf) // nb * nb], dtype=dt).astype(float)
-    y = (raw - yoff) * ymult + yzero
-    t = xzero + (np.arange(len(y)) - ptoff) * xincr
-    notes = []
-    if (g("PT_FMT", "PT_F", default="Y") or "Y").upper().startswith("ENV"):
-        notes.append("envelope(최소/최대 쌍) 형식이라 값이 번갈아 최소/최대입니다.")
-    name = g("WFID", default="CH")
-    name = name.split(",")[0] if name else "CH"
-    cols = [Column("time", t, xunit, "time"), Column(name, y, yunit)]
-    return Parsed("Tektronix ISF", [Block("waveform", cols)], p, False, notes=notes)
-
-
-def read_trc(src: Source) -> Parsed:
-    d = src.data
-    p = d.find(b"WAVEDESC")
-    le = struct.unpack_from("<h", d, p + 34)[0] == 1
-    e = "<" if le else ">"
-    U = lambda f, off: struct.unpack_from(e + f, d, p + off)[0]  # noqa: E731
-    comm_type = U("h", 32)
-    wd, ut, rd1, tt, rt, ra1, wa1 = (U("l", 36), U("l", 40), U("l", 44), U("l", 48), U("l", 52), U("l", 56),
-                                     U("l", 60))
-    nsub = max(1, U("l", 144))
-    gain, voff = U("f", 156), U("f", 160)
-    hint, hoff = U("f", 176), U("d", 180)
-    vunit = d[p + 196: p + 244].split(b"\x00")[0].decode("latin-1").strip()
-    hunit = d[p + 244: p + 292].split(b"\x00")[0].decode("latin-1").strip()
-    start = p + wd + ut + rd1 + tt + rt + ra1
-    if start + wa1 > len(d):
-        start = p + wd + ut + tt + rt
-    dtyp = e + ("i1" if comm_type == 0 else "i2")
-    raw = np.frombuffer(d[start: start + wa1], dtype=dtyp).astype(float)
-    y = gain * raw - voff
-    blocks = []
-    n = len(y) // nsub
-    for s in range(nsub):
-        ys = y[s * n:(s + 1) * n]
-        t = hoff + np.arange(len(ys)) * hint
-        blocks.append(Block(f"segment {s + 1}" if nsub > 1 else "waveform",
-                            [Column("time", t, hunit or "s", "time"), Column("CH", ys, vunit or None)]))
-    return Parsed("LeCroy TRC", blocks, {}, False)
-
-
-_AG_UNITS = {1: "V", 2: "s", 4: "A", 6: "Hz"}
-
-
-def read_keysight_bin(src: Source) -> Parsed:
-    d = src.data
-    nwf = struct.unpack_from("<i", d, 8)[0]
-    pos = 12
-    cols, times = [], []
-    for w in range(nwf):
-        hsz = struct.unpack_from("<i", d, pos)[0]
-        wtype, nbuf, npts, count = struct.unpack_from("<4i", d, pos + 4)
-        xdo, xinc, xorg = struct.unpack_from("<3d", d, pos + 24)
-        xu, yu = struct.unpack_from("<2i", d, pos + 48)
-        label = d[pos + 112: pos + 128].split(b"\x00")[0].decode("latin-1").strip() or f"wave{w + 1}"
-        pos += hsz
-        y = None
-        for b in range(nbuf):
-            dhs = struct.unpack_from("<i", d, pos)[0]
-            btype, bpp = struct.unpack_from("<2h", d, pos + 4)
-            bsz = struct.unpack_from("<i", d, pos + 8)[0]
-            pos += dhs
-            buf = d[pos: pos + bsz]
-            pos += bsz
-            if y is None:
-                if btype in (1, 2, 3, 4):
-                    y = np.frombuffer(buf, "<f4" if bpp == 4 else "<f8").astype(float)
-                elif btype == 5:
-                    y = np.frombuffer(buf, "<i4").astype(float)
-                elif btype == 6:
-                    y = np.frombuffer(buf, "<u1").astype(float)
-        if y is None:
-            continue
-        t = xorg + np.arange(len(y)) * xinc
-        times.append(t)
-        cols.append(Column(label, y, _AG_UNITS.get(yu)))
-    if not cols:
-        raise UserInputError("Keysight BIN 파일에서 파형을 찾지 못했습니다.")
-    same = all(len(t) == len(times[0]) and np.allclose(t, times[0]) for t in times)
-    if same:
-        allc = [Column("time", times[0], "s", "time")] + cols
-    else:
-        for c, t in zip(cols, times):
-            c.x, c.x_unit = t, "s"
-        allc = cols
-    return Parsed("Keysight/Agilent BIN", [Block("waveform", allc)], {}, False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1657,21 +986,31 @@ def match_col(cols, spec, what="열"):
                          f"열 목록: {'; '.join(describe_columns(cols))}")
 
 
+def _block_desc(k, b):
+    tc = next((c for c in b.columns if c.role == "time"), None)
+    rng = ""
+    if tc is not None and len(tc.values):
+        u = f" {tc.unit}" if tc.unit else ""
+        rng = f", 시간 {np.nanmin(tc.values):.4g} ~ {np.nanmax(tc.values):.4g}{u}"
+    return f"{k}: {b.label} ({len(b.columns[0].values):,}점{rng})"
+
+
 def _choose_blocks(blocks, spec):
     if len(blocks) == 1:
         return [(1, blocks[0])]
-    labels = [f"{k}: {b.label} ({len(b.columns[0].values):,}점)" for k, b in enumerate(blocks, 1)]
+    labels = [_block_desc(k, b) for k, b in enumerate(blocks, 1)]
     lab = "; ".join(labels[:30]) + (f" ... (총 {len(labels)}개)" if len(labels) > 30 else "")
     if spec is None or str(spec).strip() == "":
         raise UserInputError(
-            f"이 파일에는 데이터 묶음(block)이 {len(blocks)}개 있습니다 (LTspice .step, 여러 세그먼트, 시간이 다시 0부터 시작하는 구간 등): "
-            f"{lab}. block에 번호(1부터) 또는 'all'을 지정해 주세요.")
+            f"이 파일은 시간이 {len(blocks) - 1}번 처음 근처로 되돌아가서 데이터 묶음(block) {len(blocks)}개로 나뉩니다 "
+            f"(여러 번의 측정/세그먼트/sweep이 한 파일에 이어져 있는 경우): {lab}. "
+            "block에 번호(1부터), 'all'(각각 따로), 'concat'(시간순으로 이어 붙여 하나로) 중 하나를 지정해 주세요.")
     s = str(spec).strip().lower()
-    if s == "all":
+    if s in ("all", "concat"):
         return list(enumerate(blocks, 1))
     if s.isdigit() and 1 <= int(s) <= len(blocks):
         return [(int(s), blocks[int(s) - 1])]
-    raise UserInputError(f"block '{spec}'이(가) 올바르지 않습니다. 가능한 값: 1~{len(blocks)} 또는 'all'. 목록: {lab}")
+    raise UserInputError(f"block '{spec}'이(가) 올바르지 않습니다. 가능한 값: 1~{len(blocks)}, 'all', 'concat'. 목록: {lab}")
 
 
 def build_profiles(parsed: Parsed, opts: LoadOptions):
@@ -1851,4 +1190,18 @@ def build_profiles(parsed: Parsed, opts: LoadOptions):
                 w.append(wreg)
             results.append({"label": block.label, "block_index": bk, "column": c.name, "t": t, "i": i,
                             "info": {k: v for k, v in info.items() if v is not None}, "warnings": w})
+    if str(opts.block or "").strip().lower() == "concat" and len(chosen_blocks) > 1:
+        merged = []
+        for col in dict.fromkeys(r["column"] for r in results):
+            rs = [r for r in results if r["column"] == col]
+            t, i = ops.place_sequence([(r["t"], r["i"]) for r in rs])
+            w = []
+            for r in rs:
+                w += [x for x in r["warnings"] if x not in w]
+            w.append(f"block {len(rs)}개를 시간순으로 이어 붙였습니다 (각 block은 앞 block이 끝난 바로 다음부터 시작).")
+            info = dict(rs[0]["info"], block=f"block 1~{len(rs)} 이어붙임")
+            merged.append({"label": "concat", "block_index": 1, "column": col, "t": t, "i": i, "info": info,
+                           "warnings": w})
+        results = merged
     return results
+

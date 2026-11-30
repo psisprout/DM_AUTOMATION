@@ -1,4 +1,4 @@
-"""테스트/데모용 샘플 파일 생성기.
+"""테스트/데모용 샘플 파일 생성기 (CSV/TXT 표, HSPICE PWL).
 
 같은 기준 파형(1 ms, 1 us 간격, idle 1 mA + 200~500 us 구간 100 mA burst + 작은 sin)을
 여러 양식으로 써서, 어떤 양식으로 읽어도 같은 파형이 나오는지 확인한다.
@@ -9,8 +9,6 @@
 from __future__ import annotations
 
 import gzip
-import json
-import struct
 import sys
 from pathlib import Path
 
@@ -128,138 +126,30 @@ def make_all(d: Path) -> dict:
     vc = ";Version, 1, 0\n;/I0/I_VDD tran, /out tran\n;X, Y, X, Y\n;s, A, s, V\n" + "".join(
         f"{T[k]:.9e},{I[k]:.9e},{T[k]:.9e},{V[k]:.6e}\n" for k in range(N))
     reg("vcsv", _w(d / "viva.vcsv", vc))
-    # ── PWL / 넷리스트 ──────────────────────────────────────────────────────
-    pts = [(0, 1e-3), (200e-6, 1e-3), (201e-6, 0.1), (500e-6, 0.1), (501e-6, 1e-3), (999e-6, 1e-3)]
-    pwl_mean = sum(0.5 * (a[1] + b[1]) * (b[0] - a[0]) for a, b in zip(pts[:-1], pts[1:])) / 999e-6
-    reg("pwl_file", _w(d / "stim.pwl", "* PWL test\n0 1m\n200u 1m\n+1u 100m\n500u 100m\n+1u 1m\n999u 1m\n"),
-        n=6, tol=1e-9)
-    S["pwl_file"]["mean"] = pwl_mean
-    _w(d / "stim_ref.txt", "0,1m\n200u,1m\n201u,100m\n500u,100m\n501u,1m\n999u,1m\n")
-    net = ("* test netlist\nV1 vdd 0 PWL(0 0 1u 1.8)\nIload vdd 0 PWL(0 1m 200u 1m\n+ 201u 100m 500u 100m\n"
-           "+ 501u 1m 999u 1m)\nIref vdd 0 PWL FILE=\"stim_ref.txt\"\n.tran 1n 1m\n.end\n")
-    reg("netlist", _w(d / "test.sp", net), {"current_col": "Iload"}, n=6, tol=1e-9)
-    S["netlist"]["mean"] = pwl_mean
-    reg("netlist_fileref", d / "test.sp", {"current_col": "Iref"}, n=6, tol=1e-9)
-    S["netlist_fileref"]["mean"] = pwl_mean
-    asc = ("Version 4\nSHEET 1 880 680\nSYMBOL current 128 96 R0\nSYMATTR InstName I1\n"
-           "SYMATTR Value PWL(0 1m 200u 1m 201u 100m 500u 100m 501u 1m 999u 1m)\n"
-           "SYMBOL voltage 0 0 R0\nSYMATTR InstName V1\nSYMATTR Value 1.8\n")
-    reg("ltspice_asc", _w(d / "circuit.asc", asc), n=6, tol=1e-9)
-    S["ltspice_asc"]["mean"] = pwl_mean
-    reg("pwl_repeat", _w(d / "repeat.pwl", "PWL REPEAT FOR 3 (0 0 1u 1m 2u 0) ENDREPEAT\n"), n=9, tol=1e-9)
-    S["pwl_repeat"]["mean"] = None
-    # ── SPICE raw ───────────────────────────────────────────────────────────
-    hdr = ("Title: test\nDate: Mon Jan  1 00:00:00 2024\nPlotname: Transient Analysis\nFlags: real\n"
-           f"No. Variables: 3\nNo. Points: {N}\nVariables:\n\t0\ttime\ttime\n\t1\tv(out)\tvoltage\n\t2\ti(v1)\tcurrent\n")
-    data = np.column_stack([T, V, I]).astype("<f8").tobytes()
-    (d / "ngspice_bin.raw").write_bytes((hdr + "Binary:\n").encode() + data)
-    reg("raw_ngspice_bin", d / "ngspice_bin.raw")
-    asc_vals = "".join(f" {k}\t{T[k]:.15e}\n\t{V[k]:.15e}\n\t{I[k]:.15e}\n" for k in range(N))
-    _w(d / "ngspice_ascii.raw", hdr + "Values:\n" + asc_vals)
-    reg("raw_ngspice_ascii", d / "ngspice_ascii.raw")
-    lth = ("Title: * C:\\test.asc\nDate: Mon Jan  1 00:00:00 2024\nPlotname: Transient Analysis\n"
-           "Flags: real forward stepped\nNo. Variables: 3\nNo. Points: {np}\nOffset:   0.0000000000000000e+000\n"
-           "Command: Linear Technology Corporation LTspice XVII\nVariables:\n\t0\ttime\ttime\n\t1\tV(out)\tvoltage\n"
-           "\t2\tI(R1)\tdevice_current\nBinary:\n")
-    rec = np.dtype([("t", "<f8"), ("v", "<f4"), ("i", "<f4")])
-    arr = np.zeros(2 * N, rec)
-    arr["t"] = np.concatenate([T, T])
-    arr["t"][N + 1] *= -1  # LTspice 시간 부호 플래그 흉내
-    arr["v"] = np.concatenate([V, V])
-    arr["i"] = np.concatenate([I, 2 * I])
-    (d / "ltspice_step.raw").write_bytes(lth.format(np=2 * N).encode("utf-16-le") + arr.tobytes())
-    reg("raw_ltspice_step", d / "ltspice_step.raw", {"block": "1"}, tol=1e-6)
-    # ── CSDF / PSF ──────────────────────────────────────────────────────────
-    cs = ("#H\nSOURCE='HSPICE' VERSION='2020'\nTITLE='test'\nSUBTITLE=''\nTIME=0\nANALYSIS='Transient Analysis' "
-          "SERIALNO='1'\nNODES='2'\n#N\n'v(out)' 'i(v1)'\n")
-    cs += "".join(f"#C {T[k]:.9e} 2\n{V[k]:.9e}:1 {I[k]:.9e}:2\n" for k in range(N)) + "#;\n"
-    reg("csdf", _w(d / "hspice.csdf", cs))
-    ps = ('HEADER\n"PSFversion" "1.00"\n"simulator" "spectre"\nTYPE\n"sweep" FLOAT DOUBLE PROP(\n"key" "sweep"\n)\n'
-          '"V" FLOAT DOUBLE PROP(\n"key" "node"\n"units" "V"\n)\n"I" FLOAT DOUBLE PROP(\n"key" "branch"\n"units" "A"\n)\n'
-          'SWEEP\n"time" "sweep" PROP(\n"key" "sweep"\n)\nTRACE\n"out" "V"\n"V1:p" "I"\nVALUE\n')
-    ps += "".join(f'"time" {T[k]:.15e}\n"out" {V[k]:.15e}\n"V1:p" {I[k]:.15e}\n' for k in range(N)) + "END\n"
-    reg("psfascii", _w(d / "tran.tran.psfascii", ps))
-    # ── 스코프 바이너리 ─────────────────────────────────────────────────────
-    ymult = 1e-5
-    raw16 = np.round(I / ymult).astype(">i2")
-    isf_h = (f':WFMPRE:BYT_NR 2;BIT_NR 16;ENCDG BIN;BN_FMT RI;BYT_OR MSB;WFID "Ch1, DC coupling, 20.0mA/div, '
-             f'100.0us/div, {N} points, Sample mode";NR_PT {N};PT_FMT Y;XUNIT "s";XINCR 1.0000E-6;XZERO 0.0E+0;'
-             f'PT_OFF 0;YUNIT "A";YMULT {ymult:.4E};YOFF 0.0E+0;YZERO 0.0E+0;:CURVE ')
-    blk = raw16.tobytes()
-    ln = str(len(blk))
-    (d / "tek.isf").write_bytes(isf_h.encode() + b"#" + str(len(ln)).encode() + ln.encode() + blk + b"\n")
-    reg("tek_isf", d / "tek.isf", tol=ymult)
-    desc = bytearray(346)
-    desc[0:8] = b"WAVEDESC"
-    desc[16:26] = b"LECROY_2_3"
-    struct.pack_into("<h", desc, 32, 1)
-    struct.pack_into("<h", desc, 34, 1)
-    struct.pack_into("<l", desc, 36, 346)
-    struct.pack_into("<l", desc, 60, 2 * N)
-    struct.pack_into("<l", desc, 116, N)
-    struct.pack_into("<l", desc, 144, 1)
-    struct.pack_into("<f", desc, 156, ymult)
-    struct.pack_into("<f", desc, 160, 0.0)
-    struct.pack_into("<f", desc, 176, 1e-6)
-    struct.pack_into("<d", desc, 180, 0.0)
-    desc[196:197] = b"A"
-    desc[244:245] = b"S"
-    body = bytes(desc) + np.round(I / ymult).astype("<i2").tobytes()
-    (d / "lecroy.trc").write_bytes(b"#9" + f"{len(body):09d}".encode() + body)
-    reg("lecroy_trc", d / "lecroy.trc", tol=2 * ymult)
-    wf = bytearray(140)
-    struct.pack_into("<5i", wf, 0, 140, 1, 1, N, 1)
-    struct.pack_into("<f", wf, 20, 1e-3)
-    struct.pack_into("<3d", wf, 24, 0.0, 1e-6, 0.0)
-    struct.pack_into("<2i", wf, 48, 2, 4)
-    wf[112:115] = b"CH1"
-    dh = struct.pack("<i2hi", 12, 1, 4, 4 * N)
-    payload = bytes(wf) + dh + I.astype("<f4").tobytes()
-    (d / "keysight.bin").write_bytes(b"AG10" + struct.pack("<2i", 12 + len(payload), 1) + payload)
-    reg("keysight_bin", d / "keysight.bin", tol=1e-7)
-    # ── 바이너리/구조화 데이터 ───────────────────────────────────────────────
-    np.save(d / "arr.npy", np.column_stack([T, I]))
-    reg("npy", d / "arr.npy")
-    np.savez(d / "arrays.npz", time=T, current=I, voltage=V)
-    reg("npz", d / "arrays.npz")
-    _w(d / "dict.json", json.dumps({"device": "x", "dt": 1e-6, "time_s": T.tolist(), "current_A": I.tolist()}))
-    reg("json_dict", d / "dict.json")
-    _w(d / "records.json", json.dumps([{"t": float(a), "i_mA": float(b * 1e3)} for a, b in zip(T, I)]))
-    reg("json_records", d / "records.json")
     with gzip.open(d / "gz_basic.csv.gz", "wt") as f:
         f.write("Time (ms),Current (mA)\n" + rows("%.6f", "%.6f", ",", 1e-3, 1e-3))
     reg("gzip_csv", d / "gz_basic.csv.gz")
-    try:
-        import pandas as pd
-        with pd.ExcelWriter(d / "book.xlsx") as xw:
-            pd.DataFrame({"메모": ["측정 조건", "VBAT=3.8V"]}).to_excel(xw, sheet_name="cover", index=False)
-            pd.DataFrame({"Time (s)": T, "Current (mA)": I * 1e3}).to_excel(xw, sheet_name="data", index=False)
-        reg("xlsx", d / "book.xlsx")
-        try:
-            pd.DataFrame({"t": T, "i": I}).to_parquet(d / "data.parquet")
-            reg("parquet", d / "data.parquet")
-            pd.DataFrame({"t": T, "i": I}).reset_index(drop=True).to_feather(d / "data.feather")
-            reg("feather", d / "data.feather")
-        except Exception:
-            pass
-    except ImportError:
-        pass
-    try:
-        import scipy.io
-        scipy.io.savemat(d / "meas.mat", {"meas": {"t": T, "i_ua": I * 1e6, "dt": 1e-6}})
-        reg("mat", d / "meas.mat", {"current_col": "meas.i_ua", "current_unit": "uA"})
-    except ImportError:
-        pass
-    try:
-        import h5py
-        with h5py.File(d / "meas.h5", "w") as f:
-            g = f.create_group("run1")
-            g.create_dataset("time", data=T)
-            ds = g.create_dataset("current", data=I * 1e3)
-            ds.attrs["units"] = "mA"
-        reg("hdf5", d / "meas.h5")
-    except ImportError:
-        pass
+    # ── HSPICE PWL ──────────────────────────────────────────────────────────
+    pts = [(0, 1e-3), (200e-6, 1e-3), (201e-6, 0.1), (500e-6, 0.1), (501e-6, 1e-3), (999e-6, 1e-3)]
+    pwl_mean = sum(0.5 * (a[1] + b[1]) * (b[0] - a[0]) for a, b in zip(pts[:-1], pts[1:])) / 999e-6
+
+    def reg_pwl(name, path, opts=None, n=6, mean=pwl_mean, t0=0.0):
+        reg(name, path, opts, tol=1e-9, n=n, t0=t0)
+        S[name]["mean"] = mean
+    reg_pwl("pwl_values", _w(d / "stim.pwl", "* PWL 값만 있는 파일\n0 1m\n200u 1m\n201u 100m\n500u 100m\n501u 1m\n999u 1m\n"))
+    reg_pwl("pwl_bare_plus", _w(d / "bare_pwl.txt", "PWL(\n+ 0 1m\n+ 200u 1m\n+ 201u 100m\n+ 500u 100m $ burst\n"
+                                                    "+ 501u 1m\n+ 999u 1m\n+ )\n"))
+    net = ("* test netlist\nV1 vdd 0 PWL(0 0 1u 1.8)\nIload vdd 0 PWL(0 1m 200u 1m $ idle\n"
+           "* 주석 줄\n+ 201u 100m 500u 100m\n+ 501u 1m 999u 1m)\nIaux vdd 0 PWL(0 0 1u 2m)\n.tran 1n 1m\n.end\n")
+    reg_pwl("netlist", _w(d / "test.sp", net), {"current_col": "Iload"})
+    reg_pwl("netlist_td", _w(d / "td.sp", "I1 a 0 pwl (0, 1m, 200u, 1m, 201u, 0.1, 500u, 0.1, 501u, 1m, 999u, 1m) "
+                                          "TD=10u R\n"), t0=10e-6)
+    data = (".DATA stim t ival\n0 1m\n200u 1m\n201u 100m\n500u 100m\n501u 1m\n999u 1m\n.ENDDATA\n"
+            "I1 vdd 0 PWL(t, ival)\n.TRAN DATA=stim\n")
+    reg_pwl("hspice_data", _w(d / "data_pwl.sp", data))
+    # HSPICE 배율: 1000u = 1m, 1MA = 1 milli(대소문자 무관, A는 단위가 아니라 atto지만 M이 먼저), 1e15a = 1m
+    reg_pwl("hspice_suffix", _w(d / "suffix.sp", "I1 a 0 PWL(0 1000u 0.2ms 1M 201us 0.1 0.5MS 100000u "
+                                                 "501u 1e-3 999u 1000000000000000a)\n"))
     return S
 
 

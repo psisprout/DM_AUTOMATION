@@ -42,7 +42,14 @@ except ImportError:  # mcp 1.x
 # ═════════════════════════════════════════════════════════════════════════════
 BASE_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = BASE_DIR / "scripts"
-SCRIPT_TIMEOUT_SEC = 60          # 스크립트 한 번 실행 제한 시간 (늘리려면 관리자와 상의)
+# 스크립트 한 번 실행 제한 시간 (기본 60초, 환경변수 MCP_SCRIPT_TIMEOUT_SEC로 변경)
+SCRIPT_TIMEOUT_SEC = int(os.environ.get("MCP_SCRIPT_TIMEOUT_SEC", "60"))
+# current profile 작업공간: CP_WORKSPACE(상대경로면 서버 시작 폴더 기준) 또는 '서버 시작 폴더/cp_workspace'.
+# opencode는 MCP 서버를 opencode를 실행한 폴더에서 띄우므로, 보통 그 프로젝트 폴더 아래에 생긴다.
+LAUNCH_DIR = Path.cwd()
+CP_WORKSPACE = Path(os.environ.get("CP_WORKSPACE") or "cp_workspace").expanduser()
+if not CP_WORKSPACE.is_absolute():
+    CP_WORKSPACE = (LAUNCH_DIR / CP_WORKSPACE).resolve()
 NEEDS_USER = "[사용자 확인 필요]"
 
 logging.basicConfig(stream=sys.stderr, level=os.environ.get("MCP_LOG_LEVEL", "INFO"),
@@ -114,7 +121,8 @@ def run_script(script: str, args: list, watch_dirs: Optional[list] = None) -> di
         raise ToolError(f"실행할 수 없는 스크립트입니다 (chmod +x 필요): {script}")
     cmd += [str(a) for a in args]
     before = _snapshot(watch_dirs)
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", MPLBACKEND="Agg")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", MPLBACKEND="Agg", CP_WORKSPACE=str(CP_WORKSPACE),
+               MPLCONFIGDIR=str(CP_WORKSPACE / ".mplconfig"))   # matplotlib 캐시도 홈 대신 작업공간에
     log.info("run: %s", " ".join(cmd))
     try:
         proc = subprocess.run(cmd, cwd=str(SCRIPTS_DIR), stdin=subprocess.DEVNULL, capture_output=True,
@@ -201,9 +209,8 @@ def load_current_profile(
     shunt_ohm: Annotated[Optional[Union[float, str]], Field(
         description="전압 열을 션트 저항으로 나눠 전류로 바꿀 때의 저항값. 숫자면 Ω, '10mohm', '0.1'처럼 쓴다.")] = None,
     block: Annotated[Optional[Union[int, str]], Field(
-        description="파일에 데이터 묶음이 여러 개일 때(LTspice .step, 스코프 세그먼트 등) 고를 번호(1부터) 또는 'all'.")] = None,
-    sheet: Annotated[Optional[Union[int, str]], Field(
-        description="엑셀 파일의 시트 이름 또는 번호(1부터). 비우면 데이터가 있는 첫 시트.")] = None,
+        description="시간이 처음으로 되돌아가서 데이터 묶음(block)이 여러 개일 때: 번호(1부터) = 그 묶음만, "
+                    "'all' = 묶음마다 따로, 'concat' = 시간순으로 이어 붙여 하나로. 오류 메시지가 물어볼 때만 넣는다.")] = None,
     overwrite: Annotated[bool, Field(description=WS_OVERWRITE_DESC)] = False,
 ) -> dict[str, Any]:
     """전류 파형 파일을 읽어 작업공간에 이름을 붙여 저장합니다. 다른 모든 current profile tool의 시작점입니다.
@@ -211,16 +218,16 @@ def load_current_profile(
     언제 사용하나:
     - "이 파일 불러와줘", "/data/a.csv 전류 파형 열어줘", "이 csv랑 pwl 파일 비교하고 싶어" 처럼
       전류 파형(current profile) 파일을 처음 다룰 때. 다른 tool은 파일 경로가 아니라 여기서 붙인 이름을 쓴다.
-    - 읽을 수 있는 양식: CSV/TSV/TXT(쉼표, 탭, 공백, 세미콜론+소수점쉼표, 앞쪽 메타데이터 줄), 스코프 CSV
-      (Tektronix, Keysight, Rigol, LeCroy, PicoScope), Monsoon/Otii/Joulescope CSV, PWL 파일, SPICE 넷리스트의
-      PWL 소스, LTspice .asc, SPICE raw(LTspice/ngspice/Xyce, binary/ASCII, .step), LTspice 'Export data' txt,
-      ngspice wrdata, HSPICE CSDF, Cadence PSF ASCII / ViVA CSV, Tektronix .isf, LeCroy .trc, Keysight .bin,
-      엑셀(.xlsx/.xls/.ods), JSON, .npy/.npz, MATLAB .mat, HDF5, Parquet, Feather, TDMS, 그리고 이들의 .gz.
+    - 읽을 수 있는 양식:
+      CSV/TXT 표 (쉼표, 탭, 공백, 세미콜론+소수점쉼표, 앞쪽 메타데이터 줄, 1.5n/2.3m 같은 SI 접미사, 스코프 CSV),
+      HSPICE PWL (넷리스트의 I/V 소스 PWL(...), '+' 이어쓰기, TD=, .DATA 기반 PWL, PWL 값만 있는 파일).
 
     사용자에게 받아야 하는 값:
     - path(파일 절대경로)는 필수. 사용자가 말하지 않았으면 호출하지 말고 먼저 물어본다.
     - 단위/열/샘플 간격은 파일에서 자동으로 알아낸다. 알아낼 수 없으면 "[사용자 확인 필요]" 오류로
       무엇이 필요한지(열 목록, dt, 단위, block 등) 알려주므로 그때 사용자에게 물어보고 다시 호출한다.
+    - block 오류(데이터 묶음 여러 개)를 받으면 묶음 목록(점 개수, 시간 범위)을 보여주고
+      번호 / 'all' / 'concat' 중 무엇을 원하는지 물어본다.
 
     사용하지 않는 경우:
     - 이미 불러온 파형을 다시 보거나 계산할 때 (그때는 이름으로 analyze/transform 등을 바로 호출).
@@ -242,7 +249,7 @@ def load_current_profile(
     args = ["load", f"--path={src}", "--json"]
     for f, v in (("name", name), ("current-col", current_col), ("time-col", time_col), ("time-unit", time_unit),
                  ("current-unit", current_unit), ("dt", dt), ("sample-rate", sample_rate), ("shunt-ohm", shunt_ohm),
-                 ("block", block), ("sheet", sheet)):
+                 ("block", block)):
         args += opt(f, v)
     if overwrite:
         args.append("--overwrite")
@@ -552,21 +559,22 @@ def plot_current_profiles(
 def export_current_profile(
     name: Annotated[Optional[str], Field(description=NAME_DESC)] = None,
     output_path: Annotated[Optional[str], Field(
-        description=OUTPUT_PATH_DESC + " 확장자로 형식을 정한다: .csv, .txt(탭 구분), .pwl(SPICE PWL 파일), .npz.")] = None,
-    format: Annotated[Literal["auto", "csv", "txt", "pwl", "npz"], Field(
-        description="저장 형식. auto면 확장자로 정한다.")] = "auto",
+        description=OUTPUT_PATH_DESC + " 확장자로 형식을 정한다: .csv, .txt(탭 구분), .pwl(시간 값 두 열), "
+                    ".inc/.sp(HSPICE에서 .include해서 쓰는 PWL 전류원 subckt).")] = None,
+    format: Annotated[Literal["auto", "csv", "txt", "pwl", "hspice"], Field(
+        description="저장 형식. auto면 확장자로 정한다. hspice = '.SUBCKT CP_이름 P N / I1 P N PWL(...)' 형태.")] = "auto",
     time_unit: Annotated[Literal["s", "ms", "us", "ns"], Field(
-        description="csv/txt에 쓸 시간 단위 (pwl/npz는 항상 s).")] = "s",
+        description="csv/txt에 쓸 시간 단위 (pwl/hspice는 항상 s).")] = "s",
     current_unit: Annotated[Literal["A", "mA", "uA", "nA"], Field(
-        description="csv/txt에 쓸 전류 단위 (pwl/npz는 항상 A).")] = "A",
+        description="csv/txt에 쓸 전류 단위 (pwl/hspice는 항상 A).")] = "A",
     include_history: Annotated[bool, Field(
         description="csv/txt 맨 앞에 '#' 주석으로 원본과 만든 과정을 기록할지. 다른 툴이 '#' 줄을 못 읽으면 false.")] = True,
     overwrite: Annotated[bool, Field(description=OVERWRITE_DESC)] = False,
 ) -> dict[str, Any]:
-    """작업공간의 전류 파형을 사용자가 정한 경로에 csv / txt / PWL / npz 파일로 저장합니다.
+    """작업공간의 전류 파형을 사용자가 정한 경로에 csv / txt / PWL / HSPICE PWL 전류원(.inc) 파일로 저장합니다.
 
     언제 사용하나:
-    - "결과 csv로 저장해줘", "/data/out.pwl로 내보내줘(시뮬레이션 입력용)", "mA, ms 단위로 저장해줘".
+    - "결과 csv로 저장해줘", "/data/out.pwl로 내보내줘", "HSPICE에 넣게 /sim/load.inc로 저장해줘", "mA, ms 단위로 저장해줘".
 
     사용자에게 받아야 하는 값:
     - name(어떤 파형인지)과 output_path(저장할 절대경로)는 필수. 경로를 말하지 않았으면 호출하지 말고 먼저 물어본다.
@@ -580,7 +588,7 @@ def export_current_profile(
     - output_path: 저장한 파일 절대경로, format, points, created/modified
 
     사용자에게 답할 때:
-    - 저장 경로, 형식, 단위, 점 개수를 알려준다.
+    - 저장 경로, 형식, 단위, 점 개수를 알려준다. hspice 형식이면 summary의 사용법(.include, X1 ... CP_이름)도 전한다.
     - "[사용자 확인 필요]" 오류(폴더 없음, 같은 이름 파일 존재 등)를 받으면 설명하고 다시 물어본다.
     """
     nm = _need_name(name)

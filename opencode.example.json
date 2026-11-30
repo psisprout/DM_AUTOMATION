@@ -4,10 +4,7 @@
     "current-profile": {
       "type": "local",
       "command": ["/절대경로/python3", "/절대경로/DM_AUTOMATION/MCP.py"],
-      "enabled": true,
-      "environment": {
-        "CP_WORKSPACE": "/절대경로/작업공간폴더"
-      }
+      "enabled": true
     }
   }
 }

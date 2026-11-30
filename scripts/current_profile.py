@@ -21,7 +21,9 @@ current_profile.py — 전류 파형(current profile)을 불러오고, 연산하
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import re
 import sys
 import time
 import traceback
@@ -106,7 +108,7 @@ def cmd_load(a):
         raise UserInputError("shunt_ohm은 0보다 커야 합니다.")
     opts = formats.LoadOptions(a.current_col, a.time_col, t_unit, a.current_unit, dt, shunt, a.block)
     t0 = time.time()
-    parsed = formats.read_file(path, sheet=a.sheet)
+    parsed = formats.read_file(path)
     results = formats.build_profiles(parsed, opts)
     log(f"parsed {path} as {parsed.fmt} in {time.time() - t0:.2f}s")
     base = a.name or sanitize_name(path.stem)
@@ -163,7 +165,7 @@ def cmd_load(a):
     if warnings:
         summary += f" 확인 필요 사항 {len(warnings)}건이 warnings에 있습니다."
     return _ok(summary, names=names, profiles=profiles, file_format=parsed.fmt, columns=cols,
-               warnings=warnings, workspace_files=files)
+               warnings=warnings, workspace=str(ws_dir()), workspace_files=files)
 
 
 def cmd_list(a):
@@ -427,9 +429,11 @@ def cmd_export(a):
     fmt = a.format
     ext = Path(a.output).suffix.lower()
     if fmt == "auto":
-        fmt = {".csv": "csv", ".txt": "txt", ".dat": "txt", ".tsv": "txt", ".pwl": "pwl", ".npz": "npz"}.get(ext)
+        fmt = {".csv": "csv", ".txt": "txt", ".dat": "txt", ".tsv": "txt", ".pwl": "pwl", ".inc": "hspice",
+               ".sp": "hspice", ".spi": "hspice", ".hsp": "hspice"}.get(ext)
         if fmt is None:
-            raise UserInputError(f"확장자 '{ext or '(없음)'}'로는 저장 형식을 정할 수 없습니다. .csv/.txt/.pwl/.npz 중 하나로 하거나 format을 지정해 주세요.")
+            raise UserInputError(f"확장자 '{ext or '(없음)'}'로는 저장 형식을 정할 수 없습니다. "
+                                 ".csv/.txt/.pwl/.inc 중 하나로 하거나 format을 지정해 주세요.")
     out, is_new = check_output_file(a.output, a.overwrite)
     notes = []
     tu, cu = a.time_unit, a.current_unit
@@ -437,16 +441,22 @@ def cmd_export(a):
     ck, cf = unit_info(cu)
     if tk != "time" or ck != "current":
         raise UserInputError("time_unit은 s/ms/us/ns, current_unit은 A/mA/uA/nA 중 하나여야 합니다.")
-    if fmt in ("pwl", "npz") and (tf != 1 or cf != 1):
+    if fmt in ("pwl", "hspice") and (tf != 1 or cf != 1):
         notes.append(f"{fmt} 형식은 항상 초(s)와 A로 저장합니다 (단위 옵션 무시).")
         tf = cf = 1.0
         tu, cu = "s", "A"
     t, i = p.t / tf, p.i / cf
     hist = p.history
-    if fmt == "npz":
-        with open(out, "wb") as fh:
-            np.savez(fh, t=p.t, i=p.i, meta=np.array(json.dumps({"format": "current_profile", "name": p.name,
-                                                                  "history": hist}, ensure_ascii=False)))
+    subckt = None
+    if fmt == "hspice":   # .include 후 'X1 vdd 0 CP_이름' 으로 쓰는 부하 전류 (vdd → 0 방향으로 흐름)
+        subckt = "CP_" + re.sub(r"[^0-9A-Za-z_]", "_", p.name)
+        header = [f"* current profile '{p.name}' ({len(t):,}점)", f"* source: {p.meta.get('source', '-')}"]
+        header += [f"* history: {h}" for h in hist[-10:]]
+        header += [f"* 사용법: .include '{out}'  →  X1 <전원노드> <접지노드> {subckt}", f".SUBCKT {subckt} P N",
+                   "I1 P N PWL("]
+        _write_table(out, t, i, " ", header, prefix="+", footer=["+ )", ".ENDS"])
+        if len(t) > 200000:
+            notes.append(f"PWL 점이 {len(t):,}개로 많습니다. 시뮬레이터가 느려지면 transform의 resample_dt로 줄이세요.")
     else:
         sep = "," if fmt == "csv" else " " if fmt == "pwl" else "\t"
         header = []
@@ -459,28 +469,36 @@ def cmd_export(a):
         if fmt == "pwl" and len(t) > 200000:
             notes.append(f"PWL 점이 {len(t):,}개로 많습니다. 시뮬레이터가 느려지면 transform의 resample_dt로 줄이세요.")
     size = out.stat().st_size
+    how = f" (사용법: .include 후 X1 <전원노드> <접지노드> {subckt})" if subckt else ""
     return _ok(f"'{p.name}'({len(t):,}점)을 {fmt.upper()} 형식으로 {out}에 {'새로 저장' if is_new else '덮어써서 저장'}했습니다 "
-               f"(시간 {tu}, 전류 {cu}, {size / 1e6:.2f} MB)." + (" " + " ".join(notes) if notes else ""),
-               output_path=str(out), format=fmt, points=int(len(t)),
+               f"(시간 {tu}, 전류 {cu}, {size / 1e6:.2f} MB){how}." + (" " + " ".join(notes) if notes else ""),
+               output_path=str(out), format=fmt, points=int(len(t)), subckt=subckt,
                created=[str(out)] if is_new else [], modified=[] if is_new else [str(out)])
 
 
-def _write_table(out, t, i, sep, header):
+def _write_table(out, t, i, sep, header, prefix=None, footer=()):
+    cols = {"p": np.full(len(t), prefix, dtype=object)} if prefix else {}
+    cols.update({"t": t, "i": i})
     try:
         import pandas as pd
         with open(out, "w", encoding="utf-8", newline="\n") as fh:
             for h in header:
                 fh.write(h + "\n")
-            df = pd.DataFrame({"t": t, "i": i})
+            df = pd.DataFrame(cols)
             try:
                 df.to_csv(fh, sep=sep, header=False, index=False, float_format="%.12g", lineterminator="\n")
             except TypeError:  # pandas < 1.5
                 df.to_csv(fh, sep=sep, header=False, index=False, float_format="%.12g", line_terminator="\n")
+            for f in footer:
+                fh.write(f + "\n")
     except ImportError:
         with open(out, "w", encoding="utf-8", newline="\n") as fh:
             for h in header:
                 fh.write(h + "\n")
-            np.savetxt(fh, np.column_stack([t, i]), fmt="%.12g", delimiter=sep)
+            pre = f"{prefix}{sep}" if prefix else ""
+            np.savetxt(fh, np.column_stack([t, i]), fmt=f"{pre}%.12g{sep}%.12g")
+            for f in footer:
+                fh.write(f + "\n")
 
 
 def cmd_delete(a):
@@ -522,7 +540,6 @@ def build_parser():
     s.add_argument("--sample-rate")
     s.add_argument("--shunt-ohm")
     s.add_argument("--block")
-    s.add_argument("--sheet")
     s.add_argument("--overwrite", action="store_true")
 
     add("list", "작업공간 목록")
@@ -584,7 +601,7 @@ def build_parser():
     s = add("export", "파일로 저장")
     s.add_argument("--name", required=True)
     s.add_argument("--output", required=True)
-    s.add_argument("--format", choices=["auto", "csv", "txt", "pwl", "npz"], default="auto")
+    s.add_argument("--format", choices=["auto", "csv", "txt", "pwl", "hspice"], default="auto")
     s.add_argument("--time-unit", default="s")
     s.add_argument("--current-unit", default="A")
     s.add_argument("--no-history", action="store_true")
@@ -619,6 +636,14 @@ def main(argv=None) -> int:
             print(f"오류: {msg}", file=sys.stderr)
         return 2
     except Exception as e:  # 내부 오류
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+            msg = (f"디스크 공간(또는 할당량)이 부족해서 저장하지 못했습니다: {e.filename or ws_dir()}. "
+                   "작업공간에서 필요 없는 파형을 지우거나(delete), CP_WORKSPACE를 용량이 큰 폴더로 바꿔 주세요.")
+            if as_json:
+                emit({"status": "error", "needs_user_input": True, "error": msg})
+            else:
+                print(f"오류: {msg}", file=sys.stderr)
+            return 2
         traceback.print_exc(file=sys.stderr)
         msg = f"{type(e).__name__}: {e}"
         if as_json:

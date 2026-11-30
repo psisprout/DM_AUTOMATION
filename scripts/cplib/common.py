@@ -64,9 +64,9 @@ UNIT_TABLES = {
 # 헤더/단위행에서 쓰는 전체 단어 (Keysight 'second', 'Volt', 'Ampere' 등)
 _UNIT_WORDS_KIND = ("time", "current", "voltage", "power")
 
-SPICE_SUFFIX = {
-    "t": 1e12, "g": 1e9, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6,
-    "n": 1e-9, "p": 1e-12, "f": 1e-15,
+SPICE_SUFFIX = {  # HSPICE 배율: T G MEG X K MIL M U N P F A (대소문자 구분 없음, M은 milli)
+    "t": 1e12, "g": 1e9, "x": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6,
+    "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18,
 }
 _NUM_RE = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 _SPICE_RE = re.compile(r"^(" + _NUM_RE + r")([a-zA-Zµμ]*)$")
@@ -90,9 +90,9 @@ def unit_info(u: Optional[str]):
 
 
 def spice_number(tok: str) -> Optional[float]:
-    """SPICE 숫자 표기 해석: 1n, 2.5u, 10meg, 3mA(단위 글자 무시). 실패 시 None.
+    """SPICE(HSPICE) 숫자 표기 해석: 1n, 2.5u, 10meg, 3mA(단위 글자 무시), 12a(atto). 실패 시 None.
 
-    SPICE 규칙상 대소문자를 구분하지 않으므로 'M'도 milli(1e-3)이다. mega는 'meg'.
+    SPICE 규칙상 대소문자를 구분하지 않으므로 'M'도 milli(1e-3)이다. mega는 'meg' 또는 'x'.
     """
     m = _SPICE_RE.match(tok.strip())
     if not m:
@@ -107,9 +107,7 @@ def spice_number(tok: str) -> Optional[float]:
         return val * 25.4e-6
     f = SPICE_SUFFIX.get(suf[0])
     if f is None:
-        return val  # 'V', 'A', 's' 같은 단위 글자만 붙은 경우
-    if suf[0] in "fF" and len(suf) > 1 and suf[1:2].lower() == "s":
-        return val * f  # fs
+        return val  # 'V', 's' 같은 단위 글자만 붙은 경우
     return val * f
 
 
@@ -224,8 +222,18 @@ MAX_POINTS = int(os.environ.get("CP_MAX_POINTS", "20000000"))
 
 
 def ws_dir() -> Path:
-    d = Path(os.environ.get("CP_WORKSPACE") or (Path.home() / ".current_profiles")).expanduser()
-    d.mkdir(parents=True, exist_ok=True)
+    """작업공간 폴더. CP_WORKSPACE(상대경로면 현재 폴더 기준) 또는 '현재 폴더/cp_workspace'.
+
+    MCP.py는 서버를 시작한 폴더(opencode를 실행한 폴더) 기준으로 CP_WORKSPACE를 정해서 넘겨준다.
+    """
+    d = Path(os.environ.get("CP_WORKSPACE") or "cp_workspace").expanduser()
+    if not d.is_absolute():
+        d = Path.cwd() / d
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise UserInputError(f"작업공간 폴더를 만들 수 없습니다: {d} ({e.strerror}). "
+                             "CP_WORKSPACE 환경변수로 쓸 수 있는 폴더를 지정해 주세요.")
     return d.resolve()
 
 

@@ -30,7 +30,7 @@ def scenario(sample_dir: Path, user_file=None):
         # (tool 이름, 넘길 값) — 필수 값이 빠진 경우도 꼭 넣어본다
         ("load_current_profile", {}),
         ("load_current_profile", {"path": str(sample_dir / "basic_ms_mA.csv"), "name": "meas"}),
-        ("load_current_profile", {"path": str(sample_dir / "test.sp")}),                     # 소스가 여러 개 → 되묻기
+        ("load_current_profile", {"path": str(sample_dir / "test.sp")}),                     # PWL 소스가 여러 개 → 되묻기
         ("load_current_profile", {"path": str(sample_dir / "test.sp"), "current_col": "Iload", "name": "sim"}),
         ("analyze_current_profile", {"name": "meas", "window": "100us"}),
         ("transform_current_profile", {"name": "sim", "time_scale": 2, "repeat": 3}),

@@ -17,8 +17,9 @@ EXPECTED = {"load_current_profile", "list_current_profiles", "analyze_current_pr
             "delete_current_profiles"}
 
 
-async def _session(calls):
-    params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "MCP.py")], env=dict(os.environ))
+async def _session(calls, cwd=None, env=None):
+    params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "MCP.py")], env=env or dict(os.environ),
+                                   cwd=str(cwd) if cwd else None)
     out = []
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as s:
@@ -60,3 +61,20 @@ def test_tools_and_calls(tmp_path):
     assert err and "output_path" in txt
     err, txt = res[7]
     assert not err and json.loads(txt)["result_name"] == "a-0.5xa"
+
+
+def test_workspace_is_under_launch_dir(tmp_path):
+    """CP_WORKSPACE가 없으면 MCP 서버를 시작한 폴더(opencode 실행 폴더)/cp_workspace를 쓴다."""
+    csv = tmp_path / "b.csv"
+    csv.write_text("Time (s),Current (A)\n0,1e-3\n1e-6,2e-3\n2e-6,1e-3\n")
+    env = {k: v for k, v in os.environ.items() if k != "CP_WORKSPACE"}
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    res = asyncio.run(_session([("load_current_profile", {"path": str(csv), "name": "b"}),
+                                ("plot_current_profiles", {"names": ["b"]})], cwd=proj, env=env))
+    err, txt = res[1]
+    assert not err and json.loads(txt)["workspace"] == str((proj / "cp_workspace").resolve())
+    assert (proj / "cp_workspace" / "b.npz").is_file()
+    if "matplotlib" in sys.modules or __import__("importlib").util.find_spec("matplotlib"):
+        err, txt = res[2]
+        assert not err and json.loads(txt)["plot_path"].startswith(str((proj / "cp_workspace").resolve()))

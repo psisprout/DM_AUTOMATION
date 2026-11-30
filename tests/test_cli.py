@@ -103,3 +103,30 @@ def test_errors_are_user_input(files, tmp_path):
     assert "바꿀 내용" in r["error"]
     r = run("transform", "--name=idle", "--repeat=3", "--repeat-period=0.5ms", expect=2)
     assert "repeat_period" in r["error"]
+
+
+def test_hspice_export_roundtrip(files, tmp_path):
+    run("load", f"--path={files / 'meas.csv'}", "--name=meas")
+    inc = tmp_path / "load.inc"
+    r = run("export", "--name=meas", f"--output={inc}")
+    assert r["format"] == "hspice" and r["subckt"] == "CP_meas" and "X1" in r["summary"]
+    txt = inc.read_text()
+    assert ".SUBCKT CP_meas P N" in txt and "I1 P N PWL(" in txt and txt.rstrip().endswith(".ENDS")
+    back = run("load", f"--path={inc}", "--name=back")
+    assert back["profiles"][0]["points"] == 2000
+    assert back["profiles"][0]["mean"] == run("analyze", "--name=meas")["basic"]["mean"]
+
+
+def test_workspace_defaults_to_current_dir(files, tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "CP_WORKSPACE"}
+    work = tmp_path / "proj"
+    work.mkdir()
+    p = subprocess.run([sys.executable, str(CLI), "load", f"--path={files / 'idle.csv'}", "--json"], cwd=str(work),
+                       env=env, capture_output=True, text=True)
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["workspace"] == str((work / "cp_workspace").resolve())
+    assert (work / "cp_workspace" / "idle.npz").is_file()
+    env["CP_WORKSPACE"] = "ws_rel"           # 상대경로는 현재 폴더 기준
+    p = subprocess.run([sys.executable, str(CLI), "list", "--json"], cwd=str(work), env=env, capture_output=True,
+                       text=True)
+    assert json.loads(p.stdout.strip().splitlines()[-1])["workspace"] == str((work / "ws_rel").resolve())

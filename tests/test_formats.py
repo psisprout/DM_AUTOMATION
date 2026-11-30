@@ -13,7 +13,7 @@ def load(path, **kw):
     if "dt" in kw and isinstance(kw["dt"], str):
         opts.dt = parse_quantity(kw["dt"], "time")
     from pathlib import Path
-    parsed = formats.read_file(Path(path), sheet=kw.get("sheet"))
+    parsed = formats.read_file(Path(path))
     return parsed, formats.build_profiles(parsed, opts)
 
 
@@ -21,10 +21,8 @@ SAMPLE_KEYS = [
     "csv_units", "csv_noheader", "tsv_bracket", "txt_ws_units", "csv_suffix", "euro", "cp949_korean",
     "single_col_meta", "single_col_dt", "index_dt", "tek_old", "tek_new", "keysight_csv", "rigol_csv", "lecroy_csv",
     "picoscope", "monsoon", "joulescope", "ltspice_step_txt", "ngspice_wrdata", "ngspice_print", "hspice_table",
-    "cadence_csv", "vcsv", "pwl_file", "netlist", "netlist_fileref", "ltspice_asc", "pwl_repeat",
-    "raw_ngspice_bin", "raw_ngspice_ascii", "raw_ltspice_step", "csdf", "psfascii", "tek_isf", "lecroy_trc",
-    "keysight_bin", "npy", "npz", "json_dict", "json_records", "gzip_csv", "xlsx", "parquet", "feather", "mat",
-    "hdf5",
+    "cadence_csv", "vcsv", "gzip_csv",
+    "pwl_values", "pwl_bare_plus", "netlist", "netlist_td", "hspice_data", "hspice_suffix",
 ]
 
 
@@ -47,6 +45,7 @@ def test_sample_reads_back(samples, key):
     elif s.get("mean") is not None:
         m = ops.integral(t, i) / (t[-1] - t[0])
         assert m == pytest.approx(s["mean"], rel=1e-6)
+        assert t[0] == pytest.approx(s["t0"], abs=1e-15)
 
 
 def test_unit_inference(samples):
@@ -100,7 +99,7 @@ def test_netlist_lists_sources(samples):
     with pytest.raises(UserInputError) as e:
         load(samples["netlist"]["path"])
     msg = str(e.value)
-    assert "Iload" in msg and "Iref" in msg
+    assert "Iload" in msg and "Iaux" in msg and "V1" in msg
 
 
 def test_all_columns(samples):
@@ -124,12 +123,12 @@ def test_low_precision_time_regularized(tmp_path):
     assert any("보정" in w for w in r[0]["warnings"])
 
 
-def test_unsupported_binary_message(tmp_path):
-    p = tmp_path / "x.wfm"
-    p.write_bytes(b"\x00\x01binary")
+def test_binary_file_message(tmp_path):
+    p = tmp_path / "x.raw"
+    p.write_bytes(b"\x00\x01binary\x00")
     with pytest.raises(UserInputError) as e:
         load(p)
-    assert "CSV" in str(e.value)
+    assert "CSV" in str(e.value) and "PWL" in str(e.value)
 
 
 def test_large_csv_fast_path(tmp_path):
@@ -166,3 +165,96 @@ def test_big_file_fast_path_variants(tmp_path, kind):
     _, r = load(p)
     assert len(r[0]["t"]) == n
     assert np.max(np.abs(r[0]["i"] - i)) < 1e-9
+
+
+# ── block 판단: 진짜 재시작만 나누고, 작은 역행·반복 헤더는 나누지 않는다 ─────────────
+def _write(p, text):
+    p.write_text(text)
+    return p
+
+
+def test_tiny_backward_steps_are_sorted_not_split(tmp_path):
+    rows = ["0,1", "1e-6,1", "2e-6,1", "1.999999e-6,5", "3e-6,5", "4e-6,5", "3.9999999e-6,1", "5e-6,1"]
+    parsed, r = load(_write(tmp_path / "g.csv", "t (s),i (A)\n" + "\n".join(rows) + "\n"))
+    assert len(r) == 1 and len(r[0]["t"]) == 8 and np.all(np.diff(r[0]["t"]) > 0)
+    assert any("정렬" in w for w in parsed.notes)
+
+
+def test_repeated_header_without_time_is_one_block(tmp_path):
+    body = "Sample interval,1e-6\n" + "".join("Current (A)\n" + "".join(f"{k}e-3\n" for k in range(100))
+                                                for _ in range(8))
+    _, r = load(_write(tmp_path / "h.csv", body))
+    assert len(r) == 1 and len(r[0]["t"]) == 800
+    assert r[0]["t"][-1] == pytest.approx(799e-6)
+
+
+def test_repeated_header_with_time_is_one_block(tmp_path):
+    body = "".join("time (s),i (A)\n" + "".join(f"{(s * 100 + k) * 1e-6},{k}e-3\n" for k in range(100))
+                   for s in range(8))
+    _, r = load(_write(tmp_path / "ht.csv", body))
+    assert len(r) == 1 and len(r[0]["t"]) == 800
+
+
+def test_real_restarts_are_blocks_with_ranges_and_concat(tmp_path):
+    body = "time (us),i (mA)\n" + "".join(f"{k % 100},{k // 100}\n" for k in range(800))
+    p = _write(tmp_path / "seg.csv", body)
+    with pytest.raises(UserInputError) as e:
+        load(p)
+    msg = str(e.value)
+    assert "8개" in msg and "concat" in msg and "시간 0 ~ 99 us" in msg
+    _, r = load(p, block="concat")
+    assert len(r) == 1 and len(r[0]["t"]) == 800
+    assert r[0]["t"][-1] == pytest.approx(799e-6) and ops.uniform_dt(r[0]["t"]) == pytest.approx(1e-6)
+    _, r = load(p, block="3")
+    assert r[0]["i"][0] == pytest.approx(2e-3)
+
+
+# ── HSPICE PWL ─────────────────────────────────────────────────────────────────
+def test_pwl_decreasing_time_message(tmp_path):
+    with pytest.raises(UserInputError) as e:
+        load(_write(tmp_path / "bad.sp", "I1 a 0 PWL(0 0 2u 1m 1u 0)\n"))
+    assert "3번째" in str(e.value)
+
+
+def test_pwl_param_message(tmp_path):
+    with pytest.raises(UserInputError) as e:
+        load(_write(tmp_path / "param.sp", "I1 a 0 PWL(0 0 tr 'ipk')\n"))
+    assert ".PARAM" in str(e.value)
+
+
+def test_voltage_only_netlist_asks(tmp_path):
+    with pytest.raises(UserInputError) as e:
+        load(_write(tmp_path / "v.sp", "V1 a 0 PWL(0 0 1n 1.8)\n"))
+    assert "shunt_ohm" in str(e.value)
+
+
+@pytest.mark.parametrize("style", ["netlist_plus", "bare_plus", "one_line", "data"])
+def test_pwl_100k_points_fast(tmp_path, style):
+    import time
+    n = 100_000
+    t = np.arange(n) * 1e-9
+    i = 1e-3 + 0.1 * ((np.arange(n) // 5000) % 2)
+    pairs = [f"{a * 1e9:.1f}n {b * 1e3:.3f}m" for a, b in zip(t, i)]
+    if style == "netlist_plus":
+        text = "I1 vdd 0 PWL(\n" + "".join(f"+ {p}\n" for p in pairs) + "+ )\n"
+    elif style == "bare_plus":
+        text = "PWL(\n" + "".join(f"+ {p}\n" for p in pairs) + "+ )\n"
+    elif style == "one_line":
+        text = "I1 vdd 0 PWL(" + " ".join(pairs) + ")\n"
+    else:
+        text = ".DATA d tt ii\n" + "".join(f"{p}\n" for p in pairs) + ".ENDDATA\nI1 vdd 0 PWL(tt, ii)\n"
+    p = _write(tmp_path / f"big_{style}.sp", text)
+    t0 = time.time()
+    _, r = load(p)
+    assert time.time() - t0 < 5
+    assert len(r[0]["t"]) == n and np.max(np.abs(r[0]["i"] - i)) < 1e-9
+
+
+def test_spice_suffix_big_table_uses_fast_path(tmp_path):
+    import time
+    n = 200_000
+    p = _write(tmp_path / "suffix_table.txt", "".join(f"{k * 0.5:.1f}n {1 + k % 7}.25m\n" for k in range(n)))
+    t0 = time.time()
+    _, r = load(p)
+    assert time.time() - t0 < 10
+    assert len(r[0]["t"]) == n and r[0]["i"][3] == pytest.approx(4.25e-3)
