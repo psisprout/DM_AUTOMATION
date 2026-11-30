@@ -76,17 +76,49 @@ def test_full_workflow(files, tmp_path):
     assert run("list")["count"] == lst["count"] - 2
 
 
-def test_plot(files, tmp_path):
-    pytest.importorskip("matplotlib")
+def _embedded(path):
+    import re
+    txt = Path(path).read_text(encoding="utf-8")
+    m = re.search(r'<script id="cp-data" type="application/json">(.*?)</script>', txt, re.S)
+    return json.loads(m.group(1))
+
+
+def test_plot_html(files, tmp_path):
     run("load", f"--path={files / 'idle.csv'}", "--name=idle")
     run("load", f"--path={files / 'meas.csv'}", "--name=meas")
-    r = run("plot", "--names", "idle", "meas")
-    assert Path(r["plot_path"]).is_file() and r["plot_path"].endswith(".png")
-    out = tmp_path / "p.png"
-    r = run("plot", "--names", "meas", f"--output={out}", "--t-start=0.5ms", "--t-end=1ms", "--separate")
-    assert out.is_file()
+    run("load", f"--path={files / 'burst.txt'}", "--name=burst")
+    r = run("plot", "--names", "idle", "meas", "--title=</script><b>x")
+    assert r["plot_path"].endswith(".html") and Path(r["plot_path"]).is_file()
+    d = _embedded(r["plot_path"])
+    assert [t["name"] for t in d["traces"]] == ["idle", "meas"] and d["title"] == "</script><b>x"
+    assert all(t["visible"] for t in d["traces"]) and d["traces"][1]["points"] == 2000
+    out = tmp_path / "all.html"
+    r = run("plot", "--names", "meas", "--all-profiles", f"--output={out}", "--t-start=0.5ms", "--t-end=1ms", "--separate")
+    d = _embedded(out)
+    assert {t["name"]: t["visible"] for t in d["traces"]} == {"meas": True, "idle": False, "burst": False}
+    assert d["view"] == pytest.approx([0.5e-3, 1e-3]) and d["mode"] == "stack"
     r = run("plot", "--names", "meas", f"--output={out}", expect=2)
     assert r["needs_user_input"] and "overwrite" in r["error"]
+
+
+def test_plot_png_still_available(files, tmp_path):
+    pytest.importorskip("matplotlib")
+    run("load", f"--path={files / 'meas.csv'}", "--name=meas")
+    out = tmp_path / "p.png"
+    run("plot", "--names", "meas", f"--output={out}")
+    assert out.is_file() and out.read_bytes()[:4] == b"\x89PNG"
+
+
+def test_viewer_decimation_keeps_spikes():
+    import sys as _s
+    _s.path.insert(0, str(ROOT / "scripts"))
+    from cplib import viewer
+    t = np.arange(3_000_000) * 1e-9
+    i = np.zeros_like(t)
+    i[1_234_567] = 5.0
+    i[2_222_222] = -3.0
+    tt, ii = viewer.decimate_minmax(t, i, 100_000)
+    assert len(tt) <= 100_002 and ii.max() == 5.0 and ii.min() == -3.0 and np.all(np.diff(tt) > 0)
 
 
 def test_errors_are_user_input(files, tmp_path):

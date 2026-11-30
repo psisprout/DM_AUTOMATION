@@ -18,7 +18,7 @@
 | "시간 2배", "전류 1.5배", "+2mA", "10번 반복", "10ms 주기로 5번", "1~3ms만 잘라줘", "100us 밀어줘", "1us로 리샘플링", "노이즈 줄여줘" | `transform_current_profile` |
 | "A+B", "A−B", "0.5A+B", "두 측정 평균", "A 다음에 B 이어 붙여" | `combine_current_profiles` |
 | "두 파형 켜지는 부분(di/dt 큰 곳) 맞춰줘" | `align_current_profiles` |
-| "그려줘", "겹쳐서 보여줘", "1~2ms 확대" | `plot_current_profiles` |
+| "그려줘", "겹쳐서 보여줘", "1~2ms 확대", "작업공간 거 다 넣고 골라 보게 해줘" | `plot_current_profiles` (인터랙티브 HTML) |
 | "/data/out.csv로 저장", "HSPICE에 넣게 /sim/load.inc로 저장" | `export_current_profile` |
 | "이거 지워줘" | `delete_current_profiles` |
 
@@ -39,7 +39,7 @@
   - 정확히는 MCP 서버가 시작된 폴더 기준입니다. opencode는 실행한 폴더에서 MCP 서버를 띄웁니다.
   - 다른 곳에 두려면 환경변수 `CP_WORKSPACE`를 씁니다. 상대경로면 그 시작 폴더 기준입니다.
   - 실제 위치는 load / list 결과의 `workspace`에 항상 나옵니다.
-  - 그래프(`cp_workspace/plots/`)와 matplotlib 캐시(`cp_workspace/.mplconfig/`)도 이 안에 생깁니다.
+  - 그래프(`cp_workspace/plots/*.html`)도 이 안에 생깁니다.
 - 파형 하나는 `이름.npz` 파일 하나입니다 (10만 점 ≈ 1.6 MB).
 
 ---
@@ -130,7 +130,35 @@ AI: (export) /sim/diff.inc 저장. .include 후 X1 vdd 0 CP_meas_sim_aligned 처
 
 ---
 
-## 5. 읽을 수 있는 파일
+## 5. 그래프 (인터랙티브 HTML)
+
+`plot_current_profiles`는 브라우저로 여는 `.html` 파일 하나를 만듭니다.
+- 데이터와 프로그램이 파일 안에 다 들어 있어서 인터넷 없이 Firefox/Chrome으로 열립니다 (`firefox 파일경로.html`).
+- 그 파일만 다른 사람에게 보내도 그대로 열립니다.
+
+| 하고 싶은 것 | 방법 |
+|---|---|
+| 확대 / 축소 | 마우스 휠 (시간축), Shift+휠 (전류축), '영역 확대' 도구로 드래그 (가로로만 끌면 시간축만) |
+| 이동 | '이동' 도구로 드래그, Space 누른 채 드래그, ← → 키 |
+| 되돌리기 | 더블클릭 / 0 키 = 전체 보기, Backspace = 이전 보기 |
+| 보고 싶은 파형만 | 오른쪽 목록 클릭 = 켜기/끄기, 더블클릭 = 그것만, '모두'/'없음' |
+| 겹쳐 / 나눠 보기 | 위 버튼 또는 O / S 키 |
+| 값 읽기 | 마우스를 올리면 그 시각의 모든 파형 값 |
+| 구간 통계 | '보이는 구간' 표 = 지금 화면 구간의 평균(시간가중)·최대·최소·피크-피크 (확대할 때마다 다시 계산) |
+| 커서 | '커서 A/B' 도구로 클릭, 또는 그래프 위에서 A / B 키 → Δt, 주파수, A–B 사이 평균·최대·최소. 'A–B 확대' 버튼 |
+| 기타 | 다크 모드, PNG 저장(지금 보이는 화면), 도움말 |
+
+- 확대할 때마다 그 구간의 원래 점으로 다시 그립니다. 화면 한 칸에 점이 여러 개면 최소·최대를 모두 그려서 spike가 사라지지 않습니다.
+- 파형 하나에 100만 점까지(전체 400만 점까지) 그대로 넣습니다.
+  - 그보다 많으면 구간별 최소·최대 점만 남겨 줄이고, 목록에 그렇게 표시됩니다.
+  - 자세히 봐야 하는 구간이 있으면 `t_start/t_end`를 지정해 다시 그리면 그 구간은 원래 점으로 들어갑니다.
+  - 1천만 점 파형 기준으로 HTML이 약 14 MB이고, 여는 데 1초 정도 걸립니다.
+- "작업공간에 있는 거 다 넣어줘"라고 하면(`all_profiles`) 다른 파형도 같은 파일에 넣고, 처음엔 꺼 둔 채로 목록에서 켤 수 있게 합니다 (최대 16개).
+- 그림 한 장이 필요하면 저장 경로를 `.png`/`.svg`/`.pdf`로 주면 됩니다 (matplotlib 필요).
+
+---
+
+## 6. 읽을 수 있는 파일
 
 ### CSV / TXT 표
 
@@ -200,7 +228,7 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 
 ---
 
-## 6. 계산 규칙 (결과를 해석할 때)
+## 7. 계산 규칙 (결과를 해석할 때)
 
 | 항목 | 규칙 |
 |---|---|
@@ -217,7 +245,7 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 
 ---
 
-## 7. 속도와 제한
+## 8. 속도와 제한
 
 | 작업 (테스트 머신 기준) | 시간 |
 |---|---|
@@ -232,7 +260,7 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 
 ---
 
-## 8. 문제 해결
+## 9. 문제 해결
 
 | 증상 | 원인 / 해결 |
 |---|---|
@@ -246,7 +274,7 @@ LTspice `.step`처럼 한 파일에 여러 실행 결과가 이어진 경우입�
 
 ---
 
-## 9. 파일 구성
+## 10. 파일 구성
 
 ```
 MCP.py                         MCP 서버 (공통 함수 + current profile tool 9개)
@@ -254,7 +282,8 @@ scripts/current_profile.py     CLI 진입점 (load/list/analyze/transform/combin
 scripts/cplib/common.py        단위·숫자 해석, 작업공간, JSON 출력
 scripts/cplib/formats.py       CSV/TXT 표, HSPICE PWL 읽기, 열/단위/block 선택
 scripts/cplib/ops.py           파형 연산과 통계
-scripts/cplib/plot.py          그래프
+scripts/cplib/viewer.py        인터랙티브 HTML 그래프 (viewer_template.html)
+scripts/cplib/plot.py          PNG/SVG/PDF 그래프 (matplotlib)
 tests/                         자동 테스트 (samples.py: 샘플 파일 생성기)
 test_mcp.py                    MCP 연결 수동 테스트 (가이드 5.2절)
 opencode.example.json          opencode 설정 예시

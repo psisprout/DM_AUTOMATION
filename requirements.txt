@@ -2,5 +2,5 @@
 mcp>=1.9            # MCP 서버 (1.x, 2.x 모두 지원)
 numpy>=1.21
 pandas>=1.3         # 큰 CSV/TXT를 빠르게 읽고 쓰기
-matplotlib>=3.5     # plot_current_profiles
+# matplotlib>=3.5   # 그래프를 .png/.svg/.pdf로 저장할 때만 필요 (기본 HTML 그래프는 필요 없음)
 # 테스트를 돌리려면: pip install pytest

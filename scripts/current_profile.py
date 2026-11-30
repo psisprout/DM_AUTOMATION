@@ -435,20 +435,42 @@ def cmd_align(a):
 
 
 def cmd_plot(a):
-    from cplib import plot
-    profs = [load_profile(n) for n in a.names]
+    names = list(dict.fromkeys(a.names or []))
+    others = [n for n in list_names() if n not in names] if a.all_profiles else []
+    if not names and not others:
+        raise UserInputError("그릴 파형 이름(names)이 필요합니다. list_current_profiles로 이름을 확인해 주세요.")
+    if len(names) + len(others) > 16:
+        if len(names) > 16:
+            raise UserInputError(f"한 그래프에는 파형을 16개까지 넣을 수 있습니다 (요청 {len(names)}개). 나눠서 그려 주세요.")
+        others = others[:16 - len(names)]
+    profs = [load_profile(n) for n in names + others]
     ts, te = q_time(a.t_start, "t_start"), q_time(a.t_end, "t_end")
     if a.output:
-        out, is_new = check_output_file(a.output, a.overwrite, (".png", ".svg", ".pdf"))
+        out, is_new = check_output_file(a.output, a.overwrite, (".html", ".htm", ".png", ".svg", ".pdf"))
     else:
         d = ws_dir() / "plots"
         d.mkdir(exist_ok=True)
-        stem = sanitize_name("_".join(a.names))[:60]
-        out, is_new = (d / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}.png").resolve(), True
-    plot.plot_profiles(profs, str(out), ts, te, a.separate, a.title)
+        stem = sanitize_name("_".join(names or ["workspace"]))[:60]
+        out, is_new = (d / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}.html").resolve(), True
+    notes = []
+    if out.suffix.lower() in (".html", ".htm"):
+        from cplib import viewer
+        notes = viewer.write_html(profs, out, a.title, set(names) if names else None, ts, te,
+                                  "stack" if a.separate else "overlay")
+        kind = "인터랙티브 HTML 그래프"
+        how = " 브라우저(Firefox/Chrome)로 열면 휠로 확대·축소, 드래그로 구간 확대, 오른쪽 목록에서 파형 켜기/끄기, A/B 커서를 쓸 수 있습니다."
+        if others:
+            how += f" 작업공간의 다른 파형 {len(others)}개도 넣어 두었습니다 (처음엔 꺼져 있음)."
+    else:
+        from cplib import plot
+        plot.plot_profiles(profs, str(out), ts, te, a.separate, a.title)
+        kind, how = "그래프 이미지", ""
+    shown = names or others
     rng = "" if ts is None and te is None else f" ({fmt_t(ts) if ts is not None else '처음'} ~ {fmt_t(te) if te is not None else '끝'})"
-    return _ok(f"{', '.join(a.names)} 그래프{rng}를 {out}에 {'저장' if is_new else '덮어써서 저장'}했습니다.",
-               plot_path=str(out), created=[str(out)] if is_new else [], modified=[] if is_new else [str(out)])
+    return _ok(f"{', '.join(shown[:8])}{' …' if len(shown) > 8 else ''} {kind}{rng}를 {out}에 "
+               f"{'저장' if is_new else '덮어써서 저장'}했습니다.{how}" + (" " + " ".join(notes) if notes else ""),
+               plot_path=str(out), notes=notes or None,
+               created=[str(out)] if is_new else [], modified=[] if is_new else [str(out)])
 
 
 def cmd_export(a):
@@ -620,8 +642,9 @@ def build_parser():
     s.add_argument("--suffix", default="_aligned")
     s.add_argument("--overwrite", action="store_true")
 
-    s = add("plot", "그래프")
-    s.add_argument("--names", nargs="+", required=True)
+    s = add("plot", "그래프 (기본: 인터랙티브 HTML)")
+    s.add_argument("--names", nargs="*", default=[])
+    s.add_argument("--all-profiles", action="store_true", help="작업공간의 다른 파형도 넣기 (처음엔 숨김)")
     s.add_argument("--t-start")
     s.add_argument("--t-end")
     s.add_argument("--separate", action="store_true")

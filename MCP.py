@@ -62,6 +62,7 @@ SERVER_INSTRUCTIONS = """\
 - transform/combine/align 결과는 새 이름으로 작업공간에 저장되고 원본은 바뀌지 않습니다. 결과에 나온 result_name을 다음 호출에 그대로 쓰세요.
 - 이름이 기억나지 않으면 list_current_profiles로 확인합니다.
 - 사용자 폴더에 파일로 저장하는 것은 export_current_profile(데이터)과 plot_current_profiles(그래프, 경로 지정 시)뿐입니다.
+- 그래프는 브라우저로 여는 인터랙티브 HTML입니다 (확대·축소, 파형 켜기/끄기, 커서).
 - 시간/전류 값은 사용자가 말한 그대로 '2ms', '10us', '5mA'처럼 단위를 붙여 넘기면 됩니다 (숫자만 쓰면 초, A).
 - 결과의 warnings는 사용자에게 꼭 전달하고, '[사용자 확인 필요]' 오류를 받으면 그 내용을 설명한 뒤 필요한 값을 물어보세요.
 """
@@ -523,23 +524,32 @@ def align_current_profiles(
 
 @mcp.tool()
 def plot_current_profiles(
-    names: Annotated[Optional[list[str]], Field(description="그릴 파형 이름 목록 (여러 개면 겹쳐 그림). " + NAME_DESC)] = None,
-    t_start: Annotated[Optional[Union[float, str]], Field(description="그릴 구간 시작. " + TIME_Q)] = None,
-    t_end: Annotated[Optional[Union[float, str]], Field(description="그릴 구간 끝. " + TIME_Q)] = None,
-    separate: Annotated[bool, Field(description="true면 파형마다 위아래로 따로 그림 (기본은 한 그래프에 겹쳐 그림).")] = False,
+    names: Annotated[Optional[list[str]], Field(description="그릴 파형 이름 목록 (처음에 켜져 보임). " + NAME_DESC)] = None,
+    all_profiles: Annotated[bool, Field(
+        description="true면 작업공간의 다른 파형도 그래프 파일에 함께 넣는다 (처음엔 꺼져 있고 화면 오른쪽 목록에서 켬). "
+                    "'다 넣어줘', '골라 볼 수 있게' 같은 요청일 때. 최대 16개.")] = False,
+    t_start: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 시작. " + TIME_Q)] = None,
+    t_end: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 끝. " + TIME_Q)] = None,
+    separate: Annotated[bool, Field(description="true면 처음에 파형마다 위아래로 나눠 보기 (화면에서 바꿀 수 있음).")] = False,
     title: Annotated[Optional[str], Field(max_length=120, description="그래프 제목. 비우면 파형 이름들.")] = None,
     output_path: Annotated[Optional[str], Field(
-        description="그래프를 저장할 .png/.svg/.pdf 절대경로. 사용자가 경로를 말했을 때만 넣는다. "
-                    "비우면 작업공간의 plots 폴더에 자동 저장한다.")] = None,
+        description="그래프를 저장할 절대경로. .html(인터랙티브, 기본) 또는 .png/.svg/.pdf(그림 한 장). "
+                    "사용자가 경로를 말했을 때만 넣는다. 비우면 작업공간의 plots 폴더에 .html로 자동 저장한다.")] = None,
     overwrite: Annotated[bool, Field(description=OVERWRITE_DESC)] = False,
 ) -> dict[str, Any]:
-    """전류 파형을 그래프(PNG 등)로 그려 저장하고 그 경로를 돌려줍니다. 점이 많아도 spike가 사라지지 않게 그립니다.
+    """전류 파형을 브라우저로 여는 인터랙티브 HTML 그래프로 저장하고 그 경로를 돌려줍니다.
+
+    HTML 한 파일에 데이터가 다 들어 있어 인터넷 없이 Firefox/Chrome으로 열립니다. 열면 할 수 있는 것:
+    마우스 휠/드래그로 확대·축소, 이동, 오른쪽 목록에서 파형 켜기/끄기(더블클릭 = 그것만), 겹쳐/나눠 보기,
+    마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표, A/B 커서 구간의 Δt·평균, 다크 모드, PNG 저장.
+    확대하면 그 구간의 원래 점으로 다시 그려서 spike가 사라지지 않습니다.
 
     언제 사용하나:
-    - "그려줘", "그래프로 보여줘", "두 파형 겹쳐서 보여줘", "정렬 결과 확인하고 싶어", "1ms~2ms 확대해서 보여줘".
+    - "그려줘", "그래프로 보여줘", "두 파형 겹쳐서 보여줘", "정렬 결과 확인하고 싶어", "1ms~2ms 확대해서 보여줘",
+      "작업공간에 있는 거 다 넣고 골라 볼 수 있게 해줘"(all_profiles=true).
 
     사용자에게 받아야 하는 값:
-    - names(어떤 파형인지). 저장 경로는 선택 (말하지 않았으면 비워서 자동 저장).
+    - names(어떤 파형인지). all_profiles=true면 비워도 된다. 저장 경로는 선택 (말하지 않았으면 비움).
 
     사용하지 않는 경우:
     - 숫자만 필요한 요청 (analyze_current_profile 사용).
@@ -547,12 +557,19 @@ def plot_current_profiles(
 
     출력 형식 (JSON):
     - plot_path: 저장된 그래프 파일의 절대경로, created/modified
+    - notes: 점이 아주 많은 파형을 표시용으로 줄였다는 안내 등
 
     사용자에게 답할 때:
-    - plot_path를 그대로 알려준다 (그림 내용을 추측해서 설명하지 않는다. 수치는 analyze로 확인).
+    - plot_path를 그대로 알려주고 브라우저로 열라고 안내한다 (예: firefox <plot_path>).
+    - 그림 내용을 추측해서 설명하지 않는다. 수치는 analyze로 확인한다. notes가 있으면 함께 전한다.
     """
-    nms = _need_names(names)
-    args = ["plot", "--names", *nms, "--json"] + opt("t-start", t_start) + opt("t-end", t_end) + opt("title", title)
+    nms = [str(x).strip() for x in (names or []) if str(x).strip()]
+    if not nms and not all_profiles:
+        _need_names(names)
+    args = ["plot", "--json"] + (["--names", *nms] if nms else []) + opt("t-start", t_start) + opt("t-end", t_end) + \
+        opt("title", title)
+    if all_profiles:
+        args.append("--all-profiles")
     watch = None
     if output_path is not None and str(output_path).strip():
         dst = require_user_path(output_path, what="그래프를 저장할 파일")

@@ -6,7 +6,7 @@
 
 전류 파형(current profile)을 말로 다루는 tool 9개: CSV/TXT 표와 HSPICE PWL 불러오기,
 더하기/빼기/이어붙이기, 시간·전류 scale, 반복, 자르기, 재샘플링, di/dt edge 정렬, 평균/active·idle 평균/burst 통계,
-그래프, 파일 저장.
+브라우저로 여는 인터랙티브 HTML 그래프(확대·축소, 파형 켜고 끄기, A/B 커서), 파일 저장.
 
 - 사용 설명서: [docs/current_profile_mcp.md](docs/current_profile_mcp.md)
 - 설치: `python3 -m pip install -r requirements.txt`
