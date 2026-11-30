@@ -81,18 +81,25 @@ aside h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
 .sec-h { display: flex; justify-content: space-between; align-items: center; }
 .sec-h button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
 ul.legend { list-style: none; margin: 0; padding: 0; }
-ul.legend li { display: grid; grid-template-columns: auto auto 1fr; gap: 2px 6px; align-items: center; padding: 4px 2px;
+ul.legend li { display: grid; grid-template-columns: auto auto 1fr auto; gap: 2px 6px; align-items: center; padding: 4px 2px;
   border-radius: 4px; cursor: pointer; }
 ul.legend li:hover { background: var(--wash); }
 ul.legend li .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-ul.legend li .st { grid-column: 3; color: var(--text-secondary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-ul.legend li .nt { grid-column: 3; color: var(--text-secondary); font-size: 11px; }
+ul.legend li .ctl { display: inline-flex; gap: 2px; align-items: center; }
+ul.legend li .ctl button { padding: 0 5px; font-size: 11px; line-height: 18px; }
+ul.legend li .ctl input[type=color] { width: 20px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; cursor: pointer; }
+ul.legend li .st { grid-column: 3 / span 2; color: var(--text-secondary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+ul.legend li .nt { grid-column: 3 / span 2; color: var(--text-secondary); font-size: 11px; }
 ul.legend li.off .nm, ul.legend li.off .key { opacity: 0.35; }
 .muted { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; margin-top: 4px; }
 th, td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 th { color: var(--text-secondary); font-weight: 500; }
+.axes { display: grid; grid-template-columns: auto 1fr 1fr; gap: 4px 6px; align-items: center; font-size: 12px; }
+.axes input { font: inherit; width: 100%; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+.axes input.bad { border-color: #dc3c3d; }
+.axes .btns { grid-column: 1 / span 3; display: flex; gap: 4px; flex-wrap: wrap; }
 .help { position: fixed; right: 24px; top: 64px; width: 360px; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 8px; padding: 10px 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); z-index: 5; font-size: 12.5px; }
 .help dt { font-weight: 600; margin-top: 6px; } .help dd { margin: 0; color: var(--text-secondary); }
@@ -140,11 +147,22 @@ th { color: var(--text-secondary); font-weight: 500; }
       <section>
         <div class="sec-h"><h2>파형</h2><span><button id="btnAll">모두</button><button id="btnNone">없음</button></span></div>
         <ul id="legend" class="legend"></ul>
+        <div class="muted">▲▼ = 순서 (위에 있을수록 그래프에서 위에 그려짐) · 색 칸 = 선 색 / 이동평균 색</div>
       </section>
       <section>
         <h2>보이는 구간</h2>
         <div id="range" class="muted"></div>
         <table id="tblView"></table>
+      </section>
+      <section>
+        <h2>축 범위</h2>
+        <div class="axes">
+          <span></span><span class="muted">최소</span><span class="muted">최대</span>
+          <span>X (시간)</span><input id="ax0" aria-label="X 최소" placeholder="예: 0"><input id="ax1" aria-label="X 최대" placeholder="예: 50us">
+          <span>Y (전류)</span><input id="ay0" aria-label="Y 최소" placeholder="예: 0"><input id="ay1" aria-label="Y 최대" placeholder="예: 200mA">
+          <div class="btns"><button id="btnAxApply">적용</button><button id="btnAxX">X 자동</button><button id="btnAxY">Y 자동</button>
+            <span id="axMsg" class="muted"></span></div>
+        </div>
       </section>
       <section id="secMA" hidden>
         <h2 id="maTitle">이동평균</h2>
@@ -300,6 +318,30 @@ th { color: var(--text-secondary); font-weight: 500; }
     tr._ma = { key, s };
     return s;
   }
+  function parseQ(str, table, defF) {
+    const m = String(str).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ]*)$/i);
+    if (!m) return null;
+    const u = m[2].toLowerCase().replace('µ', 'u').replace('μ', 'u'), f = u ? table[u] : defF;
+    return f === undefined ? null : parseFloat(m[1]) * f;
+  }
+  function applyAxes() {
+    const TU = { s: 1, sec: 1, ms: 1e-3, m: 1e-3, us: 1e-6, u: 1e-6, ns: 1e-9, n: 1e-9, ps: 1e-12, p: 1e-12 };
+    const CU = { a: 1, ma: 1e-3, m: 1e-3, ua: 1e-6, u: 1e-6, na: 1e-9, n: 1e-9, pa: 1e-12, p: 1e-12 };
+    const yr = L.panels[0].yr || [0, 1];
+    const tf = unitFor(S.x1 - S.x0, T_UNITS)[0], cf = unitFor(Math.max(Math.abs(yr[0]), Math.abs(yr[1])), I_UNITS)[0];
+    const x0 = parseQ($('ax0').value, TU, tf), x1 = parseQ($('ax1').value, TU, tf);
+    const y0 = parseQ($('ay0').value, CU, cf), y1 = parseQ($('ay1').value, CU, cf);
+    let bad = false;
+    for (const [id, v] of [['ax0', x0], ['ax1', x1], ['ay0', y0], ['ay1', y1]]) { $(id).classList.toggle('bad', v === null); bad = bad || v === null; }
+    if (!bad && !(x1 > x0)) { $('ax1').classList.add('bad'); bad = true; }
+    if (!bad && !(y1 > y0)) { $('ay1').classList.add('bad'); bad = true; }
+    if (bad) { $('axMsg').textContent = '예: 0, 50us, 1.5ms / 0, 200mA (최대 > 최소)'; return; }
+    $('axMsg').textContent = '';
+    pushHist(true);
+    S.y0 = y0; S.y1 = y1; S.autoY = false; $('chkAutoY').checked = false;
+    document.activeElement && document.activeElement.blur && document.activeElement.blur();
+    setX(x0, x1);
+  }
   function parseTime(str) {
     const m = String(str).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ]*)$/i);
     if (!m) return null;
@@ -315,7 +357,13 @@ th { color: var(--text-secondary); font-weight: 500; }
     hover: null, curA: null, curB: null, nextCur: 'A', hist: [], band: null };
   let L = null, dirty = false, sideDirty = true, lastHist = 0, spaceDown = false;
   const MA = { on: false, w: null, raw: 'dim' };
-  const color = (tr) => PAL[isDark() ? 'dark' : 'light'][tr.slot];
+  function shade(hex, amt) {   // amt<0: 검정 쪽으로, amt>0: 흰색 쪽으로
+    const n = parseInt(hex.slice(1), 16), tg = amt < 0 ? 0 : 255, a = Math.abs(amt);
+    const c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (tg - v) * a));
+    return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+  const color = (tr) => tr.c || PAL[isDark() ? 'dark' : 'light'][tr.slot];
+  const maColor = (tr) => tr.mc || shade(color(tr), isDark() ? 0.5 : -0.5);
   const visTr = () => TR.filter((t) => t.vis);
   function fit() {
     const src = visTr().length ? visTr() : TR;
@@ -367,16 +415,19 @@ th { color: var(--text-secondary); font-weight: 500; }
     if (!MA.on) { drawXY(tr.t, tr.y, tr.n, tr, P, yr, null, 1); return; }
     if (MA.raw !== 'hide') drawXY(tr.t, tr.y, tr.n, tr, P, yr, 1.25, MA.raw === 'dim' ? 0.3 : 1);
     const s = maSeries(tr, L.w);
-    if (s) drawXY(s.t, s.y, s.n, tr, P, yr, 2.5, 1);
+    if (s) {   // 바탕색 테두리 + 진한 색 → 원본과 구분
+      drawXY(s.t, s.y, s.n, tr, P, yr, 5.5, 0.9, css('--surface-1'));
+      drawXY(s.t, s.y, s.n, tr, P, yr, 2.5, 1, maColor(tr));
+    }
   }
-  function drawXY(t, y, n, tr, P, yr, width, alpha) {
+  function drawXY(t, y, n, tr, P, yr, width, alpha, col) {
     const x0 = S.x0, sx = L.w / (S.x1 - S.x0), sy = P.h / (yr[1] - yr[0]);
     const X = (v) => L.x + (v - x0) * sx, Y = (v) => P.y + P.h - (v - yr[0]) * sy;
     const i0 = Math.max(0, lb(t, S.x0) - 1), i1 = Math.min(n - 1, lb(t, S.x1));
     const m = i1 - i0 + 1;
     if (m < 1) return;
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = color(tr);
+    ctx.strokeStyle = col || color(tr);
     ctx.lineWidth = width || (m > L.w ? 1.25 : 2);
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     ctx.setLineDash(tr.dash ? [6, 4] : []);
@@ -418,7 +469,7 @@ th { color: var(--text-secondary); font-weight: 500; }
     ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
     L.panels.forEach((P, pi) => {
       let yr;
-      if (S.mode === 'overlay' && !S.autoY) yr = [S.y0, S.y1];
+      if (!S.autoY) yr = [S.y0, S.y1];
       else { yr = autoRange(P.trs); if (S.mode === 'overlay') { S.y0 = yr[0]; S.y1 = yr[1]; } }
       P.yr = yr;
       const iu = unitFor(Math.max(Math.abs(yr[0]), Math.abs(yr[1])), I_UNITS);
@@ -433,7 +484,7 @@ th { color: var(--text-secondary); font-weight: 500; }
       ctx.fillText('[' + iu[1] + ']', 4, P.y);
       ctx.strokeStyle = axis; ctx.beginPath(); ctx.moveTo(L.x + 0.5, P.y); ctx.lineTo(L.x + 0.5, P.y + P.h); ctx.lineTo(L.x + L.w, P.y + P.h - 0.5); ctx.stroke();
       ctx.save(); ctx.beginPath(); ctx.rect(L.x, P.y, L.w, P.h); ctx.clip();
-      for (const tr of P.trs) drawTrace(tr, P, yr);
+      for (const tr of [...P.trs].reverse()) drawTrace(tr, P, yr);   // 목록 첫 파형을 마지막에(맨 위에)
       ctx.restore();
       if (S.mode === 'stack' && L.panels.length > 1) {
         const tr = P.trs[0];
@@ -528,7 +579,10 @@ th { color: var(--text-secondary); font-weight: 500; }
       const b = document.createElement('b'); b.textContent = fI(hideRaw ? mv : v);
       const s = document.createElement('span'); s.textContent = tr.name + (hideRaw ? ' (이동평균)' : '');
       r.append(k, b, s);
-      if (MA.on && !hideRaw) { const ms = document.createElement('span'); ms.textContent = '· 이동평균 ' + fI(mv); r.append(ms); }
+      if (MA.on && !hideRaw) {
+        const mk = document.createElement('i'); mk.className = 'key'; mk.style.borderTopColor = maColor(tr); mk.style.borderTopWidth = '3px';
+        const ms = document.createElement('span'); ms.textContent = '이동평균 ' + fI(mv); r.append(mk, ms);
+      }
       tip.appendChild(r);
     }
     if (outside) { const o = document.createElement('div'); o.className = 't'; o.textContent = '이 시각에 데이터 없음: ' + outside + '개'; tip.appendChild(o); }
@@ -556,7 +610,16 @@ th { color: var(--text-secondary); font-weight: 500; }
       const nm = cell('span', tr.name); nm.className = 'nm'; nm.title = tr.name;
       const st = cell('span', '평균 ' + fI(tr.mean) + ' · 최대 ' + fI(tr.ymax) + ' · ' + tr.points.toLocaleString() + '점');
       st.className = 'st';
-      li.append(cb, key, nm, st);
+      const ctl = document.createElement('span'); ctl.className = 'ctl';
+      const mk = (txt, title, fn) => { const b = document.createElement('button'); b.textContent = txt; b.title = title;
+        b.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); b.addEventListener('dblclick', (e) => e.stopPropagation()); return b; };
+      const move = (d) => { const j = k + d; if (j < 0 || j >= TR.length) return; [TR[k], TR[j]] = [TR[j], TR[k]]; buildLegend(); request(true); };
+      const pick = (val, title, set) => { const c = document.createElement('input'); c.type = 'color'; c.value = val; c.title = title;
+        c.addEventListener('click', (e) => e.stopPropagation());
+        c.addEventListener('input', (e) => { set(e.target.value); buildLegendSoon(); request(true); }); return c; };
+      ctl.append(mk('▲', '위로 (더 위에 그림)', () => move(-1)), mk('▼', '아래로', () => move(1)),
+        pick(color(tr), '선 색', (v) => { tr.c = v; }), pick(maColor(tr), '이동평균 색', (v) => { tr.mc = v; }));
+      li.append(cb, key, nm, ctl, st);
       if (tr.note) { const nt = cell('span', tr.note); nt.className = 'nt'; li.append(nt); }
       const toggle = () => { tr.vis = !tr.vis; buildLegend(); request(true); };
       cb.addEventListener('click', (e) => { e.stopPropagation(); toggle(); });
@@ -566,10 +629,16 @@ th { color: var(--text-secondary); font-weight: 500; }
       ul.appendChild(li);
     });
   }
+  let legendTimer = null;
+  function buildLegendSoon() { clearTimeout(legendTimer); legendTimer = setTimeout(buildLegend, 300); }
   function updateSide() {
     sideDirty = false;
     const vis = visTr();
     $('range').textContent = fT(S.x0) + ' ~ ' + fT(S.x1) + '  (구간 ' + fT(S.x1 - S.x0) + ')';
+    const yr = L && L.panels[0] && L.panels[0].yr;
+    const put = (id, v) => { const el = $(id); if (document.activeElement !== el) { el.value = v; el.classList.remove('bad'); } };
+    put('ax0', fT(S.x0).replace(' ', '')); put('ax1', fT(S.x1).replace(' ', ''));
+    if (yr) { put('ay0', fI(yr[0]).replace(' ', '')); put('ay1', fI(yr[1]).replace(' ', '')); }
     const tb = $('tblView'); tb.replaceChildren();
     if (vis.length) {
       const hr = document.createElement('tr'); for (const h of ['파형', '평균', '최대', '최소', '피크-피크']) hr.appendChild(cell('th', h)); tb.appendChild(hr);
@@ -726,6 +795,10 @@ th { color: var(--text-secondary); font-weight: 500; }
   $('maWin').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(maTimer); applyMAInput(); } });
   $('chkMA').addEventListener('change', (e) => setMA(e.target.checked));
   $('maRaw').addEventListener('change', (e) => { MA.raw = e.target.value; request(true); });
+  $('btnAxApply').addEventListener('click', applyAxes);
+  for (const id of ['ax0', 'ax1', 'ay0', 'ay1']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') applyAxes(); });
+  $('btnAxX').addEventListener('click', () => { pushHist(true); const ay = S.autoY; fit(); S.autoY = ay; $('chkAutoY').checked = ay; request(true); });
+  $('btnAxY').addEventListener('click', () => { S.autoY = true; $('chkAutoY').checked = true; request(true); });
   function back() { const h = S.hist.pop(); if (!h) return; Object.assign(S, h); $('chkAutoY').checked = S.autoY; request(true); }
   $('btnBack').addEventListener('click', back);
   $('btnFit').addEventListener('click', () => { pushHist(true); fit(); request(true); });
@@ -783,6 +856,9 @@ th { color: var(--text-secondary); font-weight: 500; }
       MA.w = D.ma; $('maWin').value = fT(D.ma).replace(' ', '');
       if (D.ma_raw) { MA.raw = D.ma_raw; $('maRaw').value = D.ma_raw; }
       setMA(true);
+    }
+    if (D.yrange && D.yrange.length === 2 && D.yrange[1] > D.yrange[0]) {
+      S.y0 = D.yrange[0]; S.y1 = D.yrange[1]; S.autoY = false; $('chkAutoY').checked = false;
     }
     request(true);
     window.__cpReady = true;

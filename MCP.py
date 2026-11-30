@@ -537,7 +537,8 @@ def align_current_profiles(
 
 @mcp.tool()
 def plot_current_profiles(
-    names: Annotated[Optional[list[str]], Field(description="그릴 파형 이름 목록 (처음에 켜져 보임). " + NAME_DESC)] = None,
+    names: Annotated[Optional[list[str]], Field(description="그릴 파형 이름 목록 (처음에 켜져 보임). 앞에 쓴 파형일수록 "
+                                                            "그래프에서 위에 그려진다 (화면에서도 ▲▼로 바꿈). " + NAME_DESC)] = None,
     all_profiles: Annotated[bool, Field(
         description="true면 작업공간의 다른 파형도 그래프 파일에 함께 넣는다 (처음엔 꺼져 있고 화면 오른쪽 목록에서 켬). "
                     "'다 넣어줘', '골라 볼 수 있게' 같은 요청일 때. 최대 16개.")] = False,
@@ -549,6 +550,8 @@ def plot_current_profiles(
                     "켜져 있는 모든 파형에 같은 색 굵은 선으로 그려지고, 화면에서 창 길이를 바로 바꿀 수 있다. " + TIME_Q)] = None,
     moving_average_raw: Annotated[Literal["dim", "show", "hide"], Field(
         description="이동평균을 켰을 때 원본 파형: dim=흐리게(기본), show=그대로, hide=숨김.")] = "dim",
+    y_min: Annotated[Optional[Union[float, str]], Field(description="처음 Y축(전류) 최소. y_max와 함께. " + CUR_Q)] = None,
+    y_max: Annotated[Optional[Union[float, str]], Field(description="처음 Y축(전류) 최대. y_min과 함께. " + CUR_Q)] = None,
     title: Annotated[Optional[str], Field(max_length=120, description="그래프 제목. 비우면 파형 이름들.")] = None,
     output_path: Annotated[Optional[str], Field(
         description="그래프를 저장할 절대경로. .html(인터랙티브, 기본) 또는 .png/.svg/.pdf(그림 한 장). "
@@ -560,7 +563,8 @@ def plot_current_profiles(
     HTML 한 파일에 데이터가 다 들어 있어 인터넷 없이 Firefox/Chrome으로 열립니다. 열면 할 수 있는 것:
     마우스 휠/드래그로 확대·축소, 이동, 오른쪽 목록에서 파형 켜기/끄기(더블클릭 = 그것만), 겹쳐/나눠 보기,
     마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표, A/B 커서 구간의 Δt·평균,
-    이동평균 선(창 길이를 화면에서 바로 바꿈, 보이는 구간의 이동평균 최대·최소 표), 다크 모드, PNG 저장.
+    이동평균 선(창 길이를 화면에서 바로 바꿈, 원본과 다른 진한 색), 파형별 선 색 고르기, ▲▼로 위아래 순서,
+    X·Y축 최소/최대 직접 입력, 다크 모드, PNG 저장.
     확대하면 그 구간의 원래 점으로 다시 그려서 spike가 사라지지 않습니다.
 
     언제 사용하나:
@@ -590,6 +594,7 @@ def plot_current_profiles(
         opt("title", title)
     if all_profiles:
         args.append("--all-profiles")
+    args += opt("y-min", y_min) + opt("y-max", y_max)
     if moving_average is not None and str(moving_average).strip():
         args += opt("moving-average", moving_average) + [f"--ma-raw={moving_average_raw}"]
     watch = None

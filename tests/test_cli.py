@@ -101,6 +101,12 @@ def test_plot_html(files, tmp_path):
     r = run("plot", "--names", "meas", f"--output={out2}", "--moving-average=50us", "--ma-raw=hide")
     d = _embedded(out2)
     assert d["ma"] == pytest.approx(50e-6) and d["ma_raw"] == "hide" and "이동평균" in r["summary"]
+    out3 = tmp_path / "y.html"
+    run("plot", "--names", "meas", "idle", f"--output={out3}", "--y-min=-5mA", "--y-max=0.3")
+    d = _embedded(out3)
+    assert d["yrange"] == pytest.approx([-5e-3, 0.3]) and [t["name"] for t in d["traces"]] == ["meas", "idle"]
+    r = run("plot", "--names", "meas", f"--output={tmp_path / 'z.html'}", "--y-min=0", expect=2)
+    assert "y_max" in r["error"]
     r = run("plot", "--names", "meas", f"--output={out}", expect=2)
     assert r["needs_user_input"] and "overwrite" in r["error"]
 

@@ -45,7 +45,7 @@ def decimate_minmax(t: np.ndarray, i: np.ndarray, m: int):
 
 
 def write_html(profs, out_path, title=None, visible=None, t_start=None, t_end=None, mode="overlay", ma=None,
-               ma_raw="dim"):
+               ma_raw="dim", y_min=None, y_max=None):
     """profs: [Profile]. visible: 처음에 켜 둘 이름 집합 (None이면 전부).
     ma: 처음부터 켜 둘 이동평균 창 길이[s] (None이면 꺼짐, 화면에서 언제든 바꿀 수 있음). ma_raw: dim|show|hide"""
     if len(profs) > MAX_TRACES:
@@ -88,6 +88,7 @@ def write_html(profs, out_path, title=None, visible=None, t_start=None, t_end=No
         "mode": mode,
         "ma": float(ma) if ma else None,
         "ma_raw": ma_raw if ma_raw in ("dim", "show", "hide") else "dim",
+        "yrange": [float(y_min), float(y_max)] if y_min is not None and y_max is not None else None,
     }
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     page = TEMPLATE.read_text(encoding="utf-8")
