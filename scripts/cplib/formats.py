@@ -309,11 +309,12 @@ def _consecutive_ints(v: np.ndarray) -> bool:
 
 
 def _increasing(v: np.ndarray) -> bool:
+    """시간 열처럼 보이는지: 전체적으로 증가하고, 뒤로 가는 곳이 거의 없음 (timestep 되돌림 몇 곳은 허용)."""
     v = v[np.isfinite(v)]
     if len(v) < 2:
         return False
     d = np.diff(v)
-    return bool(np.mean(d > 0) >= 0.99)
+    return bool(v[-1] > v[0] and np.sum(d < 0) <= max(1, 0.05 * len(d)) and np.mean(d > 0) >= 0.5)
 
 
 def _ws_header_tokens(line: str, nfields: int):

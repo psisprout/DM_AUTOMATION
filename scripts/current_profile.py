@@ -318,8 +318,18 @@ def cmd_transform(a):
         t, i, used = ops.repeat(t, i, n, per, a.repeat_fill, sampled=not pwl)
         steps.append(f"{n}회 반복(주기 {fmt_t(used)}" + (f", 빈 구간 {a.repeat_fill}" if per else "") + ")")
         suffix.append(f"rep{n}")
+    if a.add_point:
+        pts = []
+        for spec in a.add_point:
+            parts = [x for x in str(spec).replace(";", ",").split(",") if x.strip()]
+            if len(parts) != 2:
+                raise UserInputError(f"add_points의 각 항목은 '시각,전류' 형식이어야 합니다 (예: '0,0', '5us,1mA'). 입력값: '{spec}'")
+            pts.append((q_time(parts[0], "add_points의 시각"), q_cur(parts[1], "add_points의 전류")))
+        t, i, pnotes = ops.insert_points(t, i, pts)
+        steps += pnotes
+        suffix.append("pts")
     if not steps:
-        raise UserInputError("바꿀 내용이 없습니다. time_scale, current_scale, repeat, t_start/t_end 등 하나 이상 지정해 주세요.")
+        raise UserInputError("바꿀 내용이 없습니다. time_scale, current_scale, repeat, t_start/t_end, add_points 등 하나 이상 지정해 주세요.")
     nm = _target_name(a.result_name, f"{p.name}_{'_'.join(suffix)}"[:70], a.overwrite)
     q = Profile(nm, t, i, {"source": p.meta.get("source"), "format": p.meta.get("format"), "pwl": pwl,
                            "keep_points": keep_points,
@@ -615,6 +625,7 @@ def build_parser():
     s.add_argument("--repeat", type=int)
     s.add_argument("--repeat-period")
     s.add_argument("--repeat-fill", choices=["hold", "zero"], default="hold")
+    s.add_argument("--add-point", action="append", help="'시각,전류' 점 추가 (여러 번 가능), 다른 변환 뒤 마지막에 적용")
     s.add_argument("--overwrite", action="store_true")
 
     s = add("combine", "여러 파형 합치기/이어붙이기")

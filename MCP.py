@@ -376,6 +376,10 @@ def transform_current_profile(
         description="반복 주기. 비우면 파형 길이만큼 바로 이어 붙임. 파형보다 길면 빈 구간을 repeat_fill로 채움. " + TIME_Q)] = None,
     repeat_fill: Annotated[Literal["hold", "zero"], Field(
         description="repeat_period가 파형보다 길 때 빈 구간: hold=마지막 값 유지, zero=0A.")] = "hold",
+    add_points: Annotated[Optional[list[str]], Field(
+        description="끼워 넣을 점 목록, 각 항목은 '시각,전류' (예: ['0,0'] = t=0에 0A 점, ['5us,1mA']). "
+                    "보간 없이 그 점 하나만 시간 순서 자리에 들어가고 기존 점은 그대로다 (같은 시각 점이 있으면 값만 바꿈). "
+                    "다른 변환(시간 이동 등)을 모두 한 뒤 마지막에 들어가므로 시각·값은 결과 기준으로 쓴다.")] = None,
     result_name: Annotated[Optional[str], Field(description=RESULT_NAME_DESC)] = None,
     overwrite: Annotated[bool, Field(description=WS_OVERWRITE_DESC)] = False,
 ) -> dict[str, Any]:
@@ -385,9 +389,11 @@ def transform_current_profile(
     - "시간을 2배로 늘려줘", "0.5배 빠르게", "전류 1.5배", "전류 2mA 올려줘", "10번 반복해줘",
       "10ms 주기로 5번 반복", "1ms~3ms만 잘라줘", "100us 뒤로 밀어줘", "1us 간격으로 리샘플링",
       "노이즈 좀 줄여줘", "음수는 0으로".
+    - "5us 밀고 t=0에 0을 찍어줘(0에서 첫 점까지 선형으로 올라가게)" → time_shift='5us', add_points=['0,0']
+      (한 번 호출로 됨: 이동이 먼저, 점 추가가 마지막). "끝에 0A로 떨어지는 점 추가" 등도 add_points.
     - 여러 변환을 한 번에 줄 수 있고, 항상 이 순서로 적용된다:
       자르기(t_start/t_end) → rezero → time_scale → time_shift → current_scale → current_offset
-      → clip_negative → smooth_time → resample_dt → repeat. 다른 순서가 필요하면 여러 번 나눠 호출한다.
+      → clip_negative → smooth_time → resample_dt → repeat → add_points. 다른 순서가 필요하면 여러 번 나눠 호출한다.
 
     사용자에게 받아야 하는 값:
     - name(어떤 파형인지)과 바꿀 내용 하나 이상. 배율/횟수 등 사용자가 말한 값만 넣고 지어내지 않는다.
@@ -403,7 +409,9 @@ def transform_current_profile(
 
     사용자에게 답할 때:
     - 적용한 변환(applied)과 결과 이름, 결과 길이/평균을 알려준다. 파일로 필요하면 export를 안내한다.
-    - keep_original_points로 불러온 파형에 배율·이동·rezero·clip만 하면 점 개수와 순서가 그대로 유지된다.
+    - applied에 있는 것만 했다고 말한다. 사용자가 요청했는데 이 tool의 옵션으로 할 수 없는 부분이 있으면
+      했다고 하지 말고, 그 부분은 못 했다고 분명히 알린다.
+    - keep_original_points로 불러온 파형에 배율·이동·rezero·clip·add_points만 하면 기존 점 개수와 순서가 그대로 유지된다.
       자르기/스무딩/재샘플링/반복이 섞이면 정리한 사본으로 계산된다 (notes에 안내가 나오면 전한다).
     """
     nm = _need_name(name)
@@ -413,6 +421,9 @@ def transform_current_profile(
                  ("resample-dt", resample_dt), ("repeat", repeat), ("repeat-period", repeat_period),
                  ("repeat-fill", repeat_fill), ("result-name", result_name)):
         args += opt(f, v)
+    for pt in add_points or []:
+        if str(pt).strip():
+            args += opt("add-point", str(pt).strip())
     if rezero:
         args.append("--rezero")
     if clip_negative:

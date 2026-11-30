@@ -172,3 +172,15 @@ def test_place_sequence_concat():
     b = (np.arange(5) * 2e-6, np.full(5, 2.0))
     t, i = ops.place_sequence([a, b])
     assert t[10] == pytest.approx(10e-6) and i[10] == 2.0
+
+
+def test_insert_points():
+    t = np.array([5e-6, 6e-6, 7e-6])
+    i = np.array([1.0, 2.0, 3.0])
+    tt, ii, notes = ops.insert_points(t, i, [(0.0, 0.0), (6e-6, 9.0), (8e-6, 0.0), (5.5e-6, 4.0)])
+    assert list(tt) == pytest.approx([0, 5e-6, 5.5e-6, 6e-6, 7e-6, 8e-6])
+    assert list(ii) == [0.0, 1.0, 4.0, 9.0, 3.0, 0.0]          # 6 us는 기존 점 값만 바뀜
+    assert any("바꿈" in n for n in notes) and any("맨 앞" in n for n in notes)
+    raw_t = np.array([1.0, 2.0, 1.5, 3.0])                   # 원본 그대로(역행) 파형: 기존 점 순서 유지
+    tt, ii, _ = ops.insert_points(raw_t, np.zeros(4), [(0.0, 7.0)])
+    assert list(tt) == [0.0, 1.0, 2.0, 1.5, 3.0] and ii[0] == 7.0

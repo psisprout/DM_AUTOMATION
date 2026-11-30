@@ -192,3 +192,19 @@ def test_keep_points_scale_and_export_preserve_points(tmp_path):
     assert any("임시 사본" in n for n in r["notes"])
     r = run("combine", "--names", "raw", "clean", "--weights=1,-1")
     assert mA(run("analyze", f"--name={r['result_name']}")["basic"]["max"]) == pytest.approx(0)
+
+
+def test_shift_and_add_zero_point(tmp_path):
+    src = tmp_path / "current_list.txt"
+    src.write_text("0 1.2m\n1n 1.5m\n2n 3m\n1.9n 2.8m\n4n 1m\n")          # 시간 역행 1곳 포함
+    run("load", f"--path={src}", "--name=cl", "--keep-points")
+    r = run("transform", "--name=cl", "--time-shift=5us", "--add-point=0,0")
+    assert r["applied"] == ["시간 이동 +5 us", "(0 s, 0 A) 점을 맨 앞에 추가"] and r["profile"]["points"] == 6
+    out = tmp_path / "o.pwl"
+    run("export", f"--name={r['result_name']}", f"--output={out}")
+    rows = [list(map(float, ln.split())) for ln in out.read_text().splitlines()]
+    assert rows[0] == [0, 0]
+    assert [x[0] for x in rows[1:]] == pytest.approx([5e-6, 5.001e-6, 5.002e-6, 5.0019e-6, 5.004e-6])
+    assert [x[1] for x in rows[1:]] == pytest.approx([1.2e-3, 1.5e-3, 3e-3, 2.8e-3, 1e-3])
+    r = run("transform", "--name=cl", "--add-point=0", expect=2)
+    assert "'시각,전류'" in r["error"]

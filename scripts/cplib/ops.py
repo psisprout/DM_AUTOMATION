@@ -107,6 +107,34 @@ def monotonic_view(t, i):
     return t2, i2, True
 
 
+def insert_points(t, i, pts):
+    """(시각, 값) 점들을 시간 순서 자리에 그대로 끼워 넣는다 (보간 없음, 기존 점은 그대로).
+
+    시간이 증가하는 파형에서 같은 시각의 점이 이미 있으면 그 점의 값을 바꾼다.
+    원본 점 그대로인 파형(시간 역행 포함)은 '그 시각보다 처음으로 늦은 점' 앞에 끼워 넣는다.
+    반환: (t, i, 설명 목록)
+    """
+    t = np.asarray(t, float).copy()
+    i = np.asarray(i, float).copy()
+    notes = []
+    for tp, vp in pts:
+        mono = is_monotonic(t)
+        if mono:
+            k = int(np.searchsorted(t, tp))
+            if k < len(t) and t[k] == tp:
+                notes.append(f"{fmt_t(tp)}에 이미 점이 있어 값을 {fmt_i(float(i[k]))} → {fmt_i(vp)}로 바꿈")
+                i[k] = vp
+                continue
+        else:
+            later = np.nonzero(t > tp)[0]
+            k = int(later[0]) if len(later) else len(t)
+        t = np.insert(t, k, tp)
+        i = np.insert(i, k, vp)
+        where = "맨 앞" if k == 0 else "맨 뒤" if k == len(t) - 1 else f"{k + 1}번째"
+        notes.append(f"({fmt_t(tp)}, {fmt_i(vp)}) 점을 {where}에 추가")
+    return t, i, notes
+
+
 def seg_integrals(t, i):
     return 0.5 * (i[1:] + i[:-1]) * np.diff(t)
 
