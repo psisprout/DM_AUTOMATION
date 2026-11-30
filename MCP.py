@@ -616,6 +616,15 @@ def export_current_profile(
         description="csv/txt에 쓸 시간 단위 (pwl/hspice는 항상 s).")] = "s",
     current_unit: Annotated[Literal["A", "mA", "uA", "nA"], Field(
         description="csv/txt에 쓸 전류 단위 (pwl/hspice는 항상 A).")] = "A",
+    keep_source_format: Annotated[bool, Field(
+        description="true면 원본 파일과 같은 양식으로 저장: 원본 파일을 틀로 써서 파형 점 부분만 바꾸고, subckt 이름·포트·소스 이름·노드·"
+                    "다른 문장·주석·TD 같은 옵션·숫자 표기·구분자·단위·헤더는 원본 그대로 둔다. 사용자가 '원본이랑 같은 양식/형식으로' "
+                    "저장하라고 하면 true. 이때 format/time_unit/current_unit은 무시된다.")] = False,
+    template_path: Annotated[Optional[str], Field(
+        description="keep_source_format일 때 틀로 쓸 원본 파일 절대경로. 보통 비운다(파형을 불러온 원본을 자동으로 씀). "
+                    "원본 정보가 없다는 오류가 오거나 사용자가 다른 파일을 틀로 지정했을 때만 넣는다.")] = None,
+    template_source: Annotated[Optional[str], Field(
+        description="틀 넷리스트에서 점을 바꿀 소스 이름 (예: 'Icpu'). 보통 비운다(불러온 소스를 자동으로 씀).")] = None,
     include_history: Annotated[bool, Field(
         description="csv/txt 맨 앞에 '#' 주석으로 원본과 만든 과정을 기록할지. 다른 툴이 '#' 줄을 못 읽으면 false.")] = True,
     overwrite: Annotated[bool, Field(description=OVERWRITE_DESC)] = False,
@@ -624,6 +633,8 @@ def export_current_profile(
 
     언제 사용하나:
     - "결과 csv로 저장해줘", "/data/out.pwl로 내보내줘", "HSPICE에 넣게 /sim/load.inc로 저장해줘", "mA, ms 단위로 저장해줘".
+    - "원본이랑 같은 양식으로 저장해줘", "subckt/포트 이름 그대로 두고 점만 바꿔서" → keep_source_format=true.
+      (keep_source_format 없이 .inc/.sp로 저장하면 'CP_이름' subckt를 새로 만드는 형식이 된다)
 
     사용자에게 받아야 하는 값:
     - name(어떤 파형인지)과 output_path(저장할 절대경로)는 필수. 경로를 말하지 않았으면 호출하지 말고 먼저 물어본다.
@@ -646,6 +657,11 @@ def export_current_profile(
             f"--current-unit={current_unit}", "--json"]
     if not include_history:
         args.append("--no-history")
+    if keep_source_format or (template_path and str(template_path).strip()):
+        args.append("--like-source")
+        if template_path and str(template_path).strip():
+            args += opt("template", require_user_path(template_path, param="template_path", what="틀로 쓸 원본 파일"))
+        args += opt("template-col", template_source)
     if overwrite:
         args.append("--overwrite")
     return run_script(CP_SCRIPT, args, watch_dirs=[str(Path(dst).parent)])

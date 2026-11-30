@@ -208,3 +208,33 @@ def test_shift_and_add_zero_point(tmp_path):
     assert [x[1] for x in rows[1:]] == pytest.approx([1.2e-3, 1.5e-3, 3e-3, 2.8e-3, 1e-3])
     r = run("transform", "--name=cl", "--add-point=0", expect=2)
     assert "'시각,전류'" in r["error"]
+
+
+def test_export_like_source_keeps_netlist(tmp_path):
+    src = tmp_path / "a.sp"
+    src.write_text("* CPU load\n.SUBCKT CPU_LOAD VDD_CORE VSS_CORE\nRleak VDD_CORE VSS_CORE 10k\n"
+                   "Icpu VDD_CORE VSS_CORE PWL(\n+ 0n 1.2m\n+ 1n 1.5m\n+ 2n 3m $ burst\n+ 4n 1m\n+ ) TD=0\n.ENDS CPU_LOAD\n")
+    run("load", f"--path={src}", "--name=a", "--keep-points")
+    run("transform", "--name=a", "--time-shift=5us", "--add-point=0,0", "--result-name=a2")
+    out = tmp_path / "out.sp"
+    run("export", "--name=a2", f"--output={out}", "--like-source")
+    o, s = out.read_text().splitlines(), src.read_text().splitlines()
+    assert o[:4] == s[:4] and o[-2:] == s[-2:] == ["+ ) TD=0", ".ENDS CPU_LOAD"]
+    assert o[4:9] == ["+ 0 0", "+ 5u 1.2m", "+ 5.001u 1.5m", "+ 5.002u 3m", "+ 5.004u 1m"]
+    inline = tmp_path / "b.inc"
+    inline.write_text(".subckt gpu_ld p n\nigpu p n pwl (0, 0.001, 1e-09, 0.002)\n.ends\n")
+    run("load", f"--path={inline}", "--name=b")
+    run("transform", "--name=b", "--current-scale=2", "--result-name=b2")
+    out2 = tmp_path / "b_out.inc"
+    run("export", "--name=b2", f"--output={out2}", "--like-source")
+    assert out2.read_text().splitlines() == [".subckt gpu_ld p n", "igpu p n pwl (0, 0.002, 1e-09, 0.004)", ".ends"]
+
+
+def test_export_like_source_table(tmp_path):
+    src = tmp_path / "c.csv"
+    src.write_text("# meas 1\nTime (us),I (mA)\n0,1.2\n0.001,1.5\n0.002,3\n")
+    run("load", f"--path={src}", "--name=c")
+    run("transform", "--name=c", "--current-scale=2", "--result-name=c2")
+    out = tmp_path / "c_out.csv"
+    run("export", "--name=c2", f"--output={out}", "--like-source")
+    assert out.read_text().splitlines() == ["# meas 1", "Time (us),I (mA)", "0,2.4", "0.001,3", "0.002,6"]

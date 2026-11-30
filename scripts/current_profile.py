@@ -332,6 +332,7 @@ def cmd_transform(a):
         raise UserInputError("바꿀 내용이 없습니다. time_scale, current_scale, repeat, t_start/t_end, add_points 등 하나 이상 지정해 주세요.")
     nm = _target_name(a.result_name, f"{p.name}_{'_'.join(suffix)}"[:70], a.overwrite)
     q = Profile(nm, t, i, {"source": p.meta.get("source"), "format": p.meta.get("format"), "pwl": pwl,
+                           "load_info": p.meta.get("load_info"),
                            "keep_points": keep_points,
                            "history": _hist(p, f"transform({p.name}: {', '.join(steps)})")})
     f = save_profile(q, overwrite=a.overwrite)
@@ -379,7 +380,9 @@ def cmd_combine(a):
         notes.append(f"결과를 dt={fmt_t(dtn)}로 재샘플링했습니다({how}).")
     nm = _target_name(a.result_name, sanitize_name(default), a.overwrite)
     hist = [f"[{p.name}] " + " → ".join(p.history[-3:]) for p in profs][:6] + [step]
-    q = Profile(nm, t, i, {"history": hist, "pwl": all(p.meta.get("pwl") for p in profs) and not a.dt})
+    q = Profile(nm, t, i, {"history": hist, "pwl": all(p.meta.get("pwl") for p in profs) and not a.dt,
+                           "source": profs[0].meta.get("source"), "format": profs[0].meta.get("format"),
+                           "load_info": profs[0].meta.get("load_info")})
     f = save_profile(q, overwrite=a.overwrite)
     e = _prof_entry(q)
     return _ok(f"{desc} 결과를 '{nm}'로 저장했습니다: {e['points']:,}점, {e['t_start']} ~ {e['t_end']}, "
@@ -431,6 +434,8 @@ def cmd_align(a):
             check_name(sanitize_name(f"{tp.name}{a.suffix}"))
         taken.add(nm)
         q = Profile(nm, tp.t + shift, tp.i.copy(), {"pwl": bool(tp.meta.get("pwl")),
+                                                    "source": tp.meta.get("source"), "format": tp.meta.get("format"),
+                                                    "load_info": tp.meta.get("load_info"),
                                                     "keep_points": bool(tp.meta.get("keep_points")),
                     "history": _hist(tp, f"align({tp.name} → 기준 {ref.name}, {a.method}, 이동 {fmt_t(shift)})")})
         files.append(save_profile(q, overwrite=a.overwrite))
@@ -491,6 +496,19 @@ def cmd_plot(a):
 
 def cmd_export(a):
     p = load_profile(a.name)
+    if a.like_source or a.template:
+        from cplib import writeback
+        out, is_new = check_output_file(a.output, a.overwrite)
+        tmpl = str(check_input_file(a.template)) if a.template else None
+        notes = writeback.write_like_source(p.meta, p.t, p.i, out, tmpl, a.template_col)
+        src = tmpl or p.meta.get("source")
+        if not ops.is_monotonic(p.t):
+            notes.append("원본 점 그대로(시간 역행/같은 시각 포함) 저장했습니다.")
+        return _ok(f"'{p.name}'({len(p.t):,}점)을 원본 {src}와 같은 양식으로 {out}에 "
+                   f"{'새로 저장' if is_new else '덮어써서 저장'}했습니다 (점 부분만 바뀌고 이름·노드·주석·옵션 등은 원본 그대로)."
+                   + (" " + " ".join(notes) if notes else ""), output_path=str(out), format="원본 양식", template=src,
+                   points=int(len(p.t)), notes=notes or None,
+                   created=[str(out)] if is_new else [], modified=[] if is_new else [str(out)])
     fmt = a.format
     ext = Path(a.output).suffix.lower()
     if fmt == "auto":
@@ -668,6 +686,9 @@ def build_parser():
     s.add_argument("--time-unit", default="s")
     s.add_argument("--current-unit", default="A")
     s.add_argument("--no-history", action="store_true")
+    s.add_argument("--like-source", action="store_true", help="원본 파일과 같은 양식으로 (점만 바꿈)")
+    s.add_argument("--template", help="틀로 쓸 원본 파일 경로 (파형에 원본 정보가 없을 때)")
+    s.add_argument("--template-col", help="틀 넷리스트에서 바꿀 소스 이름")
     s.add_argument("--overwrite", action="store_true")
 
     s = add("delete", "작업공간에서 삭제")
