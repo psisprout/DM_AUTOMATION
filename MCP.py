@@ -211,6 +211,9 @@ def load_current_profile(
     block: Annotated[Optional[Union[int, str]], Field(
         description="시간이 처음으로 되돌아가서 데이터 묶음(block)이 여러 개일 때: 번호(1부터) = 그 묶음만, "
                     "'all' = 묶음마다 따로, 'concat' = 시간순으로 이어 붙여 하나로. 오류 메시지가 물어볼 때만 넣는다.")] = None,
+    keep_original_points: Annotated[bool, Field(
+        description="true면 파일의 점(시간·값·순서)을 하나도 바꾸지 않고 그대로 둔다: 시간이 뒤로 가는 점 정리, 같은 시각 점 보정, "
+                    "균일 간격 보정을 모두 하지 않음. 배율만 바꿔 다시 저장하는 등 원본 점을 보존하고 싶다고 사용자가 말했을 때만 true.")] = False,
     overwrite: Annotated[bool, Field(description=WS_OVERWRITE_DESC)] = False,
 ) -> dict[str, Any]:
     """전류 파형 파일을 읽어 작업공간에 이름을 붙여 저장합니다. 다른 모든 current profile tool의 시작점입니다.
@@ -228,6 +231,9 @@ def load_current_profile(
       무엇이 필요한지(열 목록, dt, 단위, block 등) 알려주므로 그때 사용자에게 물어보고 다시 호출한다.
     - block 오류(데이터 묶음 여러 개)를 받으면 묶음 목록(점 개수, 시간 범위)을 보여주고
       번호 / 'all' / 'concat' 중 무엇을 원하는지 물어본다.
+    - 기본은 시간이 뒤로 가는 점을 정리해서(겹친 구간은 나중 값 사용) 불러온다. 사용자가 "원본 점은 건드리지 말고",
+      "포인트 그대로 두고 배율만" 같은 말을 하면 keep_original_points=true로 불러온다.
+      그러면 배율/이동/저장/그래프는 원본 점 그대로 되고, 분석/합치기/자르기/반복 등 계산은 정리한 임시 사본으로 된다.
 
     사용하지 않는 경우:
     - 이미 불러온 파형을 다시 보거나 계산할 때 (그때는 이름으로 analyze/transform 등을 바로 호출).
@@ -251,6 +257,8 @@ def load_current_profile(
                  ("current-unit", current_unit), ("dt", dt), ("sample-rate", sample_rate), ("shunt-ohm", shunt_ohm),
                  ("block", block)):
         args += opt(f, v)
+    if keep_original_points:
+        args.append("--keep-points")
     if overwrite:
         args.append("--overwrite")
     return run_script(CP_SCRIPT, args)
@@ -392,6 +400,8 @@ def transform_current_profile(
 
     사용자에게 답할 때:
     - 적용한 변환(applied)과 결과 이름, 결과 길이/평균을 알려준다. 파일로 필요하면 export를 안내한다.
+    - keep_original_points로 불러온 파형에 배율·이동·rezero·clip만 하면 점 개수와 순서가 그대로 유지된다.
+      자르기/스무딩/재샘플링/반복이 섞이면 정리한 사본으로 계산된다 (notes에 안내가 나오면 전한다).
     """
     nm = _need_name(name)
     args = ["transform", f"--name={nm}", "--json"]

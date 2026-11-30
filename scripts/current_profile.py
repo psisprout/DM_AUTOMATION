@@ -81,6 +81,18 @@ def _ok(summary, **kw):
     return d
 
 
+VIEW_NOTE = ("'{name}'은 원본 점을 그대로 둔 파형(시간 역행/같은 시각 포함)이라, 이 계산은 역행 구간에서 나중 값을 쓰도록 "
+             "정리한 임시 사본으로 했습니다 (저장된 '{name}'의 점은 그대로).")
+
+
+def _view(p: Profile, notes: list):
+    """계산에 쓸 (t, i). 원본 점을 그대로 둔 파형이면 정리한 임시 사본 + 안내 문구."""
+    t, i, changed = ops.monotonic_view(p.t, p.i)
+    if changed:
+        notes.append(VIEW_NOTE.format(name=p.name))
+    return t, i
+
+
 def _prof_entry(p: Profile):
     s = ops.quick_summary(p.t, p.i)
     s["name"] = p.name
@@ -106,7 +118,7 @@ def cmd_load(a):
     shunt = parse_quantity(a.shunt_ohm, "resistance", "shunt_ohm") if a.shunt_ohm else None
     if shunt is not None and shunt <= 0:
         raise UserInputError("shunt_ohm은 0보다 커야 합니다.")
-    opts = formats.LoadOptions(a.current_col, a.time_col, t_unit, a.current_unit, dt, shunt, a.block)
+    opts = formats.LoadOptions(a.current_col, a.time_col, t_unit, a.current_unit, dt, shunt, a.block, a.keep_points)
     t0 = time.time()
     parsed = formats.read_file(path)
     results = formats.build_profiles(parsed, opts)
@@ -139,6 +151,7 @@ def cmd_load(a):
     for nm, r in zip(names, results):
         col = r["column"] + (f" @ {r['label']}" if r["info"].get("block") else "")
         meta = {"source": str(path), "format": parsed.fmt, "load_info": r["info"], "pwl": "PWL" in parsed.fmt,
+                "keep_points": bool(a.keep_points),
                 "history": [f"load('{path.name}', 열='{col}')"]}
         p = Profile(nm, r["t"], r["i"], meta)
         files.append(save_profile(p, overwrite=bool(a.name and a.overwrite)))
@@ -194,11 +207,11 @@ def cmd_list(a):
 
 def cmd_analyze(a):
     p = load_profile(a.name)
-    t, i = p.t, p.i
+    notes = []
+    t, i = _view(p, notes)
     ts, te = q_time(a.t_start, "t_start"), q_time(a.t_end, "t_end")
     if ts is not None or te is not None:
         t, i = ops.crop(t, i, ts, te)
-    notes = []
     if a.smooth:
         w = q_time(a.smooth, "smooth_time")
         i = ops.smooth(t, i, w)
@@ -243,9 +256,16 @@ def cmd_analyze(a):
 def cmd_transform(a):
     p = load_profile(a.name)
     t, i = p.t.copy(), p.i.copy()
-    steps, suffix = [], []
+    steps, suffix, notes = [], [], []
     pwl = bool(p.meta.get("pwl"))
     ts, te = q_time(a.t_start, "t_start"), q_time(a.t_end, "t_end")
+    # 자르기/스무딩/재샘플링/반복은 시간이 한 방향이어야 하므로 정리한 사본으로. 배율·이동 등 점별 연산은 원본 점 그대로.
+    pointwise_only = ts is None and te is None and not a.smooth and not a.resample_dt and \
+        not (a.repeat is not None and a.repeat != 1 or a.repeat_period)
+    keep_points = bool(p.meta.get("keep_points")) and pointwise_only
+    if not pointwise_only:
+        t, i = _view(p, notes)
+        t, i = t.copy(), i.copy()
     if ts is not None or te is not None:
         t, i = ops.crop(t, i, ts, te)
         steps.append(f"자르기 {fmt_t(float(t[0]))}~{fmt_t(float(t[-1]))}")
@@ -302,12 +322,15 @@ def cmd_transform(a):
         raise UserInputError("바꿀 내용이 없습니다. time_scale, current_scale, repeat, t_start/t_end 등 하나 이상 지정해 주세요.")
     nm = _target_name(a.result_name, f"{p.name}_{'_'.join(suffix)}"[:70], a.overwrite)
     q = Profile(nm, t, i, {"source": p.meta.get("source"), "format": p.meta.get("format"), "pwl": pwl,
+                           "keep_points": keep_points,
                            "history": _hist(p, f"transform({p.name}: {', '.join(steps)})")})
     f = save_profile(q, overwrite=a.overwrite)
     e = _prof_entry(q)
+    if keep_points:
+        notes.append(f"점별 연산이라 '{p.name}'의 점(개수·순서)을 그대로 유지했습니다.")
     return _ok(f"'{p.name}'에 [{', '.join(steps)}]를 적용해 '{nm}'로 저장했습니다: {e['points']:,}점, "
-               f"{e['t_start']} ~ {e['t_end']}, 평균 {e['mean']}, 최대 {e['max']}.",
-               result_name=nm, applied=steps, profile=e, workspace_files=[f])
+               f"{e['t_start']} ~ {e['t_end']}, 평균 {e['mean']}, 최대 {e['max']}." + (" " + " ".join(notes) if notes else ""),
+               result_name=nm, applied=steps, profile=e, notes=notes or None, workspace_files=[f])
 
 
 def cmd_combine(a):
@@ -317,10 +340,12 @@ def cmd_combine(a):
     profs = [load_profile(n) for n in names]
     w = _weights(a.weights, len(profs))
     notes = []
+    views = [_view(p, notes) for p in profs]
     if a.mode == "sum":
         if len(profs) < 2 and w == [1.0]:
             raise UserInputError("sum은 파형이 2개 이상이어야 합니다 (하나를 배율만 바꾸려면 transform의 current_scale).")
-        t, i, notes = ops.combine_sum([(p.t, p.i) for p in profs], w, a.outside)
+        t, i, n2 = ops.combine_sum(views, w, a.outside)
+        notes += n2
         terms = []
         for k, (p, wk) in enumerate(zip(profs, w)):
             sgn = "-" if wk < 0 else "+"
@@ -332,7 +357,7 @@ def cmd_combine(a):
         step = f"sum({' '.join(f'{wk:+g}*{p.name}' for p, wk in zip(profs, w))}, 범위밖={a.outside})"
         desc = f"{expr} (가중합)"
     else:
-        pieces = [(p.t, p.i * wk) for p, wk in zip(profs, w)]
+        pieces = [(vt, vi * wk) for (vt, vi), wk in zip(views, w)]
         t, i = ops.place_sequence(pieces, sampled=[not p.meta.get("pwl") for p in profs])
         default = "~".join(p.name for p in profs)
         default = default if len(default) <= 60 else "concat"
@@ -353,7 +378,7 @@ def cmd_combine(a):
 
 
 def _edge_of(p, method, direction, thr_spec, edge_index, smooth_w):
-    t, i = p.t, p.i
+    t, i, _ = ops.monotonic_view(p.t, p.i)
     if smooth_w:
         i = ops.smooth(t, i, smooth_w)
     if method == "max_didt":
@@ -384,7 +409,8 @@ def cmd_align(a):
         t_ref, ref_info = _edge_of(ref, a.method, a.direction, thr_spec, a.edge_index, sw)
     for tp in targets:
         if a.method == "xcorr":
-            shift, coef, dtg = ops.xcorr_shift(ref.t, ref.i, tp.t, tp.i, ms)
+            shift, coef, dtg = ops.xcorr_shift(*ops.monotonic_view(ref.t, ref.i)[:2],
+                                               *ops.monotonic_view(tp.t, tp.i)[:2], ms)
             info = {"correlation": f"{coef:.3f}", "grid_dt": fmt_t(dtg)}
         else:
             t_tg, info = _edge_of(tp, a.method, a.direction, thr_spec, a.edge_index, sw)
@@ -395,6 +421,7 @@ def cmd_align(a):
             check_name(sanitize_name(f"{tp.name}{a.suffix}"))
         taken.add(nm)
         q = Profile(nm, tp.t + shift, tp.i.copy(), {"pwl": bool(tp.meta.get("pwl")),
+                                                    "keep_points": bool(tp.meta.get("keep_points")),
                     "history": _hist(tp, f"align({tp.name} → 기준 {ref.name}, {a.method}, 이동 {fmt_t(shift)})")})
         files.append(save_profile(q, overwrite=a.overwrite))
         names.append(nm)
@@ -447,6 +474,9 @@ def cmd_export(a):
         tu, cu = "s", "A"
     t, i = p.t / tf, p.i / cf
     hist = p.history
+    if not ops.is_monotonic(p.t):
+        notes.append("원본 점 그대로(시간 역행/같은 시각 포함) 저장했습니다."
+                     + (" HSPICE PWL은 시간이 증가해야 해서 시뮬레이터에서 오류가 날 수 있습니다." if fmt in ("pwl", "hspice") else ""))
     subckt = None
     if fmt == "hspice":   # .include 후 'X1 vdd 0 CP_이름' 으로 쓰는 부하 전류 (vdd → 0 방향으로 흐름)
         subckt = "CP_" + re.sub(r"[^0-9A-Za-z_]", "_", p.name)
@@ -540,6 +570,7 @@ def build_parser():
     s.add_argument("--sample-rate")
     s.add_argument("--shunt-ohm")
     s.add_argument("--block")
+    s.add_argument("--keep-points", action="store_true", help="원본 점을 하나도 바꾸지 않음")
     s.add_argument("--overwrite", action="store_true")
 
     add("list", "작업공간 목록")

@@ -563,20 +563,10 @@ def _runs_of(valid):
     return runs
 
 
-def superseded_mask(t: np.ndarray) -> np.ndarray:
-    """시간이 뒤로 돌아가서 같은 구간을 다시 쓴 경우(timestep 재계산, 구간이 겹치게 이어 붙인 추출 등),
-    나중에 나온 값을 쓰고 그 값에 덮인 앞쪽 점을 버린다. 반환: 남길 점 mask. O(n)."""
-    keep = np.ones(len(t), dtype=bool)
-    if len(t) > 1:
-        later_min = np.minimum.accumulate(t[::-1])[::-1]
-        keep[:-1] = t[:-1] <= later_min[1:]
-    return keep
-
-
-def backtrack_note(what, nback, ndrop, maxback, unit=""):
-    return (f"{what}시간이 {nback}곳에서 뒤로 돌아갑니다 (최대 {maxback:.3g}{unit} 뒤로; timestep을 되돌려 다시 계산한 점이 "
+def backtrack_note(nback, ndrop, maxback):
+    return (f"시간이 {nback}곳에서 뒤로 돌아갑니다 (최대 {fmt_t(maxback)} 뒤로; timestep을 되돌려 다시 계산한 점이 "
             f"같이 출력됐거나 구간이 겹치게 추출된 것으로 보임). 구간을 나누지 않고, 겹친 부분은 나중에 나온 값을 쓰고 "
-            f"앞의 {ndrop:,}점을 버렸습니다.")
+            f"앞의 {ndrop:,}점을 버렸습니다. 원본 점을 그대로 두려면 keep_original_points=true로 다시 불러오세요.")
 
 
 def segment_time(t: np.ndarray):
@@ -584,7 +574,7 @@ def segment_time(t: np.ndarray):
 
     - 진짜 재시작: 시간이 그 구간 시작 근처(지나온 길이의 5% 이내)로 돌아감 → 새 block
       (LTspice .step, 스코프 세그먼트, sweep 등)
-    - 그 밖의 역행(timestep 되돌림, 출력 반올림 등) → block을 나누지 않고 superseded_mask로 정리
+    - 그 밖의 역행(timestep 되돌림, 출력 반올림 등) → block을 나누지 않음 (build_profiles에서 정리 또는 그대로 둠)
     반환: (구간 목록 [(a, b)], 역행 횟수, 최대 역행량)
     """
     n = len(t)
@@ -718,24 +708,12 @@ def table_to_parsed(lines, spec: TableSpec, bulk: np.ndarray, fmt: str, labels: 
                 c.values = c.values[keep]
                 if c.x is not None:
                     c.x = c.x[keep]
-        seg, nglitch, maxback = segment_time(tcol.values)
-        ndrop = 0
+        seg, _, _ = segment_time(tcol.values)
         for bi, (a, b) in enumerate(seg):
-            keep = None
-            if nglitch:
-                tb = tcol.values[a:b]
-                if np.any(np.diff(tb) < 0):
-                    keep = superseded_mask(tb)
-                    ndrop += int(np.sum(~keep))
-            bc = []
-            for c in cols:
-                v = c.values[a:b] if keep is None else c.values[a:b][keep]
-                x = None if c.x is None else (c.x[a:b] if keep is None else c.x[a:b][keep])
-                bc.append(Column(c.name, v, c.unit, c.role, c.kind, x, c.x_unit))
+            bc = [Column(c.name, c.values[a:b], c.unit, c.role, c.kind,
+                         None if c.x is None else c.x[a:b], c.x_unit) for c in cols]
             label = labels[bi] if len(labels) == len(seg) else f"block {bi + 1}"
             blocks.append(Block(label, bc))
-        if nglitch:
-            notes.append(backtrack_note("", nglitch, ndrop, maxback, f" {tcol.unit}" if tcol.unit else ""))
     else:   # 시간 열이 없으면 중간의 헤더/주석 줄로 나누지 않고 이어 붙인다
         blocks.append(Block(labels[0] if len(labels) == 1 else "block 1",
                             [Column(c.name, c.values, c.unit, c.role, c.kind, c.x, c.x_unit) for c in cols]))
@@ -855,20 +833,16 @@ def _to_values(toks, what):
     return out
 
 
-def _clean_pwl_time(t, v, what, notes):
-    """PWL 시간이 뒤로 가는 곳 정리. 처음 근처로 완전히 되돌아가면(여러 PWL이 붙은 경우) 오류."""
+def _check_pwl_restart(t, what):
+    """PWL 시간이 처음 근처로 완전히 되돌아가면(여러 PWL이 붙은 경우) 오류. 작은 역행은 build_profiles에서 처리."""
     if not np.any(np.diff(t) < 0):
-        return t, v
-    seg, nback, maxback = segment_time(t)
+        return
+    seg, _, _ = segment_time(t)
     if len(seg) > 1:
         k = seg[1][0]
         raise UserInputError(
             f"{what}의 시간이 {k + 1}번째 점에서 처음 근처로 되돌아갑니다 ({fmt_t(float(t[k - 1]))} → {fmt_t(float(t[k]))}). "
             "PWL 여러 개가 이어 붙은 것 같습니다. 파일의 해당 부분을 확인해 주세요.")
-    keep = superseded_mask(t)
-    notes.append(backtrack_note(f"{what}: ", nback, int(np.sum(~keep)), maxback, " s") +
-                 " (원본 PWL은 HSPICE에서 오류가 날 수 있으니, 정리된 파형이 필요하면 export로 다시 저장하세요)")
-    return t[keep], v[keep]
 
 
 def parse_pwl_body(body: str, notes: list, what: str = "PWL"):
@@ -945,7 +919,7 @@ def read_pwl(src: Source) -> Parsed:
                 notes.append(f"{name}: .DATA {dn}의 {inner.group(1)}, {inner.group(2)} 열을 읽었습니다.")
             else:
                 t, v, _ = parse_pwl_body(body, notes, name)
-            t, v = _clean_pwl_time(t, v, name, notes)
+            _check_pwl_restart(t, name)
             cols.append(Column(name, v, "A" if kind == "current" else "V", "data", kind, x=t, x_unit="s"))
         fmt = "HSPICE 넷리스트 PWL"
     else:
@@ -953,7 +927,7 @@ def read_pwl(src: Source) -> Parsed:
         if not body.strip():
             raise UserInputError(f"'{src.name}'에서 PWL 소스(I.../V... PWL(...))나 PWL 값을 찾지 못했습니다.")
         t, v, _ = parse_pwl_body(body, notes, "PWL")
-        t, v = _clean_pwl_time(t, v, "PWL", notes)
+        _check_pwl_restart(t, "PWL")
         cols.append(Column("PWL", v, None, "data", None, x=t, x_unit="s"))
         notes.append("PWL 값은 SI 단위(초, A)로 해석했습니다.")
         fmt = "PWL 값 파일"
@@ -974,6 +948,7 @@ class LoadOptions:
     dt: Optional[float] = None          # 초
     shunt_ohm: Optional[float] = None
     block: Any = None
+    keep_points: bool = False           # True: 점을 하나도 바꾸지 않음 (역행 정리/같은 시각 보정/균일 간격 보정 안 함)
 
 
 def describe_columns(cols, limit=40):
@@ -1195,29 +1170,49 @@ def build_profiles(parsed: Parsed, opts: LoadOptions):
             if len(t) < 2:
                 raise UserInputError(f"'{c.name}' 열에 유효한 데이터가 2점 미만입니다.")
             d = np.diff(t)
-            if np.all(d <= 0) and np.any(d < 0):
-                t, i = t[::-1], i[::-1]
-                w.append("시간이 거꾸로(내림차순) 저장되어 있어 뒤집었습니다.")
-                d = np.diff(t)
-            if np.any(d < 0):
-                nback = int(np.sum(d < 0))
-                k0 = int(np.nonzero(d < 0)[0][0])
-                raise UserInputError(
-                    f"'{c.name}'의 시간 값이 {nback}번 감소합니다 (처음: {fmt_t(float(t[k0]))} → {fmt_t(float(t[k0 + 1]))}). "
-                    "여러 측정/step이 이어진 파일이면 block을 지정하거나, 시간 열이 맞는지 time_col로 확인해 주세요.")
-            t, i, ndup = ops.fix_duplicate_times(t, i)
-            if ndup:
-                w.append(f"같은 시간이 반복된 점 {ndup}개(계단 변화)를 아주 조금 뒤로 밀어 정리했습니다.")
-            t, dtu, wreg = ops.regularize_time(t)
-            if wreg:
-                w.append(wreg)
+            if opts.keep_points:
+                nb, nd = int(np.sum(d < 0)), int(np.sum(d == 0))
+                if nb or nd:
+                    w.append(f"요청대로 원본 점을 하나도 바꾸지 않고 그대로 두었습니다 (시간 역행 {nb}곳, 같은 시각 {nd}곳 포함). "
+                             "배율·이동·저장·그래프는 이 점 그대로 하고, 분석·합치기·자르기·반복 등 계산은 "
+                             "역행을 정리한 임시 사본으로 합니다.")
+            else:
+                if np.all(d <= 0) and np.any(d < 0):
+                    t, i = t[::-1], i[::-1]
+                    w.append("시간이 거꾸로(내림차순) 저장되어 있어 뒤집었습니다.")
+                    d = np.diff(t)
+                if np.any(d < 0):
+                    seg, nback, maxback = segment_time(t)
+                    if len(seg) > 1:
+                        k0 = seg[1][0]
+                        raise UserInputError(
+                            f"'{c.name}'의 시간이 처음 근처로 되돌아갑니다 ({fmt_t(float(t[k0 - 1]))} → {fmt_t(float(t[k0]))}). "
+                            "여러 측정/step이 이어진 파일이면 block을 지정하거나, 시간 열이 맞는지 time_col로 확인해 주세요.")
+                    keep = ops.superseded_mask(t)
+                    w.append(backtrack_note(nback, int(np.sum(~keep)), maxback))
+                    t, i = t[keep], i[keep]
+                t, i, ndup = ops.fix_duplicate_times(t, i)
+                if ndup:
+                    w.append(f"같은 시간이 반복된 점 {ndup}개(계단 변화)를 아주 조금 뒤로 밀어 정리했습니다.")
+                t, dtu, wreg = ops.regularize_time(t)
+                if wreg:
+                    w.append(wreg)
             results.append({"label": block.label, "block_index": bk, "column": c.name, "t": t, "i": i,
                             "info": {k: v for k, v in info.items() if v is not None}, "warnings": w})
     if str(opts.block or "").strip().lower() == "concat" and len(chosen_blocks) > 1:
         merged = []
         for col in dict.fromkeys(r["column"] for r in results):
             rs = [r for r in results if r["column"] == col]
-            t, i = ops.place_sequence([(r["t"], r["i"]) for r in rs])
+            if opts.keep_points:
+                ts, cursor = [], float(rs[0]["t"][0])
+                for r in rs:
+                    tt = r["t"] - r["t"][0] + cursor
+                    ts.append(tt)
+                    tv, _, _ = ops.monotonic_view(tt, r["i"])
+                    cursor = float(tt.max()) + (ops.uniform_dt(tv) or 0.0)
+                t, i = np.concatenate(ts), np.concatenate([r["i"] for r in rs])
+            else:
+                t, i = ops.place_sequence([(r["t"], r["i"]) for r in rs])
             w = []
             for r in rs:
                 w += [x for x in r["warnings"] if x not in w]

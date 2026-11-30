@@ -130,3 +130,29 @@ def test_workspace_defaults_to_current_dir(files, tmp_path):
     p = subprocess.run([sys.executable, str(CLI), "list", "--json"], cwd=str(work), env=env, capture_output=True,
                        text=True)
     assert json.loads(p.stdout.strip().splitlines()[-1])["workspace"] == str((work / "ws_rel").resolve())
+
+
+def test_keep_points_scale_and_export_preserve_points(tmp_path):
+    t = [0, 1, 2, 3, 4, 5, 4.5, 5, 6, 7, 8, 7.5, 8, 9, 10]
+    i = [1, 1, 1, 1, 1, 99, 2, 2, 2, 2, 99, 3, 3, 3, 3]
+    src = tmp_path / "bt.csv"
+    src.write_text("TIME (us),I (mA)\n" + "".join(f"{a},{b}\n" for a, b in zip(t, i)))
+    r = run("load", f"--path={src}", "--name=raw", "--keep-points")
+    assert r["profiles"][0]["points"] == 15 and "원본 점 그대로" in r["profiles"][0]["sampling"]
+    assert run("load", f"--path={src}", "--name=clean")["profiles"][0]["points"] == 13
+    r = run("transform", "--name=raw", "--current-scale=2", "--time-shift=1us")
+    assert r["profile"]["points"] == 15 and any("그대로 유지" in n for n in r["notes"])
+    out = tmp_path / "scaled.csv"
+    r = run("export", f"--name={r['result_name']}", f"--output={out}", "--time-unit=us", "--current-unit=mA",
+            "--no-history")
+    rows = [ln.split(",") for ln in out.read_text().splitlines()[1:]]
+    assert [float(x[0]) for x in rows] == pytest.approx([a + 1 for a in t])
+    assert [float(x[1]) for x in rows] == pytest.approx([2 * b for b in i])
+    assert "원본 점 그대로" in r["summary"]
+    a_raw = run("analyze", "--name=raw")
+    assert a_raw["basic"]["mean"] == run("analyze", "--name=clean")["basic"]["mean"]
+    assert any("임시 사본" in n for n in a_raw["notes"])
+    r = run("transform", "--name=raw", "--t-start=1us", "--t-end=9us")
+    assert any("임시 사본" in n for n in r["notes"])
+    r = run("combine", "--names", "raw", "clean", "--weights=1,-1")
+    assert mA(run("analyze", f"--name={r['result_name']}")["basic"]["max"]) == pytest.approx(0)

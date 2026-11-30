@@ -178,7 +178,7 @@ def test_tiny_backward_steps_keep_later_values(tmp_path):
     parsed, r = load(_write(tmp_path / "g.csv", "t (s),i (A)\n" + "\n".join(rows) + "\n"))
     assert len(r) == 1 and np.all(np.diff(r[0]["t"]) > 0)
     assert list(r[0]["i"]) == [1, 1, 5, 5, 1, 1]          # 2 us, 4 us 점은 뒤에 다시 나온 값으로 대체
-    assert any("나중에 나온 값" in w for w in parsed.notes)
+    assert any("나중에 나온 값" in w for w in r[0]["warnings"])
 
 
 def test_timestep_backtrack_uses_recomputed_points(tmp_path):
@@ -189,7 +189,7 @@ def test_timestep_backtrack_uses_recomputed_points(tmp_path):
     parsed, r = load(_write(tmp_path / "bt.csv", body))
     assert len(r) == 1 and np.all(np.diff(r[0]["t"]) > 0)
     assert 99e-3 not in r[0]["i"] and r[0]["t"][-1] == pytest.approx(10e-6)
-    assert any("2곳" in w for w in parsed.notes)
+    assert any("2곳" in w for w in r[0]["warnings"])
 
 
 def test_repeated_header_without_time_is_one_block(tmp_path):
@@ -226,7 +226,19 @@ def test_pwl_backtrack_is_cleaned(tmp_path):
     parsed, r = load(_write(tmp_path / "bt.sp", "I1 a 0 PWL(0 0 1u 1m 2u 9m 1.5u 2m 3u 2m)\n"))
     assert list(r[0]["t"]) == pytest.approx([0, 1e-6, 1.5e-6, 3e-6])
     assert 9e-3 not in r[0]["i"]
-    assert any("export" in w for w in parsed.notes)
+    assert any("나중에 나온 값" in w for w in r[0]["warnings"])
+
+
+def test_keep_points_leaves_everything_as_is(tmp_path):
+    t = [0, 1, 2, 3, 3, 4, 5, 4.5, 5, 6.0000001, 7]       # 역행, 같은 시각, 살짝 흔들린 간격 모두 포함
+    i = [1, 1, 1, 2, 3, 3, 99, 2, 2, 2, 2]
+    p = _write(tmp_path / "raw.csv", "TIME (us),I (mA)\n" + "".join(f"{a},{b}\n" for a, b in zip(t, i)))
+    _, r = load(p, keep_points=True)
+    assert list(r[0]["t"]) == pytest.approx([x * 1e-6 for x in t], rel=1e-12)
+    assert list(r[0]["i"]) == pytest.approx([x * 1e-3 for x in i])
+    assert any("그대로" in w for w in r[0]["warnings"])
+    with pytest.raises(UserInputError):     # 진짜 재시작(블록)은 keep 모드에서도 묻는다
+        load(_write(tmp_path / "seg.csv", "t (s),i (A)\n0,1\n1,1\n2,1\n0,2\n1,2\n2,2\n"), keep_points=True)
 
 
 def test_pwl_restart_is_error(tmp_path):

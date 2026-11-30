@@ -54,10 +54,18 @@ def plot_profiles(profs, out_path, t_start=None, t_end=None, separate=False, tit
     for p in profs:
         t, i = p.t, p.i
         if t_start is not None or t_end is not None:
-            t, i = ops.crop(t, i, t_start, t_end)
+            if ops.is_monotonic(t):
+                t, i = ops.crop(t, i, t_start, t_end)
+            else:   # 원본 점 그대로인 파형: 보간 없이 구간 안의 점만
+                m = np.ones(len(t), bool)
+                if t_start is not None:
+                    m &= t >= t_start
+                if t_end is not None:
+                    m &= t <= t_end
+                t, i = t[m], i[m]
         data.append((p.name, t, i))
-    tmin = min(float(d[1][0]) for d in data)
-    tmax = max(float(d[1][-1]) for d in data)
+    tmin = min(float(np.min(d[1])) for d in data)
+    tmax = max(float(np.max(d[1])) for d in data)
     span = max(tmax - tmin, 1e-15)
     tf, tu = _scale(span, [(1.0, "s"), (1e-3, "ms"), (1e-6, "us"), (1e-9, "ns"), (1e-12, "ps")])
     imax = max(float(np.max(np.abs(d[2]))) for d in data) or 1.0
@@ -72,8 +80,9 @@ def plot_profiles(profs, out_path, t_start=None, t_end=None, separate=False, tit
         axes = [ax] * n
     for k, (name, t, i) in enumerate(data):
         tt, ii = envelope(t, i)
-        T = t[-1] - t[0]
-        mean = ops.integral(t, i) / T if T > 0 else float(i[0])
+        tv, iv, _ = ops.monotonic_view(t, i)
+        T = tv[-1] - tv[0]
+        mean = ops.integral(tv, iv) / T if T > 0 else float(iv[0])
         ax = axes[k]
         ax.plot(tt / tf, ii / cf, lw=0.9, label=f"{name} (avg {fmt_i(mean)})", color=f"C{k % 10}")
         ax.grid(True, alpha=0.3)

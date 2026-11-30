@@ -84,6 +84,29 @@ def fix_duplicate_times(t: np.ndarray, i: np.ndarray):
     return t, i, dup
 
 
+def superseded_mask(t: np.ndarray) -> np.ndarray:
+    """시간이 뒤로 돌아가서 같은 구간을 다시 쓴 경우(timestep 재계산, 겹친 추출 등),
+    나중에 나온 값을 쓰고 그 값에 덮인 앞쪽 점을 버린다. 반환: 남길 점 mask. O(n)."""
+    keep = np.ones(len(t), dtype=bool)
+    if len(t) > 1:
+        later_min = np.minimum.accumulate(t[::-1])[::-1]
+        keep[:-1] = t[:-1] <= later_min[1:]
+    return keep
+
+
+def is_monotonic(t) -> bool:
+    return len(t) < 2 or bool(np.all(np.diff(t) > 0))
+
+
+def monotonic_view(t, i):
+    """원본 점을 그대로 둔 파형(시간 역행/같은 시각 포함)을 계산용으로 정리한 사본. 반환 (t, i, 바뀌었는지)."""
+    if is_monotonic(t):
+        return t, i, False
+    keep = superseded_mask(t)
+    t2, i2, _ = fix_duplicate_times(t[keep], i[keep])
+    return t2, i2, True
+
+
 def seg_integrals(t, i):
     return 0.5 * (i[1:] + i[:-1]) * np.diff(t)
 
@@ -151,6 +174,9 @@ def check_points(n: int, what: str = "결과"):
 
 
 def sampling_text(t) -> str:
+    if not is_monotonic(t):
+        d = np.diff(t)
+        return f"원본 점 그대로 (시간 역행 {int(np.sum(d < 0))}곳, 같은 시각 {int(np.sum(d == 0))}곳 포함)"
     dt = uniform_dt(t)
     if dt is not None:
         return f"균일 간격 dt={fmt_t(dt)} ({fmt_si(1 / dt, 'Hz')})"
@@ -161,14 +187,17 @@ def sampling_text(t) -> str:
 
 
 def quick_summary(t, i) -> dict:
+    samp = sampling_text(t)
+    npts = int(len(t))
+    t, i, _ = monotonic_view(t, i)
     dur = float(t[-1] - t[0]) if len(t) else 0.0
     mean = integral(t, i) / dur if dur > 0 else float(i[0]) if len(i) else None
     return {
-        "points": int(len(t)),
+        "points": npts,
         "t_start": fmt_t(float(t[0])) if len(t) else None,
         "t_end": fmt_t(float(t[-1])) if len(t) else None,
         "duration": fmt_t(dur),
-        "sampling": sampling_text(t),
+        "sampling": samp,
         "mean": fmt_i(mean),
         "max": fmt_i(float(np.max(i))) if len(i) else None,
         "min": fmt_i(float(np.min(i))) if len(i) else None,
