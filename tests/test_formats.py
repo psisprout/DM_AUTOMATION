@@ -173,11 +173,23 @@ def _write(p, text):
     return p
 
 
-def test_tiny_backward_steps_are_sorted_not_split(tmp_path):
+def test_tiny_backward_steps_keep_later_values(tmp_path):
     rows = ["0,1", "1e-6,1", "2e-6,1", "1.999999e-6,5", "3e-6,5", "4e-6,5", "3.9999999e-6,1", "5e-6,1"]
     parsed, r = load(_write(tmp_path / "g.csv", "t (s),i (A)\n" + "\n".join(rows) + "\n"))
-    assert len(r) == 1 and len(r[0]["t"]) == 8 and np.all(np.diff(r[0]["t"]) > 0)
-    assert any("정렬" in w for w in parsed.notes)
+    assert len(r) == 1 and np.all(np.diff(r[0]["t"]) > 0)
+    assert list(r[0]["i"]) == [1, 1, 5, 5, 1, 1]          # 2 us, 4 us 점은 뒤에 다시 나온 값으로 대체
+    assert any("나중에 나온 값" in w for w in parsed.notes)
+
+
+def test_timestep_backtrack_uses_recomputed_points(tmp_path):
+    """시뮬레이터가 5 us에서 timestep을 거절하고 4.5 us부터 다시 계산한 점이 같이 출력된 경우."""
+    t = [0, 1, 2, 3, 4, 5, 4.5, 5, 6, 7, 8, 7.5, 8, 9, 10]
+    i = [1, 1, 1, 1, 1, 99, 2, 2, 2, 2, 99, 3, 3, 3, 3]   # 99 = 버려져야 할 (거절된) 값
+    body = "TIME (us),I (mA)\n" + "".join(f"{a},{b}\n" for a, b in zip(t, i))
+    parsed, r = load(_write(tmp_path / "bt.csv", body))
+    assert len(r) == 1 and np.all(np.diff(r[0]["t"]) > 0)
+    assert 99e-3 not in r[0]["i"] and r[0]["t"][-1] == pytest.approx(10e-6)
+    assert any("2곳" in w for w in parsed.notes)
 
 
 def test_repeated_header_without_time_is_one_block(tmp_path):
@@ -210,10 +222,17 @@ def test_real_restarts_are_blocks_with_ranges_and_concat(tmp_path):
 
 
 # ── HSPICE PWL ─────────────────────────────────────────────────────────────────
-def test_pwl_decreasing_time_message(tmp_path):
+def test_pwl_backtrack_is_cleaned(tmp_path):
+    parsed, r = load(_write(tmp_path / "bt.sp", "I1 a 0 PWL(0 0 1u 1m 2u 9m 1.5u 2m 3u 2m)\n"))
+    assert list(r[0]["t"]) == pytest.approx([0, 1e-6, 1.5e-6, 3e-6])
+    assert 9e-3 not in r[0]["i"]
+    assert any("export" in w for w in parsed.notes)
+
+
+def test_pwl_restart_is_error(tmp_path):
     with pytest.raises(UserInputError) as e:
-        load(_write(tmp_path / "bad.sp", "I1 a 0 PWL(0 0 2u 1m 1u 0)\n"))
-    assert "3번째" in str(e.value)
+        load(_write(tmp_path / "bad.sp", "I1 a 0 PWL(0 0 1u 1m 2u 1m 0 0 1u 1m)\n"))
+    assert "처음 근처로" in str(e.value)
 
 
 def test_pwl_param_message(tmp_path):

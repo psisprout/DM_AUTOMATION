@@ -563,12 +563,28 @@ def _runs_of(valid):
     return runs
 
 
+def superseded_mask(t: np.ndarray) -> np.ndarray:
+    """시간이 뒤로 돌아가서 같은 구간을 다시 쓴 경우(timestep 재계산, 구간이 겹치게 이어 붙인 추출 등),
+    나중에 나온 값을 쓰고 그 값에 덮인 앞쪽 점을 버린다. 반환: 남길 점 mask. O(n)."""
+    keep = np.ones(len(t), dtype=bool)
+    if len(t) > 1:
+        later_min = np.minimum.accumulate(t[::-1])[::-1]
+        keep[:-1] = t[:-1] <= later_min[1:]
+    return keep
+
+
+def backtrack_note(what, nback, ndrop, maxback, unit=""):
+    return (f"{what}시간이 {nback}곳에서 뒤로 돌아갑니다 (최대 {maxback:.3g}{unit} 뒤로; timestep을 되돌려 다시 계산한 점이 "
+            f"같이 출력됐거나 구간이 겹치게 추출된 것으로 보임). 구간을 나누지 않고, 겹친 부분은 나중에 나온 값을 쓰고 "
+            f"앞의 {ndrop:,}점을 버렸습니다.")
+
+
 def segment_time(t: np.ndarray):
     """시간 열을 '다시 시작'하는 곳에서만 나눈다.
 
     - 진짜 재시작: 시간이 그 구간 시작 근처(지나온 길이의 5% 이내)로 돌아감 → 새 block
       (LTspice .step, 스코프 세그먼트, sweep 등)
-    - 그 밖의 작은 역행(출력 반올림, 계단 점 순서 등) → block을 나누지 않고 나중에 시간순 정렬
+    - 그 밖의 역행(timestep 되돌림, 출력 반올림 등) → block을 나누지 않고 superseded_mask로 정리
     반환: (구간 목록 [(a, b)], 역행 횟수, 최대 역행량)
     """
     n = len(t)
@@ -703,23 +719,23 @@ def table_to_parsed(lines, spec: TableSpec, bulk: np.ndarray, fmt: str, labels: 
                 if c.x is not None:
                     c.x = c.x[keep]
         seg, nglitch, maxback = segment_time(tcol.values)
+        ndrop = 0
         for bi, (a, b) in enumerate(seg):
-            order = None
+            keep = None
             if nglitch:
                 tb = tcol.values[a:b]
                 if np.any(np.diff(tb) < 0):
-                    order = np.argsort(tb, kind="stable")
+                    keep = superseded_mask(tb)
+                    ndrop += int(np.sum(~keep))
             bc = []
             for c in cols:
-                v = c.values[a:b] if order is None else c.values[a:b][order]
-                x = None if c.x is None else (c.x[a:b] if order is None else c.x[a:b][order])
+                v = c.values[a:b] if keep is None else c.values[a:b][keep]
+                x = None if c.x is None else (c.x[a:b] if keep is None else c.x[a:b][keep])
                 bc.append(Column(c.name, v, c.unit, c.role, c.kind, x, c.x_unit))
             label = labels[bi] if len(labels) == len(seg) else f"block {bi + 1}"
             blocks.append(Block(label, bc))
         if nglitch:
-            u = f" {tcol.unit}" if tcol.unit else ""
-            notes.append(f"시간이 {nglitch}곳에서 조금 거꾸로 갑니다 (최대 {maxback:.3g}{u}, 출력 반올림/계단 점 순서로 보임). "
-                         "구간을 나누지 않고 시간순으로 정렬했습니다.")
+            notes.append(backtrack_note("", nglitch, ndrop, maxback, f" {tcol.unit}" if tcol.unit else ""))
     else:   # 시간 열이 없으면 중간의 헤더/주석 줄로 나누지 않고 이어 붙인다
         blocks.append(Block(labels[0] if len(labels) == 1 else "block 1",
                             [Column(c.name, c.values, c.unit, c.role, c.kind, c.x, c.x_unit) for c in cols]))
@@ -839,13 +855,20 @@ def _to_values(toks, what):
     return out
 
 
-def _check_increasing(t, what):
-    d = np.diff(t)
-    if np.any(d < 0):
-        k = int(np.nonzero(d < 0)[0][0])
+def _clean_pwl_time(t, v, what, notes):
+    """PWL 시간이 뒤로 가는 곳 정리. 처음 근처로 완전히 되돌아가면(여러 PWL이 붙은 경우) 오류."""
+    if not np.any(np.diff(t) < 0):
+        return t, v
+    seg, nback, maxback = segment_time(t)
+    if len(seg) > 1:
+        k = seg[1][0]
         raise UserInputError(
-            f"{what}의 시간이 {k + 2}번째 점에서 줄어듭니다 ({fmt_t(float(t[k]))} → {fmt_t(float(t[k + 1]))}). "
-            "PWL 시간은 증가해야 합니다. 파일의 해당 부분을 확인해 주세요.")
+            f"{what}의 시간이 {k + 1}번째 점에서 처음 근처로 되돌아갑니다 ({fmt_t(float(t[k - 1]))} → {fmt_t(float(t[k]))}). "
+            "PWL 여러 개가 이어 붙은 것 같습니다. 파일의 해당 부분을 확인해 주세요.")
+    keep = superseded_mask(t)
+    notes.append(backtrack_note(f"{what}: ", nback, int(np.sum(~keep)), maxback, " s") +
+                 " (원본 PWL은 HSPICE에서 오류가 날 수 있으니, 정리된 파형이 필요하면 export로 다시 저장하세요)")
+    return t[keep], v[keep]
 
 
 def parse_pwl_body(body: str, notes: list, what: str = "PWL"):
@@ -922,7 +945,7 @@ def read_pwl(src: Source) -> Parsed:
                 notes.append(f"{name}: .DATA {dn}의 {inner.group(1)}, {inner.group(2)} 열을 읽었습니다.")
             else:
                 t, v, _ = parse_pwl_body(body, notes, name)
-            _check_increasing(t, name)
+            t, v = _clean_pwl_time(t, v, name, notes)
             cols.append(Column(name, v, "A" if kind == "current" else "V", "data", kind, x=t, x_unit="s"))
         fmt = "HSPICE 넷리스트 PWL"
     else:
@@ -930,7 +953,7 @@ def read_pwl(src: Source) -> Parsed:
         if not body.strip():
             raise UserInputError(f"'{src.name}'에서 PWL 소스(I.../V... PWL(...))나 PWL 값을 찾지 못했습니다.")
         t, v, _ = parse_pwl_body(body, notes, "PWL")
-        _check_increasing(t, "PWL")
+        t, v = _clean_pwl_time(t, v, "PWL", notes)
         cols.append(Column("PWL", v, None, "data", None, x=t, x_unit="s"))
         notes.append("PWL 값은 SI 단위(초, A)로 해석했습니다.")
         fmt = "PWL 값 파일"
