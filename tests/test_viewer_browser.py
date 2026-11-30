@@ -45,7 +45,7 @@ const { chromium } = require('playwright');
                on: await p.locator('#chkMA').isChecked() };
   await p.click('#legend li:nth-child(2) .ctl button:first-child');
   const order = await p.locator('#legend li .nm').allInnerTexts();
-  await p.fill('#ay0', '0'); await p.fill('#ay1', '0.2'); await p.click('#btnAxApply');
+  await p.fill('#ay0', '0'); await p.fill('#ay1', '0.2A'); await p.click('#btnAxApply'); await p.waitForTimeout(150);
   const ay1 = await p.inputValue('#ay1');
   console.log(JSON.stringify({ errs, r0, r1, cur, view, ma, order, ay1 }));
   await b.close();
