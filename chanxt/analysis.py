@@ -114,6 +114,8 @@ class Analysis:
         proj.sync_locations()
         self.multi_loc = len(proj.locations) > 2
         for spec in proj.models:
+            if not spec.analyse:
+                continue
             net = self.networks.get(spec.alias)
             if net is None:
                 self.messages.append(f"{spec.alias}: not loaded - skipped")

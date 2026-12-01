@@ -336,6 +336,16 @@ def z_to_s(z: np.ndarray, z0: np.ndarray) -> np.ndarray:
     return a / (root[:, None] / root[None, :])
 
 
+def s_to_z(s: np.ndarray, z0: np.ndarray) -> np.ndarray:
+    """S to Z for real, per-port reference impedances: Z = G^1/2 (I+S)(I-S)^-1 G^1/2."""
+    z0 = np.asarray(z0, dtype=float)
+    root = np.sqrt(z0)
+    eye = np.eye(s.shape[-1])
+    # (I+S)(I-S)^-1 = ((I-S)^T \ (I+S)^T)^T
+    a = np.linalg.solve((eye - s).transpose(0, 2, 1), (eye + s).transpose(0, 2, 1)).transpose(0, 2, 1)
+    return root[:, None] * a * root[None, :]
+
+
 def y_to_s(y: np.ndarray, z0: np.ndarray) -> np.ndarray:
     """Y to S for a uniform or per-port real reference (used by the fixtures)."""
     z0 = np.asarray(z0, dtype=float)

@@ -21,6 +21,7 @@ from chanxt.project import (  # noqa: E402
     NAME_RULES,
     DIR_IN,
     DIR_OUT,
+    ModelSpec,
     ROLE_SIGNAL,
     ROLE_TERM,
     PortMap,
@@ -477,7 +478,7 @@ class ProjectFileTests(unittest.TestCase):
 
     def _two_port_project(self):
         p = Project()
-        m = type("M", (), {})()
+        m = ModelSpec(path="", alias="m")
         m.port_names = ["DQ0_SoC", "DQ0_DRAM", "DQ7_SoC", "DQ7_DRAM", "VDDQ_SoC", "NC1_DRAM", "VDD_CORE"]
         m.ports = [PortMap("DQ0", "SoC"), PortMap("DQ0", "DRAM"), PortMap("DQ7", "SoC"),
                    PortMap("DQ7", "DRAM"), PortMap("VDDQ", "SoC"), PortMap("NC1", "DRAM"),

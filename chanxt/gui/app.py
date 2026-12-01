@@ -19,6 +19,8 @@ import sys
 import traceback
 from typing import Dict, List, Optional, Sequence
 
+import numpy as np
+
 from .. import export
 from ..analysis import ALL_KINDS, KIND_LABELS, Analysis, Key
 from ..project import (
@@ -55,7 +57,8 @@ from ..select import (
 )
 from ..touchstone import TouchstoneError, read_touchstone
 from ..units import fmt_si, name_matcher, parse_freq_list, parse_si
-from ..workflow import add_model, map_ports
+from ..touchstone import write_touchstone
+from ..workflow import add_model, load_networks, map_ports, rename_model, users_of
 from .qtcompat import QtCore, QtGui, QtWidgets, Signal
 from .widgets import (
     BAD,
@@ -431,20 +434,10 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError) as exc:
             self._warn("Cannot open project", str(exc))
             return
-        nets, problems = {}, []
+        problems: List[str] = []
         self._busy(True)
         try:
-            for spec in proj.models:
-                try:
-                    net = read_touchstone(spec.path)
-                except (OSError, TouchstoneError) as exc:
-                    problems.append(f"{spec.alias}: {exc}")
-                    continue
-                spec.port_names = list(net.port_names)
-                if len(spec.ports) != net.nports:
-                    map_ports(spec, net, proj.loc_alias)
-                    problems.append(f"{spec.alias}: port count changed - re-mapped from names")
-                nets[spec.alias] = net
+            nets = load_networks(proj, log=lambda *_: None, problems=problems)
         finally:
             self._busy(False)
         self.project, self.networks = proj, nets
@@ -522,8 +515,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_alias = small_button("Rename")
         row.addWidget(self.btn_alias)
         left.addLayout(row)
+        self.check_analyse = QtWidgets.QCheckBox("Analyse this model")
+        self.check_analyse.setToolTip("Off: the model stays loaded (e.g. as a part of a "
+                                      "connected model) but is left out of tabs 1-5")
+        left.addWidget(self.check_analyse)
         self.lbl_model_info = hint("")
         left.addWidget(self.lbl_model_info)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_connect = QtWidgets.QPushButton("Connect models...")
+        self.btn_connect.setToolTip("Join package + board (or more) port to port into one model")
+        self.btn_edit_conn = QtWidgets.QPushButton("Edit connections...")
+        row.addWidget(self.btn_connect)
+        row.addWidget(self.btn_edit_conn)
+        left.addLayout(row)
+        self.btn_save_snp = QtWidgets.QPushButton("Save connected model as .sNp...")
+        left.addWidget(self.btn_save_snp)
         self.btn_portmap = QtWidgets.QPushButton("Port mapping...")
         self.btn_portmap.setToolTip("Net and side of each port - only needed when the port "
                                     "names do not say so")
@@ -559,6 +565,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_alias.clicked.connect(self.on_rename_model)
         self.list_models.currentRowChanged.connect(self._show_model_info)
         self.btn_portmap.clicked.connect(self.on_port_mapping)
+        self.btn_connect.clicked.connect(lambda: self.on_connect(None))
+        self.btn_edit_conn.clicked.connect(lambda: self.on_connect(self._current_model()))
+        self.btn_save_snp.clicked.connect(self.on_save_snp)
+        self.check_analyse.toggled.connect(self._on_analyse_toggled)
         self.btn_role_sig.clicked.connect(lambda: self._set_roles(ROLE_SIGNAL))
         self.btn_role_term.clicked.connect(lambda: self._set_roles(ROLE_TERM))
         return w
@@ -598,6 +608,11 @@ class MainWindow(QtWidgets.QMainWindow):
         spec = self._current_model()
         if spec is None:
             return
+        users = users_of(self.project, spec.alias)
+        if users:
+            self._warn("Remove", f"{spec.alias} is a part of {', '.join(users)}; remove "
+                       "that first (or turn 'Analyse this model' off).")
+            return
         self.project.models.remove(spec)
         self.networks.pop(spec.alias, None)
         self._roles_changed()
@@ -611,13 +626,61 @@ class MainWindow(QtWidgets.QMainWindow):
         if any(m.alias == new for m in self.project.models):
             self._warn("Rename", f"{new} is already used")
             return
-        if spec.alias in self.networks:
-            self.networks[new] = self.networks.pop(spec.alias)
         if self.spec is not None:
             self.spec.models = [new if m == spec.alias else m for m in self.spec.models]
-        spec.alias = new
+        rename_model(self.project, self.networks, spec, new)
         self.mark_stale()
         self.refresh_all()
+
+    def _on_analyse_toggled(self, on: bool) -> None:
+        spec = self._current_model()
+        if spec is None:
+            return
+        spec.analyse = bool(on)
+        self._roles_changed()
+        self.refresh_all()
+
+    def on_connect(self, spec=None) -> None:
+        if spec is not None and not spec.combined:
+            spec = None
+        if spec is None and sum(m.alias in self.networks for m in self.project.models) < 2:
+            self._warn("Connect models", "Add at least two models (e.g. package and board) first.")
+            return
+        dlg = ConnectDialog(self, spec)
+        if _exec(dlg) != QtWidgets.QDialog.Accepted or dlg.result_spec is None:
+            return
+        if not self.project.scenarios and len(self.project.locations) >= 2:
+            self.project.scenarios.append(default_scenario(self.project))
+        self._roles_changed()
+        self.refresh_all()
+        self.list_models.setCurrentRow(self.project.models.index(dlg.result_spec))
+        lines = dlg.report.lines()
+        net = self.networks[dlg.result_spec.alias]
+        msg = (f"{dlg.result_spec.alias}: {len(dlg.result_spec.links)} connection(s), "
+               f"{net.nports} port(s) left")
+        self._status(msg)
+        if lines:
+            QtWidgets.QMessageBox.information(self, "Connected", msg + "\n\n" + "\n".join(lines))
+
+    def on_save_snp(self) -> None:
+        spec = self._current_model()
+        net = self.networks.get(spec.alias) if spec else None
+        if net is None:
+            return
+        start = spec.path or os.path.join(os.getcwd(), f"{spec.alias}.s{net.nports}p")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save connected model", start,
+                                                        "Touchstone (*.s*p)")
+        if not path:
+            return
+        try:
+            write_touchstone(net, path)
+        except OSError as exc:
+            self._warn("Cannot save", str(exc))
+            return
+        spec.path = os.path.abspath(path)
+        net.path = spec.path
+        self._show_model_info()
+        self._status(f"saved {path}")
 
     def _fill_model_list(self) -> None:
         cur = self.list_models.currentRow()
@@ -625,7 +688,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.list_models.clear()
         for m in self.project.models:
             ok = m.alias in self.networks
-            self.list_models.addItem(f"{m.alias}  ({os.path.basename(m.path)})" + ("" if ok else "  [missing]"))
+            if m.combined:
+                text = f"{m.alias}  (= {' + '.join(m.parts)})"
+            else:
+                text = f"{m.alias}  ({os.path.basename(m.path)})"
+            if not ok:
+                text += "  [missing]"
+            if not m.analyse:
+                text += "  [not analysed]"
+            it = QtWidgets.QListWidgetItem(text)
+            if not m.analyse:
+                it.setForeground(QtGui.QColor("#8a8f99"))
+            self.list_models.addItem(it)
         self.list_models.blockSignals(False)
         if self.project.models:
             self.list_models.setCurrentRow(min(max(cur, 0), len(self.project.models) - 1))
@@ -633,13 +707,25 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _show_model_info(self, *_args) -> None:
         spec = self._current_model()
+        self.check_analyse.blockSignals(True)
+        self.check_analyse.setChecked(bool(spec and spec.analyse))
+        self.check_analyse.setEnabled(spec is not None)
+        self.check_analyse.blockSignals(False)
+        self.btn_edit_conn.setEnabled(bool(spec and spec.combined))
+        self.btn_save_snp.setEnabled(bool(spec and spec.combined and spec.alias in self.networks))
         if spec is None:
             self.lbl_model_info.setText("Add one or more .sNp files.")
             self.edit_alias.setText("")
             return
         net = self.networks.get(spec.alias)
         self.edit_alias.setText(spec.alias)
-        self.lbl_model_info.setText(f"{spec.path}\n" + (net.describe() if net else "file not loaded"))
+        if spec.combined:
+            head = f"connected: {' + '.join(spec.parts)}, {len(spec.links)} connection(s)"
+            if spec.path:
+                head += f"\nsaved as {spec.path}"
+        else:
+            head = spec.path
+        self.lbl_model_info.setText(head + "\n" + (net.describe() if net else "not loaded"))
 
     def _port_rows(self, ports: List[str], extras_of):
         rows = []
@@ -2166,6 +2252,498 @@ class PortMapDialog(QtWidgets.QDialog):
         order = [self.list_sides.item(i).text() for i in range(self.list_sides.count())]
         if sorted(order) == sorted(self.project.locations) and order != self.project.locations:
             self.project.locations = order
+
+
+class OrderedPortList(QtWidgets.QWidget):
+    """One model's ports to connect from, remembering the order they were picked.
+
+    Shift-click picks a run in the direction it was dragged (the clicked row
+    last), Ctrl-click appends, *Select matches* takes the search hits in file
+    order.  :meth:`ordered` is that order.
+    """
+
+    selection_changed = Signal()
+
+    def __init__(self, title: str, parent=None) -> None:
+        super().__init__(parent)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel(f"<b>{title}</b>"))
+        self.combo_model = QtWidgets.QComboBox()
+        self.combo_model.setMinimumWidth(140)
+        row.addWidget(self.combo_model, 1)
+        lay.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.edit = QtWidgets.QLineEdit()
+        self.edit.setPlaceholderText("search: dq     *_bga_*     re:^DQ\\d+")
+        self.edit.setToolTip("Part of a port name, a glob or re:regex. Enter selects every match "
+                             "(in file order).")
+        row.addWidget(self.edit, 1)
+        self.btn_select = small_button("Select matches")
+        self.btn_add = small_button("Add matches", "Append the matches to the picked ports")
+        self.btn_clear = small_button("Clear")
+        for b in (self.btn_select, self.btn_add, self.btn_clear):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.table = QtWidgets.QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["#", "Port", "Net", "Side"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for c, w in enumerate((40, 220, 120)):
+            self.table.setColumnWidth(c, w)
+        lay.addWidget(self.table, 1)
+        self.lbl = QtWidgets.QLabel("")
+        self.lbl.setStyleSheet(HINT_STYLE)
+        lay.addWidget(self.lbl)
+        self.rows: List[str] = []
+        self.hidden: set = set()
+        self.order: List[str] = []
+        self.btn_select.clicked.connect(lambda: self.select_matches(add=False))
+        self.btn_add.clicked.connect(lambda: self.select_matches(add=True))
+        self.edit.returnPressed.connect(lambda: self.select_matches(add=False))
+        self.btn_clear.clicked.connect(self.clear)
+        self.edit.textChanged.connect(self._refilter)
+        self.table.itemSelectionChanged.connect(self._on_selection)
+
+    def set_ports(self, rows, hidden=()) -> None:
+        """``rows``: (port, net, side) in file order; ``hidden`` ports are not shown."""
+        t = self.table
+        t.blockSignals(True)
+        t.clearSelection()
+        t.clearContents()
+        t.setRowCount(len(rows))
+        self.rows = [r[0] for r in rows]
+        for r, (port, net, side) in enumerate(rows):
+            for c, text in enumerate(("", port, net, side)):
+                t.setItem(r, c, ro_item(text))
+        t.blockSignals(False)
+        self.order = []
+        self.set_hidden(hidden)
+
+    def set_hidden(self, hidden) -> None:
+        self.hidden = set(hidden)
+        self._refilter()
+
+    def _refilter(self, *_args) -> None:
+        for r, port in enumerate(self.rows):
+            self.table.setRowHidden(r, port in self.hidden)
+        self._on_selection()
+
+    def matches(self) -> List[str]:
+        if not self.edit.text().strip():
+            return []
+        match = find_matcher(self.edit.text())
+        return [p for p in self.rows if p not in self.hidden and match(p)]
+
+    def select_ports(self, ports: Sequence[str]) -> None:
+        """Pick ``ports`` in this order."""
+        want = [p for p in ports if p in self.rows and p not in self.hidden]
+        t = self.table
+        t.blockSignals(True)
+        t.clearSelection()
+        mode = t.selectionMode()
+        t.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
+        for p in want:
+            t.selectRow(self.rows.index(p))
+        t.setSelectionMode(mode)
+        t.blockSignals(False)
+        self.order = list(dict.fromkeys(want))
+        self._on_selection()
+
+    def select_matches(self, add: bool = False) -> None:
+        found = self.matches()
+        self.select_ports((self.ordered() if add else []) + [p for p in found if not add
+                                                             or p not in self.ordered()])
+
+    def clear(self) -> None:
+        self.select_ports([])
+
+    def ordered(self) -> List[str]:
+        return [p for p in self.order if p not in self.hidden]
+
+    def _on_selection(self) -> None:
+        t = self.table
+        sel = sorted({i.row() for i in t.selectedIndexes()})
+        names = {self.rows[r] for r in sel if r < len(self.rows)}
+        self.order = [p for p in self.order if p in names]
+        known = set(self.order)
+        added = [r for r in sel if self.rows[r] not in known]
+        cur = t.currentRow()
+        if cur < 0:
+            cur = added[-1] if added else 0
+        # the rows of a Shift run nearest the anchor first, the clicked row last
+        added.sort(key=lambda r: -abs(r - cur))
+        self.order += [self.rows[r] for r in added]
+        pos = {p: i for i, p in enumerate(self.ordered(), 1)}
+        t.blockSignals(True)
+        for r, port in enumerate(self.rows):
+            it = t.item(r, 0)
+            if it is not None:
+                it.setText(str(pos[port]) if port in pos else "")
+        t.blockSignals(False)
+        shown = len(self.rows) - len(self.hidden & set(self.rows))
+        text = f"{len(pos)} picked of {shown} port(s)"
+        if self.hidden:
+            text += f"   ·   {len(self.hidden & set(self.rows))} connected port(s) hidden"
+        self.lbl.setText(text)
+        self.selection_changed.emit()
+
+
+class ConnectDialog(QtWidgets.QDialog):
+    """Connect models (package + board ...) port to port into one model.
+
+    Pick ports on the left and on the right in the order they should pair
+    (Shift runs, Ctrl clicks or search) and press *Add connection*; or let
+    *Auto-match* pair the same net on two chosen sides.  The connections list
+    is edited freely before OK builds the model.
+    """
+
+    def __init__(self, main: "MainWindow", spec=None) -> None:
+        super().__init__(main)
+        self.main = main
+        self.project = main.project
+        self.spec = spec
+        self.setWindowTitle("Connect models" if spec is None else f"Connections of {spec.alias}")
+        self.resize(1300, 860)
+        self.links: List[List[str]] = [list(x) for x in spec.links] if spec else []
+        self.result_spec = None
+        lay = QtWidgets.QVBoxLayout(self)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Name"))
+        self.edit_name = QtWidgets.QLineEdit(spec.alias if spec else self._default_name())
+        self.edit_name.setMaximumWidth(260)
+        row.addWidget(self.edit_name)
+        row.addSpacing(20)
+        row.addWidget(QtWidgets.QLabel("Parts"))
+        self.list_parts = QtWidgets.QListWidget()
+        self.list_parts.setFlow(QtWidgets.QListView.LeftToRight)
+        self.list_parts.setMaximumHeight(46)
+        row.addWidget(self.list_parts, 1)
+        lay.addLayout(row)
+        lay.addWidget(hint("Tick the models to connect. The first ticked one sets the frequency "
+                           "points (the others are interpolated onto them inside the range all "
+                           "files cover) and the reference impedance (the others are "
+                           "re-referenced). Ports left unconnected stay as ports of the new "
+                           "model, with their names."))
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.side = []
+        for title in ("A", "B"):
+            box = QtWidgets.QWidget()
+            v = QtWidgets.QVBoxLayout(box)
+            v.setContentsMargins(0, 0, 0, 0)
+            pl = OrderedPortList(title)
+            v.addWidget(pl, 1)
+            r = QtWidgets.QHBoxLayout()
+            r.addWidget(QtWidgets.QLabel("Auto-match side"))
+            sc = QtWidgets.QComboBox()
+            sc.setMinimumWidth(100)
+            r.addWidget(sc)
+            r.addStretch(1)
+            v.addLayout(r)
+            split.addWidget(box)
+            self.side.append((pl, sc))
+        lay.addWidget(split, 3)
+
+        row = QtWidgets.QHBoxLayout()
+        self.btn_add = QtWidgets.QPushButton("Add connection  (A ↔ B, in pick order)")
+        self.btn_auto = QtWidgets.QPushButton("Auto-match: same net, side A ↔ side B")
+        self.check_hide = QtWidgets.QCheckBox("Hide connected ports")
+        self.check_hide.setChecked(True)
+        self.lbl_pick = hint("")
+        row.addWidget(self.btn_add)
+        row.addWidget(self.btn_auto)
+        row.addWidget(self.check_hide)
+        row.addWidget(self.lbl_pick, 1)
+        lay.addLayout(row)
+
+        lay.addWidget(QtWidgets.QLabel("<b>Connections</b>"))
+        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["#", "Model A", "Port A", "Model B", "Port B"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for c, w in enumerate((40, 120, 240, 120)):
+            self.table.setColumnWidth(c, w)
+        lay.addWidget(self.table, 2)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_remove = small_button("Remove selected", "Delete key does the same")
+        self.btn_clear = small_button("Clear all")
+        self.lbl_links = hint("")
+        row.addWidget(self.btn_remove)
+        row.addWidget(self.btn_clear)
+        row.addWidget(self.lbl_links, 1)
+        lay.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()
+        self.check_parts_off = QtWidgets.QCheckBox("Stop analysing the parts on their own")
+        self.check_parts_off.setChecked(spec is None)
+        self.check_parts_off.setToolTip("The parts stay loaded (the new model needs them) but "
+                                        "drop out of tabs 1-5. 'Analyse this model' on tab 1 "
+                                        "turns one back on.")
+        row.addWidget(self.check_parts_off)
+        row.addStretch(1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                        | QtWidgets.QDialogButtonBox.Cancel)
+        bb.button(QtWidgets.QDialogButtonBox.Ok).setText("Connect" if spec is None else "Update")
+        row.addWidget(bb)
+        lay.addLayout(row)
+
+        self._fill_parts()
+        for k, (pl, sc) in enumerate(self.side):
+            pl.combo_model.currentIndexChanged.connect(lambda _i, k=k: self._fill_side(k))
+            pl.selection_changed.connect(self._update_pick)
+        self.list_parts.itemChanged.connect(lambda *_: self._parts_changed())
+        self.btn_add.clicked.connect(self.add_connection)
+        self.btn_auto.clicked.connect(self.auto_match)
+        self.check_hide.toggled.connect(lambda *_: self._apply_hidden())
+        self.btn_remove.clicked.connect(self.remove_selected)
+        self.btn_clear.clicked.connect(self.clear_links)
+        QtWidgets.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Delete), self.table,
+                            activated=self.remove_selected)
+        bb.accepted.connect(self.on_ok)
+        bb.rejected.connect(self.reject)
+        self._parts_changed()
+        self._fill_links()
+
+    # -- parts ------------------------------------------------------------
+
+    def _default_name(self) -> str:
+        taken = {m.alias for m in self.project.models}
+        n, name = 1, "connected"
+        while name in taken:
+            n += 1
+            name = f"connected_{n}"
+        return name
+
+    def _eligible(self) -> List[str]:
+        """Models that can be parts: loaded, and not built from this model."""
+        me = self.spec.alias if self.spec else None
+
+        def uses_me(alias, seen=()):
+            m = next((x for x in self.project.models if x.alias == alias), None)
+            if m is None or alias in seen:
+                return False
+            return me in m.parts or any(uses_me(a, seen + (alias,)) for a in m.parts)
+
+        return [m.alias for m in self.project.models
+                if m.alias != me and m.alias in self.main.networks
+                and not (me and uses_me(m.alias))]
+
+    def _fill_parts(self) -> None:
+        chosen = set(self.spec.parts) if self.spec else set()
+        eligible = self._eligible()
+        if self.spec is None and len(eligible) == 2:
+            chosen = set(eligible)
+        self.list_parts.blockSignals(True)
+        self.list_parts.clear()
+        order = (list(self.spec.parts) if self.spec else []) + [a for a in eligible
+                                                                 if not self.spec or a not in self.spec.parts]
+        for alias in order:
+            if alias not in eligible:
+                continue
+            it = QtWidgets.QListWidgetItem(alias)
+            it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+            it.setCheckState(QtCore.Qt.Checked if alias in chosen else QtCore.Qt.Unchecked)
+            self.list_parts.addItem(it)
+        self.list_parts.blockSignals(False)
+
+    def parts(self) -> List[str]:
+        out = []
+        for i in range(self.list_parts.count()):
+            it = self.list_parts.item(i)
+            if it.checkState() == QtCore.Qt.Checked:
+                out.append(it.text())
+        return out
+
+    def _parts_changed(self) -> None:
+        parts = self.parts()
+        for k, (pl, _) in enumerate(self.side):
+            cur = pl.combo_model.currentText()
+            pl.combo_model.blockSignals(True)
+            pl.combo_model.clear()
+            pl.combo_model.addItems(parts)
+            if cur in parts:
+                pl.combo_model.setCurrentText(cur)
+            elif len(parts) > k:
+                pl.combo_model.setCurrentIndex(k)
+            pl.combo_model.blockSignals(False)
+            self._fill_side(k)
+        self._update_pick()
+
+    def _model(self, alias: str):
+        return next((m for m in self.project.models if m.alias == alias), None)
+
+    def _port_rows(self, alias: str):
+        spec, net = self._model(alias), self.main.networks.get(alias)
+        if spec is None or net is None:
+            return []
+        rows = []
+        for i, name in enumerate(net.port_names):
+            pm = spec.ports[i] if i < len(spec.ports) else None
+            rows.append((name, pm.net if pm else "", pm.loc if pm else ""))
+        return rows
+
+    def _fill_side(self, k: int) -> None:
+        pl, sc = self.side[k]
+        alias = pl.combo_model.currentText()
+        rows = self._port_rows(alias)
+        pl.set_ports(rows, self._connected(alias) if self.check_hide.isChecked() else ())
+        sides = []
+        for _, _, side in rows:
+            if side and side not in sides:
+                sides.append(side)
+        cur = sc.currentText()
+        sc.clear()
+        sc.addItems(sides)
+        if cur in sides:
+            sc.setCurrentText(cur)
+        elif sides:
+            sc.setCurrentIndex(len(sides) - 1 if k == 0 else 0)
+
+    # -- connections ------------------------------------------------------
+
+    def _connected(self, alias: str) -> set:
+        out = set()
+        for a, pa, b, pb in self.links:
+            if a == alias:
+                out.add(pa)
+            if b == alias:
+                out.add(pb)
+        return out
+
+    def _apply_hidden(self) -> None:
+        for pl, _ in self.side:
+            alias = pl.combo_model.currentText()
+            pl.set_hidden(self._connected(alias) if self.check_hide.isChecked() else ())
+
+    def _update_pick(self) -> None:
+        (la, _), (lb, _) = self.side
+        na, nb = len(la.ordered()), len(lb.ordered())
+        same = la.combo_model.currentText() == lb.combo_model.currentText()
+        text = f"A: {na} picked   B: {nb} picked"
+        if na != nb:
+            text += "   - pick the same number on both sides"
+        if same and la.combo_model.currentText():
+            text += "   - A and B show the same model"
+        self.lbl_pick.setText(text)
+        self.btn_add.setEnabled(na > 0 and na == nb)
+
+    def _add_pairs(self, a: str, b: str, pairs) -> int:
+        used = {(x, px) for x, px, _, _ in self.links} | {(y, py) for _, _, y, py in self.links}
+        n = 0
+        for pa, pb in pairs:
+            if (a, pa) in used or (b, pb) in used or (a, pa) == (b, pb):
+                continue
+            self.links.append([a, pa, b, pb])
+            used |= {(a, pa), (b, pb)}
+            n += 1
+        return n
+
+    def add_connection(self) -> None:
+        (la, _), (lb, _) = self.side
+        pa, pb = la.ordered(), lb.ordered()
+        if not pa or len(pa) != len(pb):
+            self.main._status("pick the same number of ports on A and B")
+            return
+        a, b = la.combo_model.currentText(), lb.combo_model.currentText()
+        n = self._add_pairs(a, b, list(zip(pa, pb)))
+        skipped = len(pa) - n
+        la.clear()
+        lb.clear()
+        self._fill_links()
+        self._apply_hidden()
+        self.lbl_links.setText(f"added {n} connection(s)"
+                               + (f", {skipped} skipped (port already connected)" if skipped else ""))
+
+    def auto_match(self) -> None:
+        from ..connect import auto_pairs
+
+        (la, sa), (lb, sb) = self.side
+        a, b = la.combo_model.currentText(), lb.combo_model.currentText()
+        if not a or not b or a == b:
+            self.main._status("choose two different models for A and B")
+            return
+        free_a, free_b = self._connected(a), self._connected(b)
+        rows_a = [r for r in self._port_rows(a) if r[0] not in free_a]
+        rows_b = [r for r in self._port_rows(b) if r[0] not in free_b]
+        pairs = auto_pairs(rows_a, sa.currentText(), rows_b, sb.currentText())
+        n = self._add_pairs(a, b, pairs)
+        self._fill_links()
+        self._apply_hidden()
+        self.lbl_links.setText(f"auto-match {sa.currentText()} ↔ {sb.currentText()}: "
+                               f"{n} connection(s) added")
+
+    def remove_selected(self) -> None:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        for r in rows:
+            if r < len(self.links):
+                del self.links[r]
+        self._fill_links()
+        self._apply_hidden()
+        if rows:
+            self.lbl_links.setText(f"removed {len(rows)} connection(s)")
+
+    def clear_links(self) -> None:
+        self.links = []
+        self._fill_links()
+        self._apply_hidden()
+
+    def _fill_links(self) -> None:
+        t = self.table
+        t.setRowCount(len(self.links))
+        for r, link in enumerate(self.links):
+            for c, text in enumerate([str(r + 1)] + list(link)):
+                t.setItem(r, c, ro_item(text))
+        self.lbl_links.setText(f"{len(self.links)} connection(s)")
+
+    # -- OK -------------------------------------------------------------
+
+    def on_ok(self) -> None:
+        from ..workflow import add_combined
+
+        name = self.edit_name.text().strip()
+        parts = self.parts()
+        if not name:
+            self.main._warn("Connect", "Give the new model a name.")
+            return
+        if any(m.alias == name and m is not self.spec for m in self.project.models):
+            self.main._warn("Connect", f"{name} is already used.")
+            return
+        if len(parts) < 2:
+            self.main._warn("Connect", "Tick at least two models as parts.")
+            return
+        stray = sorted({x for a, _, b, _ in self.links for x in (a, b) if x not in parts})
+        if stray:
+            self.main._warn("Connect", "Connections use model(s) that are not ticked: "
+                            + ", ".join(stray))
+            return
+        if not self.links:
+            self.main._warn("Connect", "Add at least one connection.")
+            return
+        self.main._busy(True)
+        try:
+            spec, net, report = add_combined(self.project, self.main.networks, name, parts,
+                                             self.links, spec=self.spec)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.main._busy(False)
+            self.main._warn("Cannot connect", str(exc))
+            return
+        self.main._busy(False)
+        if self.check_parts_off.isChecked():
+            for m in self.project.models:
+                if m.alias in parts:
+                    m.analyse = False
+        self.result_spec = spec
+        self.report = report
+        self.accept()
 
 
 def main(argv=None) -> int:

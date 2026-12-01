@@ -48,6 +48,29 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
 
+**PKG + 보드 연결 (Connect models...)** - 1번 탭 모델 목록 아래 *Connect models...*로 여러 모델을 포트끼리 이어 한 모델로 만듭니다.
+
+* 위쪽 *Parts*에서 이을 모델을 체크합니다(2개 이상, die → PKG → 보드처럼 3개 이상도 가능).
+* 왼쪽(A)과 오른쪽(B)에서 각각 모델을 고르고 포트를 **고른 순서대로** 잡은 뒤 *Add connection*을 누르면 그 순서대로 짝이 생깁니다.
+  * Shift-클릭: 드래그한 방향 순서(위→아래로 잡으면 오름차순, 아래→위면 내림차순)
+  * Ctrl-클릭: 클릭한 순서
+  * 검색 + Enter(*Select matches*): 파일 순서. *Add matches*는 지금 고른 것 뒤에 붙입니다.
+  * 고른 순서는 `#` 칸에 번호로 보입니다. 양쪽 개수가 같아야 *Add connection*이 켜집니다.
+* *Auto-match*: 양쪽에서 side 토큰을 하나씩 고르면(예: PKG `bga` ↔ 보드 `ball`) **net 이름이 같은 포트**끼리 이어 줍니다.
+  한 net에 같은 side 포트가 여러 개면(VSS 등) 파일 순서대로 짝짓습니다. net 이름이 서로 다르면 손으로 잡으면 됩니다.
+* 연결 목록에서 행을 골라 *Remove selected*(Delete 키)로 빼고, 다시 잡아 넣으면 됩니다. 이미 연결된 포트는 기본으로 목록에서 숨깁니다.
+* *Connect*를 누르면 새 모델이 생기고, 이어지지 않은 포트는 원래 이름 그대로 새 모델의 포트가 됩니다
+  (두 파일에 같은 이름이 있으면 `이름~모델` 꼬리가 붙습니다). 그래서 기존 Signal/Termination, IN/OUT 설정이 그대로 적용됩니다.
+* *Stop analysing the parts on their own*(기본 켜짐): PKG/보드 단품은 로드는 되지만 1~5번 탭 분석에서는 빠집니다.
+  모델별로 *Analyse this model*로 다시 켤 수 있습니다.
+* 주파수: 첫 번째 part의 주파수 점을 쓰고, 다른 파일은 모든 파일이 공통으로 덮는 구간 안에서 그 점들로 보간합니다
+  (|S|와 unwrap한 위상을 각각 선형 보간). 공통 구간 밖 점은 버립니다. 보간·버림이 있었으면 연결 후 알려 줍니다.
+* 기준 임피던스: 첫 번째 part의 Z0로 맞춥니다. 다른 Z0 파일은 자동으로 재정규화합니다.
+* *Edit connections...*로 나중에 연결을 고칠 수 있고, *Save connected model as .sNp...*로 결과를 Touchstone 파일로 저장할 수 있습니다.
+  프로젝트에는 연결 목록만 저장되고, 열 때 part 파일에서 다시 계산합니다.
+* 계산: 모든 part를 block-diagonal S로 놓고, 연결된 포트 C와 나머지 K에 대해
+  `S' = S_KK + S_KC (I − P S_CC)⁻¹ P S_CK` (P는 연결 쌍을 맞바꾸는 행렬). 독립적인 nodal 해석(노드 병합 + Kron 축소)과 비교해 검증했습니다.
+
 **2 · Signal IN/OUT** - Signal 포트만 나옵니다. 위에서 시나리오를 고르고, 포트를 골라 **IN / OUT / Neither**를 누릅니다.
 표에는 시나리오마다 열이 하나씩 있어서 WRITE와 READ를 나란히 볼 수 있습니다.
 
@@ -137,7 +160,7 @@ python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.ht
 ### 프로젝트 파일 (JSON)
 
 모델 경로(같은 폴더 아래면 상대 경로), 포트 이름과 net/side, 포트별 역할(Signal/Termination)과 부하,
-시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션이 모두 들어갑니다.
+시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록이 모두 들어갑니다.
 설정은 포트 이름 기준이라, 이름이 같은 다른 버전 모델을 추가하면 그대로 적용됩니다.
 같은 보드의 다른 버전 파일에는 *Add .sNp*로 모델만 추가하면 같은 설정이 그대로 적용됩니다.
 
@@ -151,13 +174,15 @@ chanxt/
   analysis.py     곡선 카탈로그(Key), 곡선, Nyquist 값, 라벨
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
-  workflow.py     모델 로드/매핑 (CLI와 GUI 공통)
+  connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
+  workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
   cli.py          GUI 없는 실행
   web/            report_template.html, plotly.min.js (v2.35.3, MIT)
   gui/            qtcompat.py (sparabbs와 동일), widgets.py, app.py
 tests/
   make_fixtures.py  RLC 래더 + 결합 C로 만든 LP5X 유사 채널, multi-drop 채널
   test_engine.py    엔진 테스트 (터미네이션은 독립적인 nodal 해석과 비교)
+  test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사
 ```

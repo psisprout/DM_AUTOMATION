@@ -1,0 +1,192 @@
+"""Connecting networks (package + board): math, grids, impedance, project round trip."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from chanxt.analysis import Analysis  # noqa: E402
+from chanxt.connect import auto_pairs, join, renormalize, resample  # noqa: E402
+from chanxt.project import Project  # noqa: E402
+from chanxt.touchstone import Network, s_to_z, write_touchstone, y_to_s, z_to_s  # noqa: E402
+from chanxt.workflow import add_combined, add_model, load_networks, users_of  # noqa: E402
+from tests import make_fixtures as fx  # noqa: E402
+
+
+def rc_y(freq, n, seed):
+    """A passive n-node RLC-ish admittance matrix (F, n, n)."""
+    rng = np.random.default_rng(seed)
+    w = 2 * np.pi * freq
+    y = np.zeros((len(freq), n, n), dtype=complex)
+
+    def branch(a, b, adm):
+        y[:, a, a] += adm
+        if b is None:
+            return
+        y[:, b, b] += adm
+        y[:, a, b] -= adm
+        y[:, b, a] -= adm
+
+    for i in range(n):
+        branch(i, None, 1 / 500.0 + 1j * w * rng.uniform(0.05, 0.3) * 1e-12)
+        for j in range(i + 1, n):
+            r, l_ = rng.uniform(0.5, 5), rng.uniform(0.1, 1.0) * 1e-9
+            branch(i, j, 1 / (r + 1j * w * l_) * (0.2 if (j - i) > 1 else 1.0))
+    return y
+
+
+def net_from_y(freq, y, names, z0=50.0):
+    zz = np.full(len(names), z0)
+    return Network(freq=freq, s=y_to_s(y, zz), z0=zz, port_names=list(names))
+
+
+class Math(unittest.TestCase):
+    def setUp(self):
+        self.f = np.linspace(1e8, 10e9, 61)
+        self.ya = rc_y(self.f, 4, 1)
+        self.yb = rc_y(self.f, 3, 2)
+
+    def nodal(self, f, ya, yb, pairs):
+        """Merge nodes of A and B (pairs of (a node, b node)), keep the rest."""
+        na, nb = ya.shape[-1], yb.shape[-1]
+        y = np.zeros((len(f), na + nb, na + nb), dtype=complex)
+        y[:, :na, :na] = ya
+        y[:, na:, na:] = yb
+        # incidence: node k -> merged node
+        merged = {}
+        for a, b in pairs:
+            merged[na + b] = a
+        cols = [k for k in range(na + nb) if k not in merged]
+        m = np.zeros((na + nb, len(cols)))
+        for k in range(na + nb):
+            m[k, cols.index(merged.get(k, k))] = 1.0
+        ym = m.T @ y @ m
+        internal = [cols.index(a) for a, _ in pairs]
+        keep = [i for i in range(len(cols)) if i not in internal]
+        return fx.kron(ym, keep)
+
+    def test_roundtrip_and_renormalize(self):
+        net = net_from_y(self.f, self.ya, list("abcd"))
+        z = s_to_z(net.s, net.z0)
+        np.testing.assert_allclose(z, np.linalg.inv(self.ya), rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(z_to_s(z, net.z0), net.s, atol=1e-10)
+        r = renormalize(net, 30.0)
+        np.testing.assert_allclose(r.s, y_to_s(self.ya, np.full(4, 30.0)), atol=1e-10)
+        self.assertIs(renormalize(net, 50.0), net)
+
+    def test_join_matches_nodal_merge(self):
+        a = net_from_y(self.f, self.ya, ["A0", "A1", "A2", "A3"])
+        b = net_from_y(self.f, self.yb, ["B0", "B1", "B2"])
+        pairs = [(2, 0), (3, 1)]
+        joined, rep = join([a, b], ["pkg", "brd"], [(0, 2, 1, 0), (0, 3, 1, 1)])
+        self.assertEqual(joined.port_names, ["A0", "A1", "B2"])
+        ref = y_to_s(self.nodal(self.f, self.ya, self.yb, pairs), np.full(3, 50.0))
+        np.testing.assert_allclose(joined.s, ref, atol=1e-9)
+        self.assertEqual(rep.lines(), [])
+        # connecting in the other direction (b, a) gives the same network
+        j2, _ = join([a, b], ["pkg", "brd"], [(1, 0, 0, 2), (1, 1, 0, 3)])
+        np.testing.assert_allclose(j2.s, joined.s, atol=1e-12)
+
+    def test_three_networks_in_a_chain(self):
+        yc = rc_y(self.f, 2, 3)
+        a = net_from_y(self.f, self.ya, ["A0", "A1", "A2", "A3"])
+        b = net_from_y(self.f, self.yb, ["B0", "B1", "B2"])
+        c = net_from_y(self.f, yc, ["C0", "C1"])
+        joined, _ = join([a, b, c], ["a", "b", "c"], [(0, 3, 1, 0), (1, 2, 2, 0)])
+        # two steps: (a + b) then + c
+        ab, _ = join([a, b], ["a", "b"], [(0, 3, 1, 0)])
+        abc, _ = join([ab, c], ["ab", "c"], [(0, ab.port_names.index("B2"), 1, 0)])
+        self.assertEqual(joined.port_names, abc.port_names)
+        np.testing.assert_allclose(joined.s, abc.s, atol=1e-9)
+
+    def test_other_grid_and_impedance(self):
+        a = net_from_y(self.f, self.ya, ["A0", "A1", "A2", "A3"])
+        fb = np.linspace(0.5e8, 12e9, 400)  # wider and finer
+        b = net_from_y(fb, rc_y(fb, 3, 2), ["B0", "B1", "B2"], z0=40.0)
+        joined, rep = join([a, b], ["pkg", "brd"], [(0, 2, 1, 0), (0, 3, 1, 1)])
+        ref = y_to_s(self.nodal(self.f, self.ya, self.yb, [(2, 0), (3, 1)]), np.full(3, 50.0))
+        self.assertTrue(np.allclose(joined.freq, self.f))
+        self.assertLess(np.abs(joined.s - ref).max(), 2e-3)
+        self.assertEqual(rep.freq_interpolated, ["brd"])
+        self.assertEqual(rep.renormalized, ["brd"])
+        # a narrower second file trims the first file's points
+        fc = np.linspace(2e9, 8e9, 50)
+        c = net_from_y(fc, rc_y(fc, 3, 2), ["B0", "B1", "B2"])
+        j2, rep2 = join([a, c], ["pkg", "brd"], [(0, 2, 1, 0)])
+        self.assertGreaterEqual(j2.freq[0], 2e9)
+        self.assertLessEqual(j2.freq[-1], 8e9)
+        self.assertGreater(rep2.dropped_points, 0)
+
+    def test_resample_keeps_phase(self):
+        a = net_from_y(self.f, self.ya, list("abcd"))
+        back = resample(resample(a, np.linspace(1e8, 10e9, 241)), self.f)
+        self.assertLess(np.abs(back.s - a.s).max(), 2e-3)
+
+    def test_errors_and_names(self):
+        a = net_from_y(self.f, self.ya, ["X", "A1", "A2", "A3"])
+        b = net_from_y(self.f, self.yb, ["X", "B1", "B2"])
+        with self.assertRaises(ValueError):
+            join([a, b], ["a", "b"], [(0, 1, 1, 1), (0, 1, 1, 2)])  # A1 twice
+        joined, rep = join([a, b], ["a", "b"], [(0, 1, 1, 1)])
+        self.assertIn("X~a", joined.port_names)
+        self.assertIn("X~b", joined.port_names)
+        self.assertTrue(rep.renamed)
+
+    def test_auto_pairs(self):
+        pkg = [("DQ0_bga", "DQ0", "bga"), ("DQ0_die", "DQ0", "die"), ("DQ1_bga", "DQ1", "bga"),
+               ("VSS_bga_1", "VSS", "bga"), ("VSS_bga_2", "VSS", "bga")]
+        brd = [("DQ1_U1", "DQ1", "U1"), ("DQ0_U1", "DQ0", "U1"), ("DQ0_U2", "DQ0", "U2"),
+               ("VSS_U1_a", "VSS", "U1"), ("VSS_U1_b", "VSS", "U1")]
+        self.assertEqual(auto_pairs(pkg, "bga", brd, "U1"),
+                         [("DQ0_bga", "DQ0_U1"), ("DQ1_bga", "DQ1_U1"),
+                          ("VSS_bga_1", "VSS_U1_a"), ("VSS_bga_2", "VSS_U1_b")])
+
+
+class Workflow(unittest.TestCase):
+    def test_project_round_trip(self):
+        f = np.linspace(1e8, 10e9, 41)
+        nets_ = ["DQ0", "DQ1"]
+        pkg = net_from_y(f, rc_y(f, 4, 5), [f"{n}_{s}" for s in ("die", "bga") for n in nets_])
+        brd = net_from_y(f, rc_y(f, 4, 6), [f"{n}_{s}" for s in ("ball", "dram") for n in nets_])
+        with tempfile.TemporaryDirectory() as tmp:
+            for net, nm in ((pkg, "pkg.s4p"), (brd, "brd.s4p")):
+                net.path = os.path.join(tmp, nm)
+                write_touchstone(net, net.path)
+            p = Project()
+            networks = {}
+            for net, alias in ((pkg, "pkg"), (brd, "brd")):
+                add_model(p, net, alias)
+                networks[alias] = net
+            links = [["pkg", f"{n}_bga", "brd", f"{n}_ball"] for n in nets_]
+            spec, net, _ = add_combined(p, networks, "pkg+brd", ["pkg", "brd"], links)
+            self.assertEqual(net.port_names, ["DQ0_die", "DQ1_die", "DQ0_dram", "DQ1_dram"])
+            self.assertEqual(users_of(p, "pkg"), ["pkg+brd"])
+            for m in p.models[:2]:
+                m.analyse = False
+            self.assertEqual(p.port_names(), net.port_names)
+            path = os.path.join(tmp, "proj.json")
+            p.save(path)
+            q = Project.load(path)
+            self.assertEqual(q.models[2].parts, ["pkg", "brd"])
+            self.assertEqual(q.models[2].links, links)
+            self.assertFalse(q.models[0].analyse)
+            problems = []
+            loaded = load_networks(q, log=lambda *_: None, problems=problems)
+            self.assertEqual(problems, [])
+            np.testing.assert_allclose(loaded["pkg+brd"].s, net.s, atol=1e-6)
+            q.scenarios = []
+            from chanxt.project import default_scenario
+            q.scenarios.append(default_scenario(q))
+            a = Analysis(q, loaded).build()
+            self.assertEqual(list(a.models), ["pkg+brd"])
+            self.assertTrue(any(k.kind == "IL" for k in a.keys("pkg+brd")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -315,6 +315,110 @@ class GuiTests(unittest.TestCase):
         w.on_scen_delete()
         self.assertIsNone(w.project.scenario("TX"))
 
+    # -- connecting package + board ------------------------------------
+
+    def _pkg_board(self):
+        import importlib
+
+        import numpy as np
+
+        from chanxt.gui import qtcompat
+        from chanxt.touchstone import Network, write_touchstone, y_to_s
+        from tests.test_connect import rc_y
+
+        f = np.linspace(1e8, 10e9, 41)
+        nets = ["DQ0", "DQ1", "DQ2"]
+        out = []
+        for nm, sides, seed in (("pkg", ("die", "bga"), 7), ("brd", ("ball", "dram"), 8)):
+            names = [f"{n}_{s}" for s in sides for n in nets]
+            z = np.full(len(names), 50.0)
+            path = os.path.join(self.tmp.name, f"{nm}.s6p")
+            write_touchstone(Network(freq=f, s=y_to_s(rc_y(f, 6, seed), z), z0=z,
+                                     port_names=names), path)
+            out.append(path)
+        self.QtTest = importlib.import_module(qtcompat.BINDING + ".QtTest")
+        return out
+
+    def _click(self, table, row, mod=None):
+        it = table.item(row, 1)
+        pos = table.visualItemRect(it).center()
+        mod = mod if mod is not None else QtCore.Qt.NoModifier
+        self.QtTest.QTest.mouseClick(table.viewport(), QtCore.Qt.LeftButton, mod, pos)
+
+    def test_connect_dialog(self):
+        from chanxt.gui.app import ConnectDialog
+
+        pkg, brd = self._pkg_board()
+        w = self.w
+        w.add_model_files([pkg, brd])
+        dlg = ConnectDialog(w)
+        self.assertEqual(dlg.parts(), ["pkg", "brd"])
+        (la, sa), (lb, sb) = dlg.side
+        self.assertEqual(la.combo_model.currentText(), "pkg")
+        self.assertEqual(lb.combo_model.currentText(), "brd")
+        # Shift run dragged upwards on A: picked bottom to top
+        self._click(la.table, 5)
+        self._click(la.table, 3, QtCore.Qt.ShiftModifier)
+        self.assertEqual(la.ordered(), ["DQ2_bga", "DQ1_bga", "DQ0_bga"])
+        # Ctrl clicks on B: click order
+        self._click(lb.table, 2)
+        self._click(lb.table, 0, QtCore.Qt.ControlModifier)
+        self._click(lb.table, 1, QtCore.Qt.ControlModifier)
+        self.assertEqual(lb.ordered(), ["DQ2_ball", "DQ0_ball", "DQ1_ball"])
+        self.assertTrue(dlg.btn_add.isEnabled())
+        dlg.add_connection()
+        self.assertEqual(dlg.links, [["pkg", "DQ2_bga", "brd", "DQ2_ball"],
+                                     ["pkg", "DQ1_bga", "brd", "DQ0_ball"],
+                                     ["pkg", "DQ0_bga", "brd", "DQ1_ball"]])
+        self.assertTrue(la.table.isRowHidden(3))  # connected ports are hidden
+        # fix the two crossed ones: remove, then auto-match by net
+        dlg.table.selectRow(1)
+        self.QtTest.QTest.keyClick(dlg.table, QtCore.Qt.Key_Down, QtCore.Qt.ShiftModifier)
+        dlg.remove_selected()
+        self.assertEqual(len(dlg.links), 1)
+        self.assertEqual(sa.currentText(), "bga")
+        self.assertEqual(sb.currentText(), "ball")
+        dlg.auto_match()
+        self.assertEqual(sorted(dlg.links), [["pkg", "DQ0_bga", "brd", "DQ0_ball"],
+                                             ["pkg", "DQ1_bga", "brd", "DQ1_ball"],
+                                             ["pkg", "DQ2_bga", "brd", "DQ2_ball"]])
+        # search picks in file order
+        dlg.check_hide.setChecked(False)
+        la.edit.setText("_die")
+        la.select_matches()
+        self.assertEqual(la.ordered(), ["DQ0_die", "DQ1_die", "DQ2_die"])
+        dlg.edit_name.setText("ch")
+        dlg.on_ok()
+        self.assertEqual(self.warnings, [])
+        spec = dlg.result_spec
+        self.assertEqual(spec.alias, "ch")
+        self.assertEqual(w.networks["ch"].nports, 6)
+        self.assertEqual([m.analyse for m in w.project.models], [False, False, True])
+        self.assertEqual(w.project.port_names(), w.networks["ch"].port_names)
+        # a part cannot be removed while used
+        w.list_models.setCurrentRow(0)
+        w.on_remove_model()
+        self.assertEqual(len(w.project.models), 3)
+        self.assertTrue(self.warnings)
+        # renaming a part follows into the connections; save and reopen
+        w.edit_alias.setText("package")
+        w.on_rename_model()
+        self.assertEqual(w.project.models[2].parts, ["package", "brd"])
+        self.assertTrue(all(link[0] == "package" for link in spec.links))
+        path = os.path.join(self.tmp.name, "proj.json")
+        w._save(path)
+        w2 = MainWindow()
+        self.addCleanup(w2.deleteLater)
+        w2._warn = w._warn
+        w2.open_project(path)
+        self.assertIn("ch", w2.networks)
+        self.assertTrue(w2.compute())
+        self.assertEqual(list(w2.analysis.models), ["ch"])
+        # editing reopens the same connections
+        dlg2 = ConnectDialog(w2, w2.project.models[2])
+        self.assertEqual(len(dlg2.links), 3)
+        self.assertEqual(dlg2.parts(), ["package", "brd"])
+
 
 if __name__ == "__main__":
     unittest.main()

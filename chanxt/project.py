@@ -88,6 +88,17 @@ class ModelSpec:
     name_rule: str = "auto"  # key of NAME_RULES, "auto" or "custom"
     name_regex: str = ""  # used when name_rule == "custom"
     port_names: list[str] = field(default_factory=list)  # as read from the file
+    #: a model made by connecting other models: their aliases (the first sets the
+    #: frequency points and reference impedance) and the connections, each
+    #: [alias_a, port_a, alias_b, port_b]; ``path`` is empty unless saved as .sNp
+    parts: list[str] = field(default_factory=list)
+    links: list[list[str]] = field(default_factory=list)
+    #: analysed (tabs 1-5); a part used only inside a connected model can be off
+    analyse: bool = True
+
+    @property
+    def combined(self) -> bool:
+        return bool(self.parts)
 
 
 @dataclass
@@ -153,6 +164,8 @@ class Project:
     def ports(self):
         """(model, index, name, net, side) for every port of every model."""
         for m in self.models:
+            if not m.analyse:
+                continue
             names = m.port_names or [f"P{i + 1}" for i in range(len(m.ports))]
             for i, pm in enumerate(m.ports):
                 yield m, i, names[i] if i < len(names) else f"P{i + 1}", pm.net, pm.loc
@@ -277,6 +290,9 @@ class Project:
                     "name_regex": m.name_regex,
                     "ports": [[p.net, p.loc] for p in m.ports],
                     "port_names": list(m.port_names),
+                    "parts": list(m.parts),
+                    "links": [list(x) for x in m.links],
+                    "analyse": m.analyse,
                 }
                 for m in self.models
             ],
@@ -301,12 +317,15 @@ class Project:
         p.path = path
         p.models = [
             ModelSpec(
-                path=_abs(m["path"], base),
+                path=_abs(m["path"], base) if m.get("path") else "",
                 alias=m.get("alias") or os.path.basename(m["path"]),
                 name_rule=m.get("name_rule", "auto"),
                 name_regex=m.get("name_regex", ""),
                 ports=[PortMap(net=x[0], loc=x[1]) for x in m.get("ports", [])],
                 port_names=list(m.get("port_names", [])),
+                parts=list(m.get("parts", [])),
+                links=[list(x) for x in m.get("links", [])],
+                analyse=bool(m.get("analyse", True)),
             )
             for m in d.get("models", [])
         ]
