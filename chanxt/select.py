@@ -128,6 +128,7 @@ def run_filter(analysis: Analysis, spec: FilterSpec) -> List[Key]:
     proj = analysis.project
     models = [m for m in spec.models if m in analysis.models]
     scens, kinds, locs = set(spec.scens), set(spec.kinds), set(spec.locs)
+    all_locs = set(proj.locations)  # a port name standing in for a side always passes
     v_groups, v_tags = set(spec.v_groups), set(spec.v_tags)
     a_groups = set(spec.a_groups)
     v_match = name_matcher(spec.v_pattern)
@@ -139,7 +140,7 @@ def run_filter(analysis: Analysis, spec: FilterSpec) -> List[Key]:
         for key in analysis.keys(alias):
             if key.scen not in scens or key.kind not in kinds:
                 continue
-            if key.kind != "IL" and key.obs not in locs:
+            if key.kind != "IL" and key.obs in all_locs and key.obs not in locs:
                 continue
             if proj.group_of(key.victim) not in v_groups:
                 continue

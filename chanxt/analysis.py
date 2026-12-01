@@ -172,11 +172,13 @@ class Analysis:
             name = net.port_names[i]
             net_name, loc = pm.net.strip(), pm.loc.strip()
             role = proj.role_of_port(name)
-            # a signal port needs a net and a side, one port per side
+            # a signal port needs a net; its side is optional (it only names
+            # crosstalk NEXT or FEXT) - without one the port name stands in
             if role == ROLE_SIGNAL:
-                if not net_name or not loc:
+                if net_name and not loc:
+                    loc = name
+                if not net_name:
                     no_side.append(f"{i + 1} {name}")
-                    net_name = ""
                 elif (net_name, loc) in seen:
                     self.messages.append(
                         f"{spec.alias}: port {i + 1} ({name}) repeats {net_name}@{loc} "
@@ -190,7 +192,7 @@ class Analysis:
             out.append(PortInfo(i, name, net_name, loc if net_name else "", group, tag, role))
         if no_side:
             self.messages.append(
-                f"{spec.alias}: {len(no_side)} signal port(s) have no net/side and are left at "
+                f"{spec.alias}: {len(no_side)} signal port(s) have no net and are left at "
                 f"Z0 ({_short(no_side)}) - fix them in Port mapping, or make them terminations"
             )
         return out
@@ -223,6 +225,10 @@ class Analysis:
         return cache[sig]
 
     # -- helpers -------------------------------------------------------
+
+    def side_known(self, loc: str) -> bool:
+        """A real side (SoC, DRAM ...) rather than a port name standing in for one."""
+        return loc in self.project.locations
 
     def _loc_order(self, loc: str) -> int:
         locs = self.project.locations
@@ -266,6 +272,8 @@ class Analysis:
                 for y in locs[i + 1 :]:
                     self._add(md, Key("", "IL", y, v, "", x), Item(ds, vports[y], (vports[x],)))
             for x, kx in vports.items():
+                if not self.side_known(x):
+                    continue  # NEXT / FEXT need sides; scenario XT does not
                 next_cols: List[int] = []
                 fext: Dict[str, List[int]] = {}
                 for a, aports in nets.items():
@@ -273,6 +281,8 @@ class Analysis:
                         continue
                     ag = proj.group_of(a)
                     for y, ky in aports.items():
+                        if not self.side_known(y):
+                            continue
                         if y == x:
                             self._add(md, Key("", "NEXT", x, v, a), Item(ds, kx, (ky,), "NEXT", ag))
                             next_cols.append(ky)
@@ -348,11 +358,15 @@ class Analysis:
                 for a, (ain, ka, _) in roles.items():
                     if not self.in_scope(v, a):
                         continue
-                    typ = "NEXT" if ain == x else "FEXT"
+                    if self.side_known(ain) and self.side_known(x):
+                        typ = "NEXT" if ain == x else "FEXT"
+                    else:
+                        typ = "XT"  # value is the same; only the label needs sides
                     ag = proj.group_of(a)
                     self._add(md, Key(name, "XT", x, v, a, ain), Item(ds, kx, (ka,), typ, ag))
                     total.append(ka)
-                    by_type[typ].append(ka)
+                    if typ in by_type:
+                        by_type[typ].append(ka)
                     by_group.setdefault(ag, []).append((ka, typ))
                 if not total:
                     continue
@@ -363,7 +377,7 @@ class Analysis:
                 for g in sorted(by_group, key=self._group_order):
                     cols = [c for c, _ in by_group[g]]
                     typs = {t for _, t in by_group[g]}
-                    xt = "NEXT+FEXT" if len(typs) > 1 else typs.pop()
+                    xt = "+".join(t for t in ("NEXT", "FEXT", "XT") if t in typs)
                     self._add(md, Key(name, "PSXT_GRP", x, v, g), Item(ds, kx, tuple(cols), xt, g))
 
     def _group_order(self, group: str) -> int:

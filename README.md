@@ -33,8 +33,12 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 * **Search**에 이름 일부(`u1`), glob(`DQ*_SoC`), 정규식(`re:^U1_DQ`)을 넣고 Enter(또는 *Select matches*)를 누르면 맞는 포트가 모두 선택됩니다.
   *Add matches*는 지금 선택에 더하고, *Show matches only*는 맞는 포트만 보여줍니다.
 * 표에서 **Ctrl/Shift-클릭**으로 직접 여러 개를 고를 수도 있습니다.
-* Net, Side 칸은 포트 이름에서 자동으로 나옵니다(`DQ0_SoC` → DQ0, SoC). IN 포트와 OUT 포트를 짝짓는 데 씁니다.
-  이름에 side가 없는 파일만 *Port mapping...* 창에서 채우면 됩니다(위치로 채우기, net 이름 붙여넣기, 정규식, side alias `U1=SoC`).
+* Net 칸은 포트 이름에서 자동으로 나옵니다(`DQ0_SoC` → DQ0). 같은 net의 IN 포트와 OUT 포트를 짝짓는 데만 씁니다.
+* 사용자는 **IN/OUT만** 정하면 됩니다. 계산(`S(victim OUT, aggressor IN)`의 power sum)에는 다른 정보가 필요 없고,
+  시나리오마다 IN/OUT을 바꾸면 그대로 반영됩니다.
+* 이름에 `_SoC` / `_DRAM` 같은 끝 토큰이 있으면 툴이 뒤에서 읽어서 각 기여분에 **NEXT**(같은 쪽 끝) / **FEXT**(반대쪽 끝) 라벨을 붙입니다.
+  없으면 라벨만 **XT**로 나오고 값은 같습니다. 이 경우 시나리오와 무관한 기본 NEXT/FEXT/PSNEXT/PSFEXT 지표만 빠집니다.
+* 이름으로 net을 못 뽑는 파일(`P1`, `P2` …)만 *Port mapping...* 창에서 채우면 됩니다(net 이름 붙여넣기, 위치로 채우기, 정규식).
 
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
@@ -42,7 +46,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 **2 · Signal IN/OUT** - Signal 포트만 나옵니다. 위에서 시나리오를 고르고, 포트를 골라 **IN / OUT / Neither**를 누릅니다.
 표에는 시나리오마다 열이 하나씩 있어서 WRITE와 READ를 나란히 볼 수 있습니다.
 
-* 모델을 처음 추가하면 `DEFAULT` 시나리오가 생깁니다(첫 side = IN, 나머지 = OUT). 손대기 전까지는 포트 역할이 바뀌면 따라서 다시 채워집니다.
+* 모델을 처음 추가하면 `DEFAULT` 시나리오가 생깁니다(이름에 끝 토큰이 있으면 첫 쪽 = IN, 나머지 = OUT). 손대기 전까지는 포트 역할이 바뀌면 따라서 다시 채워집니다.
 * *LPDDR5X preset...*: WRITE / READ와 속도를 한 번에 채웁니다.
   * WRITE: SoC가 DQ, DM, CA, CS, CK, WCK를 구동하고, DRAM이 RDQS를 구동합니다.
   * READ: DRAM이 DQ, DM, RDQS를 구동하고, SoC가 CA, CS, CK, WCK를 구동합니다.

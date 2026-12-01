@@ -177,6 +177,8 @@ class PortPicker(QtWidgets.QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         for c, w in enumerate((220, 140, 90)):
             self.table.setColumnWidth(c, w)
+        # the side is read from the name and only labels crosstalk NEXT / FEXT
+        self.table.setColumnHidden(2, True)
         lay.addWidget(self.table, 1)
         self.lbl = QtWidgets.QLabel("")
         self.lbl.setStyleSheet(HINT_STYLE)
@@ -564,8 +566,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_portmap.setToolTip("Net and side of each port - only needed when the port "
                                     "names do not say so")
         left.addWidget(self.btn_portmap)
-        left.addWidget(hint("Net and Side come from the port names (DQ0_SoC -> DQ0, SoC); "
-                            "they pair each IN port with its OUT ports."))
+        left.addWidget(hint("Net comes from the port name (DQ0_SoC -> DQ0) and pairs each IN "
+                            "port with its OUT ports. A side token (SoC, DRAM) in the name, if "
+                            "there is one, only labels crosstalk NEXT or FEXT."))
         lw = QtWidgets.QWidget()
         lw.setLayout(left)
         lw.setMaximumWidth(320)
@@ -694,13 +697,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.pick_role.set_rows(self._port_rows(ports, extras))
         n_sig = sum(proj.role_of_port(p) == ROLE_SIGNAL for p in ports)
-        no_side = [p for p in ports if proj.role_of_port(p) == ROLE_SIGNAL
-                   and not all(proj.port_info(p))]
-        text = (f"{len(ports)} ports: {n_sig} signal, {len(ports) - n_sig} termination.   "
-                f"Sides: {', '.join(proj.locations) or '-'}")
-        if no_side:
-            text += (f"   ⚠ {len(no_side)} signal port(s) have no net/side ({', '.join(no_side[:4])}"
-                     f"{' ...' if len(no_side) > 4 else ''}) - see Port mapping")
+        no_net = [p for p in ports if proj.role_of_port(p) == ROLE_SIGNAL
+                  and not proj.port_info(p)[0]]
+        text = f"{len(ports)} ports: {n_sig} signal, {len(ports) - n_sig} termination."
+        if no_net:
+            text += (f"   ⚠ {len(no_net)} signal port(s) have no net ({', '.join(no_net[:4])}"
+                     f"{' ...' if len(no_net) > 4 else ''}) - see Port mapping")
         self.lbl_nets.setText(text)
 
     def _set_roles(self, role: str) -> None:

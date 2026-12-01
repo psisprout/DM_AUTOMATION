@@ -116,7 +116,6 @@ class GuiTests(unittest.TestCase):
         w = self.w
         w.add_model_files([NONAME])
         self.assertEqual(w.project.scenarios, [])  # no sides yet, so no scenario
-        self.assertIn("have no net/side", w.lbl_nets.text())
         names = read_touchstone(REV_A).port_names
         dlg = PortMapDialog(w, 0)
         dlg.edit_a.setText("CTRL")

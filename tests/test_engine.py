@@ -355,13 +355,40 @@ class AnalysisTests(unittest.TestCase):
             if pm.net == "VDDQ":
                 pm.loc = ""  # a rail whose name carries no side
         a = Analysis(p, {"m": net}).build()
-        self.assertFalse(any("no net/side" in m for m in a.messages), a.messages)
+        self.assertFalse(any("no net" in m for m in a.messages), a.messages)
         terms = a.models["m"].datasets[0].terms
         self.assertEqual([terms[i].type for i, pm in enumerate(spec.ports) if pm.net == "VDDQ"],
                          ["short", "short"])
-        spec.ports[0].loc = ""  # a signal port without a side cannot be analysed
-        a = Analysis(p, {"m": net}).build()
-        self.assertTrue(any("no net/side" in m for m in a.messages))
+
+    def test_sides_only_label_the_crosstalk(self):
+        """Without SoC/DRAM in the names the values are the same; XT is just not split."""
+        net, _ = fx.channel(1.0, nets=["DQ0", "DQ1", "DQ2"], power=None, nc=None)
+        dirs = {n: (DIR_IN if n.endswith("_SoC") else DIR_OUT) for n in net.port_names}
+
+        def build(with_sides):
+            p = Project()
+            add_model(p, net, "m")
+            if not with_sides:
+                for pm in p.models[0].ports:
+                    pm.loc = ""
+                p.sync_locations()
+            p.scenarios = [Scenario("W", dict(dirs))]
+            return p, Analysis(p, {"m": net}).build()
+
+        p1, a1 = build(True)
+        p2, a2 = build(False)
+        self.assertEqual(p2.locations, [])
+        np.testing.assert_allclose(a2.curve("m", Key("W", "PSXT", "DQ1_DRAM", "DQ1")),
+                                   a1.curve("m", Key("W", "PSXT", "DRAM", "DQ1")), atol=1e-9)
+        np.testing.assert_allclose(a2.curve("m", Key("W", "IL", "DQ1_DRAM", "DQ1", "", "DQ1_SoC")),
+                                   a1.curve("m", Key("W", "IL", "DRAM", "DQ1", "", "SoC")), atol=1e-9)
+        self.assertEqual({a1.xtype(k) for k in a1.slot("m", "W", "XT", "DRAM", "DQ1")}, {"FEXT"})
+        self.assertEqual({a2.xtype(k) for k in a2.slot("m", "W", "XT", "DQ1_DRAM", "DQ1")}, {"XT"})
+        self.assertFalse([k for k in a2.keys("m") if k.kind in ("NEXT", "FEXT", "PSNEXT", "PSFEXT")])
+        keys = run_filter(a2, FilterSpec(models=["m"], scens=["W"], kinds=["PSXT", "XT"], locs=[],
+                                         v_groups=a2.victim_groups(), v_tags=["Byte0"],
+                                         a_groups=a2.victim_groups(), a_mode="all"))
+        self.assertEqual(len([k for k in keys if k.kind == "XT"]), 6)
 
     def test_labels(self):
         self.assertEqual(label(Key("", "FEXT", "DRAM", "DQ3", "DQ2", "SoC")), "FEXT@DRAM | DQ3 ← DQ2@SoC")
