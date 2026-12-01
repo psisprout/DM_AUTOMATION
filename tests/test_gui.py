@@ -25,7 +25,7 @@ except ImportError as exc:  # pragma: no cover - depends on the environment
     QT_REASON = str(exc)
 
 from chanxt.analysis import Key  # noqa: E402
-from chanxt.project import ROLE_SIGNAL, ROLE_TERM  # noqa: E402
+from chanxt.project import DIR_IN, DIR_OUT, ROLE_TERM  # noqa: E402
 from chanxt.touchstone import read_touchstone  # noqa: E402
 
 DATA = fx.DATA
@@ -71,71 +71,52 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(self.w.compute())
         return self.w
 
-    def _row(self, table, net, col=0):
-        for r in range(table.rowCount()):
-            if table.item(r, col) and table.item(r, col).text() == net:
-                return r
-        self.fail(f"{net} not in the table")
+    def _pick(self, picker, search):
+        picker.edit.setText(search)
+        picker.select_matches()
+        return picker.selected()
 
-    def _select(self, table, nets):
-        self._select_rows(table, [self._row(table, n) for n in nets])
+    def _cell(self, picker, port, col):
+        return picker.table.item(picker.rows.index(port), col).text()
 
-    def _select_rows(self, table, rows):
-        table.clearSelection()
-        mode = table.selectionMode()
-        table.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
-        for r in rows:
-            table.selectRow(r)
-        table.setSelectionMode(mode)
-
-    def test_nets_tab_classifies_signal_and_termination(self):
+    def test_ports_tab_signal_or_termination(self):
         w = self.w
         w.add_model_files([REV_A])
         self.assertEqual(self.warnings, [])
-        t = w.table_nets
-        self.assertEqual(t.rowCount(), 21)
-        self.assertEqual(t.cellWidget(self._row(t, "DQ0"), 3).currentData(), ROLE_SIGNAL)
-        self.assertEqual(t.cellWidget(self._row(t, "VDDQ"), 3).currentData(), ROLE_TERM)
-        self.assertEqual(t.cellWidget(self._row(t, "NC1"), 3).currentData(), ROLE_TERM)
-        self.assertEqual(t.item(self._row(t, "DQ0"), 4).text(), "SoC, DRAM")
-        self.assertIn("19 signal, 2 termination", w.lbl_nets.text())
-        # a scenario exists from the start: every signal net SoC -> DRAM
-        self.assertEqual([s.name for s in w.project.scenarios], ["DEFAULT"])
-        d = w.table_dirs
-        self.assertEqual(d.rowCount(), 19)
-        self.assertEqual(d.cellWidget(self._row(d, "DQ0"), 3).currentText(), "SoC → DRAM")
-        self.assertEqual(w.table_terms.rowCount(), 3)  # VDDQ x2, NC1
-
-    def test_role_moves_a_net_between_the_tabs(self):
-        w = self.w
-        w.add_model_files([REV_A])
-        self._select(w.table_nets, ["DQ7", "CA2"])
+        pk = w.pick_role
+        self.assertEqual(pk.table.rowCount(), 41)
+        self.assertEqual(self._cell(pk, "DQ0_SoC", 3), "Signal")
+        self.assertEqual(self._cell(pk, "VDDQ_SoC", 3), "Termination")
+        self.assertEqual(self._cell(pk, "NC1_DRAM", 3), "Termination")
+        self.assertEqual((self._cell(pk, "DQ0_SoC", 1), self._cell(pk, "DQ0_SoC", 2)), ("DQ0", "SoC"))
+        self.assertIn("38 signal, 3 termination", w.lbl_nets.text())
+        # search selects every match; a button sets them all
+        self.assertEqual(len(self._pick(pk, "ca")), 6)  # CA0..2 at both sides
         w._set_roles(ROLE_TERM)
-        self.assertEqual(w.project.role_of("DQ7"), ROLE_TERM)
+        self.assertEqual(w.project.role_of_port("CA1_DRAM"), ROLE_TERM)
+        self.assertEqual(len(pk.selected()), 6)  # the selection survives the refresh
         w._fill_dir_tab()
         w._fill_term_tab()
-        self.assertEqual(w.table_dirs.rowCount(), 17)
-        self.assertEqual(w.table_terms.rowCount(), 7)
-        # a single role combo works too
-        cb = w.table_nets.cellWidget(self._row(w.table_nets, "DQ7"), 3)
-        cb.setCurrentIndex(cb.findData(ROLE_SIGNAL))
-        self.assertEqual(w.project.role_of("DQ7"), ROLE_SIGNAL)
-        self.assertTrue(w.stale)
-        # find + select group
-        w.nets_tools.edit_find.setText("CA")
-        hidden = [w.table_nets.isRowHidden(r) for r in range(w.table_nets.rowCount())]
-        self.assertEqual(hidden.count(False), 3)
-        w.nets_tools.edit_find.setText("")
-        set_combo(w.nets_tools.combo_group, "DQ")
-        w.nets_tools.select_group()
-        rows = {i.row() for i in w.table_nets.selectedIndexes()}
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(w.pick_dir.table.rowCount(), 32)
+        self.assertEqual(w.pick_term.table.rowCount(), 9)
+        # add matches, glob and regex
+        self._pick(pk, "DQ7*")
+        pk.edit.setText("re:^DMI")
+        pk.select_matches(add=True)
+        self.assertEqual(sorted(pk.selected()), ["DMI0_DRAM", "DMI0_SoC", "DQ7_DRAM", "DQ7_SoC"])
+        pk.check_only.setChecked(True)
+        shown = [r for r in range(pk.table.rowCount()) if not pk.table.isRowHidden(r)]
+        self.assertEqual(len(shown), 2)
+        # a scenario exists from the start: the first side drives
+        self.assertEqual([s.name for s in w.project.scenarios], ["DEFAULT"])
+        self.assertEqual(w.project.scenarios[0].ports["DQ0_SoC"], DIR_IN)
+        self.assertNotIn("CA1_SoC", w.project.scenarios[0].ports)  # now a termination
 
     def test_port_mapping_dialog_for_an_unnamed_file(self):
         w = self.w
         w.add_model_files([NONAME])
-        self.assertIn("P1", w.project.all_nets())
         self.assertEqual(w.project.scenarios, [])  # no sides yet, so no scenario
+        self.assertIn("have no net/side", w.lbl_nets.text())
         names = read_touchstone(REV_A).port_names
         dlg = PortMapDialog(w, 0)
         dlg.edit_a.setText("CTRL")
@@ -148,72 +129,71 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(w.project.models[0].ports[1].loc, "MEM2")
         dlg.table.item(1, 3).setText("CTRL")
         dlg.close()
-        w.project.sync_locations()
+        w._roles_changed()
         w.refresh_all()
         self.assertEqual(w.project.locations, ["CTRL", "MEM"])
-        self.assertEqual(w.table_nets.rowCount(), 21)
-        self.assertEqual(w.table_nets.item(self._row(w.table_nets, "DQ3"), 4).text(), "CTRL, MEM")
+        self.assertEqual(self._cell(w.pick_role, "P4", 2), "CTRL")
+        self.assertEqual(self._cell(w.pick_role, "P4", 1), "DQ3")
 
-    def test_signal_in_out_table(self):
+    def test_signal_in_out(self):
         w = self._loaded()
-        d = w.table_dirs
-        self.assertEqual([d.horizontalHeaderItem(c).text() for c in range(3, d.columnCount())],
-                         ["WRITE", "READ"])
-        dq0, rdqs = self._row(d, "DQ0"), self._row(d, "RDQS0_t")
-        self.assertEqual(d.cellWidget(dq0, 3).currentText(), "SoC → DRAM")
-        self.assertEqual(d.cellWidget(dq0, 4).currentText(), "DRAM → SoC")
-        self.assertEqual(d.cellWidget(rdqs, 3).currentText(), "DRAM → SoC")
-        # one cell
-        cb = d.cellWidget(self._row(d, "CA0"), 4)
-        cb.setCurrentIndex(cb.findText("Quiet"))
+        pk = w.pick_dir
+        heads = [pk.table.horizontalHeaderItem(c).text() for c in range(3, pk.table.columnCount())]
+        self.assertEqual(heads, ["WRITE", "READ"])
+        self.assertEqual(self._cell(pk, "DQ0_SoC", 3), "IN")
+        self.assertEqual(self._cell(pk, "DQ0_SoC", 4), "OUT")
+        self.assertEqual(self._cell(pk, "RDQS0_t_DRAM", 3), "IN")
+        # READ: make CA quiet (neither), then reverse the DQs
+        set_combo(w.combo_scen, "READ")
+        self._pick(pk, "CA0")
+        w._set_dirs("")
         read = w.project.scenario("READ")
-        self.assertTrue(w.project.resolve_direction(read, "CA0").quiet)
-        # many rows at once
-        set_combo(w.dirs_tools.combo_group, "DQ")
-        w.dirs_tools.select_group()
-        set_combo(w.combo_bulk_scen, "READ")
-        set_combo(w.combo_bulk_dir, "SoC → DRAM")
-        w.on_bulk_direction()
-        self.assertEqual(w.project.resolve_direction(read, "DQ5").inp, "SoC")
-        self.assertEqual(w.table_dirs.cellWidget(self._row(w.table_dirs, "DQ5"), 4).currentText(),
-                         "SoC → DRAM")
-        set_combo(w.dirs_tools.combo_group, "DQ")
-        w.dirs_tools.select_group()
-        w.on_swap()
-        self.assertEqual(w.project.resolve_direction(read, "DQ5").inp, "DRAM")
+        self.assertNotIn("CA0_SoC", read.ports)
+        self.assertEqual(self._cell(pk, "CA0_SoC", 4), "")
+        self._pick(pk, "re:^DQ\\d+_SoC")
+        w._set_dirs(DIR_IN)
+        self._pick(pk, "re:^DQ\\d+_DRAM")
+        w._set_dirs(DIR_OUT)
+        self.assertEqual(read.ports["DQ5_SoC"], DIR_IN)
+        self.assertIn("18 net(s) with IN and OUT", w.lbl_dir_check.text())  # CA0 is quiet
+        self._pick(pk, "CA1_DRAM")
+        w._set_dirs("")  # CA1 now has IN but no OUT
+        self.assertIn("IN without OUT", w.lbl_dir_check.text())
         self.assertTrue(w.compute())
-        self.assertEqual(w.analysis.slot("lp5_revA", "READ", "XT", "SoC", "CA0"), [])
+        self.assertEqual(w.analysis.slot("lp5_revA", "READ", "XT", "DRAM", "CA0"), [])
+        self.assertEqual(w.analysis.slot("lp5_revA", "READ", "XT", "SoC", "DQ5"), [])
+        self.assertTrue(w.analysis.slot("lp5_revA", "READ", "XT", "DRAM", "DQ5"))
         self.assertTrue(w.box_idle.isHidden())  # no multi-drop here
 
     def test_termination_tab(self):
         w = self._loaded()
-        t = w.table_terms
-        self.assertEqual([t.item(r, 0).text() for r in range(t.rowCount())], ["VDDQ", "VDDQ", "NC1"])
-        self.assertEqual(t.item(0, 4).text(), "Short to GND")
-        self.assertEqual(t.item(0, 6).text(), "group POWER")
-        self._select_rows(t, [0, 1])
+        pk = w.pick_term
+        self.assertEqual(pk.rows, ["VDDQ_SoC", "VDDQ_DRAM", "NC1_DRAM"])
+        self.assertEqual(self._cell(pk, "VDDQ_SoC", 3), "Short to GND")
+        self.assertEqual(self._cell(pk, "VDDQ_SoC", 4), "default")
+        self._pick(pk, "vddq")
         set_combo(w.term_editor.combo, "c")  # C with no value is refused
         w.on_term_apply()
-        self.assertEqual(w.project.resolve_term("VDDQ", "SoC").type, "short")
+        self.assertEqual(w.project.load_of_port("VDDQ_SoC").type, "short")
         w.term_editor.edits["c"].setText("10n")
         w.on_term_apply()
-        self.assertEqual(w.table_terms.item(0, 4).text(), "C")
-        self.assertAlmostEqual(w.project.resolve_term("VDDQ", "DRAM").c, 1e-8)
-        self.assertEqual(w.table_terms.item(1, 6).text(), "this port")
-        w.table_terms.selectRow(0)
+        self.assertEqual(self._cell(pk, "VDDQ_SoC", 3), "C C=10n")
+        self.assertAlmostEqual(w.project.load_of_port("VDDQ_DRAM").c, 1e-8)
+        self.assertEqual(self._cell(pk, "VDDQ_DRAM", 4), "this port")
+        self._pick(pk, "VDDQ_SoC")
         w.on_term_reset()
-        self.assertEqual(w.project.resolve_term("VDDQ", "SoC").type, "short")
-        self.assertEqual(w.project.resolve_term("VDDQ", "DRAM").type, "c")
+        self.assertEqual(w.project.load_of_port("VDDQ_SoC").type, "short")
+        self.assertEqual(w.project.load_of_port("VDDQ_DRAM").type, "c")
 
     def test_multidrop_idle_load(self):
         w = self.w
         w.add_model_files([MULTI])
         self.assertEqual(w.project.locations, ["SoC", "DRAM0", "DRAM1"])
-        d = w.table_dirs
-        self.assertEqual(d.cellWidget(0, 3).currentText(), "SoC → DRAM0, DRAM1")
         self.assertFalse(w.box_idle.isHidden())
-        cb = d.cellWidget(self._row(d, "DQ1"), 3)
-        cb.setCurrentIndex(cb.findText("SoC → DRAM0"))
+        pk = w.pick_dir
+        self.assertEqual(self._cell(pk, "DQ1_DRAM1", 3), "OUT")
+        self._pick(pk, "DQ1_DRAM1")
+        w._set_dirs("")  # write to rank 0 only for DQ1
         set_combo(w.idle_editor.combo, "open")
         w.on_set_idle()
         self.assertEqual(w.project.scenarios[0].idle.type, "open")
@@ -326,18 +306,14 @@ class GuiTests(unittest.TestCase):
         w._ask_text = lambda *a, **k: "TX"
         w.on_scen_add()
         self.assertIsNotNone(w.project.scenario("TX"))
-        self.assertEqual(w.table_dirs.columnCount(), 3 + 3)
+        self.assertEqual(w.combo_scen.currentText(), "TX")
+        self.assertEqual(w.pick_dir.table.columnCount(), 3 + 3)
         w.spin_gbps.setValue(6.4)
         self.assertAlmostEqual(w.project.default_gbps, 6.4)
         self.assertTrue(w.compute())
         self.assertIn("TX", w.f_scens.values())
         self.assertIn("TX", w.f_scens.checked())  # a new scenario starts ticked
-        orig = QtWidgets.QInputDialog.getItem
-        QtWidgets.QInputDialog.getItem = staticmethod(lambda *a, **k: ("TX", True))
-        try:
-            w.on_scen_delete()
-        finally:
-            QtWidgets.QInputDialog.getItem = orig
+        w.on_scen_delete()
         self.assertIsNone(w.project.scenario("TX"))
 
 

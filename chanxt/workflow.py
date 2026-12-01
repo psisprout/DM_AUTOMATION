@@ -13,6 +13,7 @@ from .project import (
     Project,
     auto_name_rule,
     parse_names,
+    refresh_auto_scenarios,
     regex_for,
 )
 from .touchstone import Network, read_touchstone
@@ -35,6 +36,7 @@ def map_ports(spec: ModelSpec, network: Network, loc_alias: Dict[str, str]) -> N
     else:
         regex = regex_for(spec)
     spec.ports = parse_names(network.port_names, regex, loc_alias)
+    spec.port_names = list(network.port_names)
 
 
 def add_model(project: Project, network: Network, alias: Optional[str] = None) -> ModelSpec:
@@ -42,6 +44,7 @@ def add_model(project: Project, network: Network, alias: Optional[str] = None) -
     map_ports(spec, network, project.loc_alias)
     project.models.append(spec)
     project.sync_locations()
+    refresh_auto_scenarios(project)
     return spec
 
 
@@ -55,6 +58,7 @@ def load_networks(project: Project, overrides: Optional[Dict[str, str]] = None,
             spec.path = os.path.abspath(overrides[spec.alias])
         log(f"reading {spec.alias}: {spec.path}")
         net = read_touchstone(spec.path)
+        spec.port_names = list(net.port_names)
         if not spec.ports:
             map_ports(spec, net, project.loc_alias)
         elif len(spec.ports) != net.nports:

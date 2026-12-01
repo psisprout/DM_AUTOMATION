@@ -36,7 +36,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from .project import ROLE_SIGNAL, Project, Scenario, TermRule
+from .project import DIR_IN, DIR_OUT, ROLE_SIGNAL, Project, Scenario, TermRule
 from .terminate import load_gamma, reduce_power
 from .touchstone import Network
 from .units import natural_key
@@ -167,19 +167,19 @@ class Analysis:
 
     def _ports(self, spec, net: Network) -> List[PortInfo]:
         proj = self.project
-        out, seen, no_loc = [], {}, []
+        out, seen, no_side = [], {}, []
         for i, pm in enumerate(spec.ports):
+            name = net.port_names[i]
             net_name, loc = pm.net.strip(), pm.loc.strip()
-            role = proj.role_of(net_name) if net_name else ""
-            # a signal port needs a side, and one port per side; a terminated
-            # port needs neither
-            if net_name and role == ROLE_SIGNAL:
-                if not loc:
-                    no_loc.append(f"{i + 1} {net_name}")
+            role = proj.role_of_port(name)
+            # a signal port needs a net and a side, one port per side
+            if role == ROLE_SIGNAL:
+                if not net_name or not loc:
+                    no_side.append(f"{i + 1} {name}")
                     net_name = ""
                 elif (net_name, loc) in seen:
                     self.messages.append(
-                        f"{spec.alias}: port {i + 1} repeats {net_name}@{loc} "
+                        f"{spec.alias}: port {i + 1} ({name}) repeats {net_name}@{loc} "
                         f"(already port {seen[(net_name, loc)] + 1}) - left at Z0"
                     )
                     net_name = ""
@@ -187,17 +187,23 @@ class Analysis:
                     seen[(net_name, loc)] = i
             group = proj.group_of(net_name) if net_name else ""
             tag = proj.tag_of(net_name) if net_name else ""
-            out.append(PortInfo(i, net.port_names[i], net_name, loc if net_name else "",
-                                group, tag, role if net_name else ""))
-        if no_loc:
+            out.append(PortInfo(i, name, net_name, loc if net_name else "", group, tag, role))
+        if no_side:
             self.messages.append(
-                f"{spec.alias}: {len(no_loc)} signal port(s) have no side and are left at Z0 "
-                f"({_short(no_loc)}) - set sides in Port mapping, or make the net a termination"
+                f"{spec.alias}: {len(no_side)} signal port(s) have no net/side and are left at "
+                f"Z0 ({_short(no_side)}) - fix them in Port mapping, or make them terminations"
             )
         return out
 
     def _base_terms(self, md: ModelData) -> List[TermRule]:
-        return [self.project.resolve_term(p.net, p.loc) for p in md.ports]
+        out = []
+        for p in md.ports:
+            if p.role == ROLE_SIGNAL:
+                out.append(TermRule(type="signal" if p.net else "z0"))
+            else:
+                load = self.project.load_of_port(p.name)
+                out.append(load if load.type != "signal" else TermRule(type="z0"))
+        return out
 
     def _dataset(self, md: ModelData, terms: List[TermRule]) -> int:
         sig = tuple(t.signature() for t in terms)
@@ -281,41 +287,44 @@ class Analysis:
     # -- scenarios -------------------------------------------------------
 
     def _scenario_roles(self, md: ModelData, scen: Scenario):
-        """IN/OUT sides per active signal net, and the idle ports to load."""
-        proj = self.project
-        ports: Dict[str, Dict[str, int]] = {}
+        """IN/OUT sides per active signal net, and the idle ports to load.
+
+        A net is active when one of its ports is IN.  Its OUT ports are the
+        victims' receivers; its other ports are idle drops.
+        """
+        ports: Dict[str, Dict[str, PortInfo]] = {}
         for p in md.ports:
             if p.net and p.role == ROLE_SIGNAL:
-                ports.setdefault(p.net, {})[p.loc] = p.index
+                ports.setdefault(p.net, {})[p.loc] = p
         roles: Dict[str, Tuple[str, List[str]]] = {}
         idle: List[int] = []
-        no_rule, missing = [], []
+        no_in, two_in = [], []
         for net in sorted(ports, key=natural_key):
-            rule = proj.resolve_direction(scen, net)
-            if rule is None:
-                no_rule.append(net)
-                continue
-            if rule.quiet:
-                continue
             have = ports[net]
-            if rule.inp not in have:
-                missing.append(f"{net}: IN {rule.inp or '?'}")
+            ins = [loc for loc in self._ordered(have) if scen.ports.get(have[loc].name) == DIR_IN]
+            outs = [loc for loc in self._ordered(have) if scen.ports.get(have[loc].name) == DIR_OUT]
+            if not ins:
+                if outs:
+                    no_in.append(net)
                 continue
-            outs = [o for o in rule.out if o in have and o != rule.inp]
-            missing += [f"{net}: OUT {o}" for o in rule.out if o not in have]
-            roles[net] = (rule.inp, outs)
-            idle += [i for loc, i in have.items() if loc != rule.inp and loc not in outs]
-        if no_rule:
+            if len(ins) > 1:
+                two_in.append(net)
+            roles[net] = (ins[0], outs)
+            idle += [p.index for loc, p in have.items() if loc != ins[0] and loc not in outs]
+        if no_in:
             self.messages.append(
-                f"{md.alias} / {scen.name}: no IN/OUT for {len(no_rule)} signal net(s), "
-                f"treated as quiet: {_short(no_rule)}"
+                f"{md.alias} / {scen.name}: {len(no_in)} net(s) have OUT but no IN port and "
+                f"are left quiet: {_short(no_in)}"
             )
-        if missing:
+        if two_in:
             self.messages.append(
-                f"{md.alias} / {scen.name}: {len(missing)} IN/OUT side(s) this model has no "
-                f"port at: {_short(missing)}"
+                f"{md.alias} / {scen.name}: {len(two_in)} net(s) have more than one IN port; "
+                f"the first is used: {_short(two_in)}"
             )
         return roles, idle
+
+    def _ordered(self, by_loc: dict) -> List[str]:
+        return sorted(by_loc, key=self._loc_order)
 
     def _scenario_items(self, md: ModelData, ds: int, scen: Scenario,
                         sides: Dict[str, Tuple[str, List[str]]]) -> None:

@@ -8,7 +8,7 @@
 특정 주파수 값을 CSV로 뽑을 수 있습니다.
 
 ```
-.sNp (여러 모델) ─▶ 1 net마다 Signal / Termination ─▶ 2 Signal net IN/OUT ─▶ 3 Termination net 부하
+.sNp (여러 모델) ─▶ 1 포트마다 Signal / Termination ─▶ 2 Signal 포트 IN/OUT ─▶ 3 Termination 포트 부하
                  ─▶ 계산 ─▶ 4 선택 (필터 · 매트릭스 · 성분 분해) ─▶ 5 HTML 그래프 / CSV
 ```
 
@@ -28,48 +28,43 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 
 ### GUI 순서
 
-**1 · Nets (signal / termination)** - 모델을 추가하고, net마다 **분석(Signal)할지
-터미네이션(Termination)할지**만 정합니다.
+1~3번 탭은 모두 같은 방식입니다. **포트를 고르고 → 버튼을 누릅니다.**
 
-* `.sNp` 파일을 여러 개 추가합니다. 각 모델의 alias(예: revA)가 그래프 범례에 쓰입니다.
-* 포트 이름(`! Port[1] = DQ0_SoC` 등)을 **net과 side로 자동 분리**합니다. 보통은 따로 할 일이 없습니다.
-* 표의 *Role*을 바꾸거나, 여러 행을 고른 뒤 *Signal* / *Termination* 버튼을 누릅니다.
-  *Find*와 *Select group*으로 여러 행을 한 번에 고를 수 있습니다.
-* POWER, UNUSED 그룹(VDD*, VSS, GND, NC …)은 처음부터 Termination이고, 나머지는 Signal입니다.
-* Group, Tag 칸도 직접 고칠 수 있습니다(굵게 = 손으로 바꾼 값).
-* 필요할 때만 여는 창:
-  * **Port mapping...**: 포트 이름에 side가 없을 때 사용합니다(위치로 채우기, net 이름 붙여넣기, 정규식, side alias `U1=SoC`, side 순서).
-    Signal net 포트에 side가 없으면 표에 빨갛게 표시됩니다. Termination net은 side가 없어도 됩니다.
-  * **Group / tag rules...**: 그룹, 태그 정규식 규칙을 편집합니다.
+* **Search**에 이름 일부(`u1`), glob(`DQ*_SoC`), 정규식(`re:^U1_DQ`)을 넣고 Enter(또는 *Select matches*)를 누르면 맞는 포트가 모두 선택됩니다.
+  *Add matches*는 지금 선택에 더하고, *Show matches only*는 맞는 포트만 보여줍니다.
+* 표에서 **Ctrl/Shift-클릭**으로 직접 여러 개를 고를 수도 있습니다.
+* Net, Side 칸은 포트 이름에서 자동으로 나옵니다(`DQ0_SoC` → DQ0, SoC). IN 포트와 OUT 포트를 짝짓는 데 씁니다.
+  이름에 side가 없는 파일만 *Port mapping...* 창에서 채우면 됩니다(위치로 채우기, net 이름 붙여넣기, 정규식, side alias `U1=SoC`).
 
-**2 · Signal IN/OUT** - **Signal net만** 나옵니다. 시나리오마다 열이 하나씩 있고, 칸마다
-`SoC → DRAM`, `DRAM → SoC`, `Quiet` 중에서 고릅니다(multi-drop은 `SoC → DRAM0, DRAM1`, `SoC → DRAM0` …).
+**1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
+VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
 
-* 모델을 처음 추가하면 `DEFAULT` 시나리오가 하나 생깁니다. 모든 signal net이 첫 side → 나머지 side 방향입니다.
-* *LPDDR5X preset...*: WRITE / READ 두 열과 속도를 한 번에 채웁니다(손대지 않은 DEFAULT는 지웁니다).
+**2 · Signal IN/OUT** - Signal 포트만 나옵니다. 위에서 시나리오를 고르고, 포트를 골라 **IN / OUT / Neither**를 누릅니다.
+표에는 시나리오마다 열이 하나씩 있어서 WRITE와 READ를 나란히 볼 수 있습니다.
+
+* 모델을 처음 추가하면 `DEFAULT` 시나리오가 생깁니다(첫 side = IN, 나머지 = OUT). 손대기 전까지는 포트 역할이 바뀌면 따라서 다시 채워집니다.
+* *LPDDR5X preset...*: WRITE / READ와 속도를 한 번에 채웁니다.
   * WRITE: SoC가 DQ, DM, CA, CS, CK, WCK를 구동하고, DRAM이 RDQS를 구동합니다.
   * READ: DRAM이 DQ, DM, RDQS를 구동하고, SoC가 CA, CS, CK, WCK를 구동합니다.
-* 여러 행을 한 번에 바꾸려면 행을 고른 뒤 *in [시나리오] set [방향] → Apply*를 누릅니다. *Swap IN ↔ OUT*으로 방향을 뒤집습니다.
-* **Quiet** net은 그 시나리오에서 aggressor에서도 victim에서도 빠집니다.
-* **Multi-drop**(포트가 3개 이상인 net이 있을 때만 보임): IN도 OUT도 아닌 drop 포트에 걸 부하를
-  시나리오별로 정합니다. 예를 들어 rank0에 WRITE할 때 rank1 쪽은 Open이나 ODT R로 둡니다.
-* **Speed**: 기본 Gbps를 하나 정하고 그룹별로 override합니다. Nyquist = Gbps / 2 (NRZ).
-  * LP5X preset은 CA, CK = DQ/4, CS = DQ/8로 둡니다. 클럭의 Nyquist는 클럭 주파수 자체입니다.
-* **Aggressor 범위**: 전체 net 또는 victim과 같은 태그만, 그리고 포함할 그룹을 고릅니다. 모든 power sum에 적용됩니다.
+* 같은 net의 IN 포트가 victim의 드라이버, OUT 포트가 리시버입니다.
+  IN이 없는 net은 그 시나리오에서 쉬는(quiet) net이고, 표 아래에 확인 결과(OUT만 있음, IN이 둘 등)가 나옵니다.
+* **Multi-drop**(3개 이상 side가 있는 net이 있을 때만 보임): IN도 OUT도 아닌 drop 포트에 걸 부하를 시나리오별로 정합니다. 예를 들어 rank1은 Open입니다.
+* **Speed**: 기본 Gbps 하나를 정하고, CA처럼 다른 net 묶음만 따로 줍니다. Nyquist = Gbps / 2 (NRZ).
+  LP5X preset은 CA, CK = DQ/4, CS = DQ/8로 둡니다.
 * *Compute*로 계산합니다. 4/5번 탭을 열 때 설정이 바뀌었으면 자동으로 다시 계산합니다.
 
-**3 · Termination** - **Termination net의 포트만** 나옵니다(net × side 한 줄씩).
+**3 · Termination** - Termination 포트만 나옵니다. 포트를 골라 부하를 정하고 **Apply**를 누릅니다.
 
 | 종류 | 의미 |
 |---|---|
-| Z0 | 기준 임피던스로 종단 (포트 제거, 규칙이 없을 때 기본값) |
-| Short | GND에 단락 (POWER 기본값) |
-| Open | 개방 (UNUSED 기본값) |
+| Z0 | 기준 임피던스로 종단 (포트 제거) |
+| Short | GND에 단락 |
+| Open | 개방 |
 | R / L / C | 해당 소자로 종단 (값은 `40`, `1p`, `2.2n`, `1meg` 형식) |
 | R + C 직렬, R ∥ C | RC 조합 |
 
-* 행을 고르고 종류와 값을 넣은 뒤 *Apply*를 누릅니다. *Back to group default*는 손으로 정한 값을 지웁니다.
-* *Set by* 칸에 그 값이 어디서 왔는지(이 포트 / 그룹 기본값) 나옵니다.
+* 기본값: VDD/VSS/… = Short, NC/UNUSED/… = Open, 그 밖에 Termination으로 바꾼 포트 = Z0.
+  *Back to default*로 되돌립니다.
 * 계산식은 `S' = S_KK + S_KT Γ (I − S_TT Γ)⁻¹ S_TK`입니다. C와 L은 주파수마다 Γ를 다시 계산합니다.
 
 **4 · Select** - 곡선을 하나씩 고르지 않고 **조건으로** 고릅니다.
@@ -138,9 +133,9 @@ python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.ht
 
 ### 프로젝트 파일 (JSON)
 
-모델 경로(같은 폴더 아래면 상대 경로), 포트 매핑, side alias와 순서, 그룹/태그 규칙,
-net별 그룹·태그·역할(Signal/Termination), 터미네이션, 시나리오(IN/OUT, multi-drop 부하), 속도,
-aggressor 범위, 선택 프리셋, 출력 옵션이 모두 들어갑니다.
+모델 경로(같은 폴더 아래면 상대 경로), 포트 이름과 net/side, 포트별 역할(Signal/Termination)과 부하,
+시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션이 모두 들어갑니다.
+설정은 포트 이름 기준이라, 이름이 같은 다른 버전 모델을 추가하면 그대로 적용됩니다.
 같은 보드의 다른 버전 파일에는 *Add .sNp*로 모델만 추가하면 같은 설정이 그대로 적용됩니다.
 
 ### 구조
@@ -148,7 +143,7 @@ aggressor 범위, 선택 프리셋, 출력 옵션이 모두 들어갑니다.
 ```
 chanxt/
   touchstone.py   Touchstone v1/v2 읽기(큰 파일은 청크 단위 numpy 변환)/쓰기
-  project.py      프로젝트 설정, 이름 → net/side, 그룹·태그·역할, 터미네이션·방향 해석, LP5X preset
+  project.py      프로젝트 설정: 포트별 역할·부하·IN/OUT, 이름 → net/side, LP5X preset
   terminate.py    터미네이션 Γ와 포트 축소 (|S|²을 float32로 보관)
   analysis.py     곡선 카탈로그(Key), 곡선, Nyquist 값, 라벨
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
