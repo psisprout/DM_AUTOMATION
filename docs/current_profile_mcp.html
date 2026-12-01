@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>current profile MCP — 전류 파형을 말로 다루는 도구</title>
+<style>
+:root { color-scheme: light dark; --bg:#ffffff; --fg:#191919; --muted:#666666; --line:#e7e7e7; --code:#f5f5f5; --accent:#257de0; }
+@media (prefers-color-scheme: dark) { :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#303030; --code:#242424; --accent:#338ced; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14.5px/1.65 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", "Malgun Gothic", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 28px 64px; }
+nav.toc { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0 20px; font-size: 13.5px; }
+nav.toc b { display: block; margin-bottom: 4px; }
+nav.toc a { color: var(--accent); text-decoration: none; } nav.toc a:hover { text-decoration: underline; }
+nav.toc ul { margin: 0; padding-left: 18px; }
+h1 { font-size: 24px; margin: 8px 0 12px; } h2 { font-size: 19px; margin: 32px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 22px 0 8px; } h4 { font-size: 14.5px; margin: 18px 0 6px; }
+a { color: var(--accent); }
+code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "D2Coding", monospace; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+pre code { background: none; padding: 0; font-size: 12.5px; white-space: pre; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0 16px; font-size: 13.5px; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code); font-weight: 600; white-space: nowrap; }
+blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--line); color: var(--muted); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
+.foot { color: var(--muted); font-size: 12px; margin-top: 40px; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="current-profile-mcp--전류-파형을-말로-다루는-도구">current profile MCP — 전류 파형을 말로 다루는 도구</h1><nav class="toc"><b>목차</b><ul><li style="margin-left:0px"><a href="#1-무엇을-할-수-있나">1. 무엇을 할 수 있나</a></li><li style="margin-left:14px"><a href="#작업공간workspace">작업공간(workspace)</a></li><li style="margin-left:0px"><a href="#2-설치-vwp-linux">2. 설치 (VWP Linux)</a></li><li style="margin-left:14px"><a href="#단독-확인-가이드-3장-5장">단독 확인 (가이드 3장, 5장)</a></li><li style="margin-left:0px"><a href="#3-opencode에-연결">3. opencode에 연결</a></li><li style="margin-left:14px"><a href="#기존-mcppy에-합치고-싶다면">기존 MCP.py에 합치고 싶다면</a></li><li style="margin-left:0px"><a href="#4-대화-예시">4. 대화 예시</a></li><li style="margin-left:0px"><a href="#5-그래프-인터랙티브-html">5. 그래프 (인터랙티브 HTML)</a></li><li style="margin-left:0px"><a href="#6-읽을-수-있는-파일">6. 읽을 수 있는 파일</a></li><li style="margin-left:14px"><a href="#csv--txt-표">CSV / TXT 표</a></li><li style="margin-left:14px"><a href="#hspice-pwl">HSPICE PWL</a></li><li style="margin-left:14px"><a href="#데이터-묶음block-규칙">데이터 묶음(block) 규칙</a></li><li style="margin-left:14px"><a href="#원본과-같은-양식으로-저장-keep_source_format">원본과 같은 양식으로 저장 (<code>keep_source_format</code>)</a></li><li style="margin-left:14px"><a href="#점-추가-add_points">점 추가 (<code>add_points</code>)</a></li><li style="margin-left:14px"><a href="#원본-점을-그대로-두기-keep_original_points">원본 점을 그대로 두기 (<code>keep_original_points</code>)</a></li><li style="margin-left:0px"><a href="#7-계산-규칙-결과를-해석할-때">7. 계산 규칙 (결과를 해석할 때)</a></li><li style="margin-left:0px"><a href="#8-속도와-제한">8. 속도와 제한</a></li><li style="margin-left:0px"><a href="#9-문제-해결">9. 문제 해결</a></li><li style="margin-left:0px"><a href="#10-파일-구성">10. 파일 구성</a></li></ul></nav>
+<p>사내 AI agent(opencode)에게 "이 csv랑 pwl 불러서 시간 2배로 늘리고 더한 다음 평균 알려줘"처럼 말하면, 전류 파형(current profile)을 불러오고, 더하고, 빼고, 늘리고, 반복하고, 정렬하고, 통계를 내 주는 MCP tool 모음입니다. <code>MCP_tool_addition.md</code> 가이드의 구조(MCP.py + scripts/)를 그대로 따릅니다.</p>
+<p>지원 파일: <b>CSV / TXT 표</b>, <b>HSPICE PWL</b> (넷리스트, <code>+</code> 이어쓰기, <code>.DATA</code> 기반 PWL, PWL 값만 있는 파일).</p>
+<hr>
+<h2 id="1-무엇을-할-수-있나">1. 무엇을 할 수 있나</h2>
+<table><thead><tr><th>하고 싶은 말</th><th>쓰이는 tool</th></tr></thead><tbody><tr><td>"/data/a.csv 불러와줘", "/sim/load.sp의 Iload PWL 불러와줘"</td><td><code>load_current_profile</code></td></tr><tr><td>"지금 뭐 불러와 있어?"</td><td><code>list_current_profiles</code></td></tr><tr><td>"평균/피크/RMS/전하량", "active 평균, idle 평균, duty", "burst 몇 개, 주기", "1ms 구간 최대 평균", "3.8V 기준 전력"</td><td><code>analyze_current_profile</code></td></tr><tr><td>"시간 2배", "전류 1.5배", "+2mA", "10번 반복", "10ms 주기로 5번", "1~3ms만 잘라줘", "100us 밀어줘", "1us로 리샘플링", "노이즈 줄여줘", "5us 밀고 t=0에 0 찍어줘"(점 추가)</td><td><code>transform_current_profile</code></td></tr><tr><td>"A+B", "A−B", "0.5A+B", "두 측정 평균", "A 다음에 B 이어 붙여"</td><td><code>combine_current_profiles</code></td></tr><tr><td>"두 파형 켜지는 부분(di/dt 큰 곳) 맞춰줘"</td><td><code>align_current_profiles</code></td></tr><tr><td>"그려줘", "겹쳐서 보여줘", "1~2ms 확대", "작업공간 거 다 넣고 골라 보게 해줘"</td><td><code>plot_current_profiles</code> (인터랙티브 HTML)</td></tr><tr><td>"/data/out.csv로 저장", "HSPICE에 넣게 /sim/load.inc로 저장"</td><td><code>export_current_profile</code></td></tr><tr><td>"이거 지워줘"</td><td><code>delete_current_profiles</code></td></tr></tbody></table>
+<h3 id="작업공간workspace">작업공간(workspace)</h3>
+<pre><code>사용자 파일 ──load──▶ [작업공간: 이름으로 저장]  ──transform/combine/align──▶ [새 이름으로 저장]
+                         idle, burst,                    burst_ts2, idle+burst_ts2,
+                         meas, sim                       sim_aligned ...
+                                    ──analyze/plot──▶ 숫자/그래프
+                                    ──export──▶ 사용자 파일 (csv/txt/pwl/HSPICE .inc)</code></pre>
+<ul><li>파형 데이터는 LLM을 거치지 않습니다. LLM은 이름과 요약 숫자만 주고받습니다.</li><li>모든 연산은 <b>새 이름</b>을 만들고 원본은 그대로입니다.</li><li>경로를 묻는 것은 <b>불러올 때</b>와 <b>파일로 저장할 때</b>뿐입니다.</li><li>**작업공간 위치: opencode를 실행한 폴더 아래 <code>cp_workspace/</code>** (홈 디렉토리를 쓰지 않음).<ul><li>정확히는 MCP 서버가 시작된 폴더 기준입니다. opencode는 실행한 폴더에서 MCP 서버를 띄웁니다.</li><li>다른 곳에 두려면 환경변수 <code>CP_WORKSPACE</code>를 씁니다. 상대경로면 그 시작 폴더 기준입니다.</li><li>실제 위치는 load / list 결과의 <code>workspace</code>에 항상 나옵니다.</li><li>그래프(<code>cp_workspace/plots/*.html</code>)도 이 안에 생깁니다.</li></ul></li><li>파형 하나는 <code>이름.npz</code> 파일 하나입니다 (10만 점 ≈ 1.6 MB).</li></ul>
+<hr>
+<h2 id="2-설치-vwp-linux">2. 설치 (VWP Linux)</h2>
+<pre><code>cd /용량_큰_곳
+git clone &lt;이 저장소&gt; DM_AUTOMATION
+cd DM_AUTOMATION
+python3 --version                       # 3.10 이상 (mcp 패키지 요구사항)
+python3 -m pip install -r requirements.txt</code></pre>
+<p>홈 용량이 작으면 <code>pip install --user</code> 대신 용량 큰 곳에 가상환경을 만들어 설치하세요.</p>
+<pre><code>python3 -m venv /용량_큰_곳/cp_venv
+/용량_큰_곳/cp_venv/bin/pip install -r requirements.txt</code></pre>
+<h3 id="단독-확인-가이드-3장-5장">단독 확인 (가이드 3장, 5장)</h3>
+<pre><code>python3 -c &quot;import MCP&quot; &amp;&amp; echo OK                     # 문법/패키지 확인
+python3 tests/samples.py /tmp/cp_samples                # 샘플 파일 생성 (CSV/TXT/HSPICE PWL 여러 모양)
+cd scripts
+python3 current_profile.py load --path=/tmp/cp_samples/test.sp --current-col=Iload --name=sim
+python3 current_profile.py analyze --name=sim
+cd ..
+python3 test_mcp.py 2&gt;/dev/null                         # MCP 서버에 직접 붙어서 시나리오 실행
+python3 test_mcp.py /절대경로/내파일.csv 2&gt;/dev/null       # 내 파일로 확인
+python3 -m pip install pytest &amp;&amp; python3 -m pytest -q tests   # 전체 자동 테스트</code></pre>
+<hr>
+<h2 id="3-opencode에-연결">3. opencode에 연결</h2>
+<p>프로젝트 폴더의 <code>opencode.json</code> 또는 전역 설정 <code>~/.config/opencode/opencode.json</code>에 추가합니다 (예시: <code>opencode.example.json</code>).</p>
+<pre><code>{
+  &quot;$schema&quot;: &quot;https://opencode.ai/config.json&quot;,
+  &quot;mcp&quot;: {
+    &quot;current-profile&quot;: {
+      &quot;type&quot;: &quot;local&quot;,
+      &quot;command&quot;: [&quot;/절대경로/python3&quot;, &quot;/절대경로/DM_AUTOMATION/MCP.py&quot;],
+      &quot;enabled&quot;: true
+    }
+  }
+}</code></pre>
+<ul><li><code>command</code>의 python은 2장에서 패키지를 설치한 그 python(가상환경이면 <code>cp_venv/bin/python</code>)이어야 합니다.</li><li>작업공간을 특정 폴더로 고정하려면 <code>&quot;environment&quot;: {&quot;CP_WORKSPACE&quot;: &quot;/절대경로/폴더&quot;}</code>를 추가합니다.</li><li>스크립트 실행 제한 시간(기본 300초 = 5분)은 <code>&quot;environment&quot;: {&quot;MCP_SCRIPT_TIMEOUT_SEC&quot;: &quot;600&quot;}</code>처럼 바꿀 수 있습니다.</li><li>opencode 쪽에도 MCP 호출 제한 시간이 있을 수 있습니다. MCP 서버 쪽 제한을 늘렸는데도 일정 시간(예: 60초)에서 끊기면, opencode 설정의 MCP 서버 항목에 제한 시간 옵션(버전에 따라 <code>timeout</code> 등)이 있는지 사내 opencode 문서에서 확인하세요.</li><li>설정 키 이름은 opencode 버전에 따라 다를 수 있습니다. 사내 opencode 문서의 MCP(local) 항목과 맞춰 보세요.</li><li><code>MCP.py</code>를 고친 뒤에는 opencode를 재시작해야 반영됩니다. <code>scripts/</code> 안의 코드만 고쳤으면 재시작이 필요 없습니다.</li></ul>
+<h3 id="기존-mcppy에-합치고-싶다면">기존 MCP.py에 합치고 싶다면</h3>
+<ol><li><code>scripts/current_profile.py</code>와 <code>scripts/cplib/</code> 폴더를 사내 <code>scripts/</code>에 복사</li><li><code>MCP.py</code>의 <b>"3. TOOL 정의 — current profile"</b> 구역과 <code>opt()</code> 함수를 복사</li><li><code>run_script()</code>가 스크립트를 실행할 때 환경변수 <code>CP_WORKSPACE</code>(작업공간 절대경로)를 넘기도록 이 저장소 <code>MCP.py</code>의 <code>CP_WORKSPACE</code>/<code>env = ...</code> 부분도 함께 반영</li></ol>
+<hr>
+<h2 id="4-대화-예시">4. 대화 예시</h2>
+<pre><code>나: /data/meas/boot_idle.csv 랑 /sim/load.sp 불러와줘
+AI: (load) meas = boot_idle.csv의 &#x27;I(mA)&#x27; 열, 10 ms, 평균 3.2 mA …
+    (load) load.sp에는 PWL 소스가 Iload, Iaux 두 개 있습니다. 어느 것을 불러올까요?
+나: Iload
+AI: (load current_col=Iload) sim = Iload, 100,000점 PWL, 0~100 us …
+나: sim을 시간 2배로 늘리고 5번 반복해서 meas에 더해줘
+AI: (transform: time_scale=2, repeat=5 → sim_ts2_rep5) (combine: meas + sim_ts2_rep5) …
+나: active 평균이랑 idle 평균은?
+AI: (analyze) active 평균 101 mA (비율 15 %), idle 평균 1.1 mA, 기준 50.6 mA(자동) …
+나: 측정 파형이랑 시뮬 파형 켜지는 부분 맞춰서 차이 보여줘
+AI: (align ref=meas targets=[sim]) → sim_aligned (이동 +12.3 us) (combine meas − sim_aligned) (plot)
+나: 결과 HSPICE에 넣게 /sim/diff.inc로 저장해줘
+AI: (export) /sim/diff.inc 저장. .include 후 X1 vdd 0 CP_meas_sim_aligned 처럼 쓰세요.</code></pre>
+<hr>
+<h2 id="5-그래프-인터랙티브-html">5. 그래프 (인터랙티브 HTML)</h2>
+<p><code>plot_current_profiles</code>는 브라우저로 여는 <code>.html</code> 파일 하나를 만듭니다.</p>
+<ul><li>데이터와 프로그램이 파일 안에 다 들어 있어서 인터넷 없이 Firefox/Chrome으로 열립니다 (<code>firefox 파일경로.html</code>).</li><li>그 파일만 다른 사람에게 보내도 그대로 열립니다.</li></ul>
+<table><thead><tr><th>하고 싶은 것</th><th>방법</th></tr></thead><tbody><tr><td>확대 / 축소</td><td>마우스 휠 (시간축), Shift+휠 (전류축), '영역 확대' 도구로 드래그 (가로로만 끌면 시간축만)</td></tr><tr><td>이동</td><td>'이동' 도구로 드래그, Space 누른 채 드래그, ← → 키</td></tr><tr><td>되돌리기</td><td>더블클릭 / 0 키 = 전체 보기, Backspace = 이전 보기</td></tr><tr><td>보고 싶은 파형만</td><td>오른쪽 목록 클릭 = 켜기/끄기, 더블클릭 = 그것만, '모두'/'없음'</td></tr><tr><td>겹쳐 / 나눠 보기</td><td>위 버튼 또는 O / S 키</td></tr><tr><td>값 읽기</td><td>마우스를 올리면 그 시각의 모든 파형 값</td></tr><tr><td>구간 통계</td><td>'보이는 구간' 표 = 지금 화면 구간의 평균(시간가중)·최대·최소·피크-피크 (확대할 때마다 다시 계산)</td></tr><tr><td>커서</td><td>'커서 A/B' 도구로 클릭, 또는 그래프 위에서 A / B 키 → Δt, 주파수, A–B 사이 평균·최대·최소. 'A–B 확대' 버튼</td></tr><tr><td>측정 커서 (캡처용)</td><td>'측정 커서' 도구로 클릭 또는 그래프 위에서 V 키 → 그 시각 세로선과 각 파형 값(이동평균 포함)이 그래프 안에 고정 표시되어 PNG 저장·화면 캡처에 찍힘. A/B 커서를 놓으면 Δt와 A–B 평균도 그래프 안에 표시</td></tr><tr><td>이동평균</td><td>위쪽 '이동평균' 칸에 창 길이(10us, 1ms …) 입력 → 켜진 파형마다 원본보다 진한 색 굵은 선(바탕색 테두리). 원본은 흐리게/그대로/숨김 선택. M 키 = 켜기/끄기. 오른쪽 표에 보이는 구간의 이동평균 최대·최소와 그 시각</td></tr><tr><td>위아래 순서</td><td>오른쪽 목록의 ▲▼. 목록 위쪽 파형이 그래프에서 위에 그려짐 (대화에서는 names에 먼저 쓴 파형이 위)</td></tr><tr><td>선 색</td><td>목록의 색 칸 두 개 = 원본 선 색 / 이동평균 선 색</td></tr><tr><td>축 범위</td><td>오른쪽 '축 범위'에 X·Y 최소/최대 입력 (<code>0</code>, <code>50us</code>, <code>200mA</code> …, 단위 없으면 지금 축 단위) → 적용. 'X 자동'/'Y 자동'으로 되돌림. 대화에서는 y_min/y_max, t_start/t_end</td></tr><tr><td>기타</td><td>다크 모드, PNG 저장(지금 보이는 화면), 도움말</td></tr></tbody></table>
+<ul><li>확대할 때마다 그 구간의 원래 점으로 다시 그립니다. 화면 한 칸에 점이 여러 개면 최소·최대를 모두 그려서 spike가 사라지지 않습니다.</li><li>파형 하나에 100만 점까지(전체 400만 점까지) 그대로 넣습니다.<ul><li>그보다 많으면 구간별 최소·최대 점만 남겨 줄이고, 목록에 그렇게 표시됩니다.</li><li>자세히 봐야 하는 구간이 있으면 <code>t_start/t_end</code>를 지정해 다시 그리면 그 구간은 원래 점으로 들어갑니다.</li><li>1천만 점 파형 기준으로 HTML이 약 14 MB이고, 여는 데 1초 정도 걸립니다.</li></ul></li><li>"작업공간에 있는 거 다 넣어줘"라고 하면(<code>all_profiles</code>) 다른 파형도 같은 파일에 넣고, 처음엔 꺼 둔 채로 목록에서 켤 수 있게 합니다 (최대 16개).</li><li>"50us 이동평균도 같이 그려줘"라고 하면 이동평균 선을 켠 상태로 열립니다 (<code>moving_average</code>). 열고 나서 창 길이를 바꾸면 바로 다시 그려집니다.<ul><li>이동평균은 각 시각을 가운데 두고 앞뒤로 창의 절반씩 시간가중 평균한 값입니다. 파형 끝에서는 데이터가 있는 구간만 평균합니다.</li><li>표의 최대·최소는 <code>analyze</code>의 <code>window</code>(구간 최대 평균)와 같은 값입니다. 표의 시각은 창의 가운데 시각입니다.</li></ul></li><li>그림 한 장이 필요하면 저장 경로를 <code>.png</code>/<code>.svg</code>/<code>.pdf</code>로 주면 됩니다 (matplotlib 필요).</li></ul>
+<hr>
+<h2 id="6-읽을-수-있는-파일">6. 읽을 수 있는 파일</h2>
+<h3 id="csv--txt-표">CSV / TXT 표</h3>
+<ul><li>구분자 자동 판별: 쉼표, 탭, 공백 정렬, 세미콜론(+소수점 쉼표 <code>0,001;1,5</code>), <code>|</code></li><li>머리말: 앞쪽 메타데이터 줄, <code>#</code> <code>;</code> <code>%</code> <code>*</code> 주석 줄, 열 이름 줄, 단위만 있는 줄(<code>second, Ampere</code>, <code>(us), (mA)</code>)</li><li>단위 표기: <code>Time (ms)</code>, <code>I[mA]</code>, <code>Time/us</code>, <code>current_mA</code> 등. 표기가 없으면 초, A로 가정하고 warnings에 남깁니다.</li><li>숫자: <code>1.5e-9</code>, 그리고 HSPICE 배율 표기 <code>1.5n</code>, <code>2.3m</code>, <code>10meg</code>, <code>12a</code><ul><li>배율 표기는 대소문자를 구분하지 않습니다 (HSPICE와 같음).</li><li><code>M</code>은 milli이고, mega는 <code>MEG</code> 또는 <code>X</code>입니다.</li><li><code>A</code>는 atto(1e-18)입니다. 단위 글자가 아니라 배율로 읽으니, <code>5A</code>는 5암페어가 아니라 5e-18입니다.</li></ul></li><li>시간 열이 없는 1열 데이터: <code>Sample interval</code>, <code>XInc</code>, <code>Increment</code>, <code>Sample Rate</code>, <code>fs</code> 같은 메타데이터에서 간격을 찾고, 없으면 dt를 되묻습니다.</li><li>스코프 CSV(Tektronix, Keysight, Rigol, LeCroy, PicoScope), HSPICE <code>.print</code> 표(<code>.lis</code>), LTspice/ngspice 텍스트 출력, Cadence ViVA CSV도 이 규칙으로 읽힙니다.</li><li>인코딩: UTF-8 / UTF-8 BOM / UTF-16 / CP949. <code>.gz</code> 압축본도 그대로 읽습니다.</li></ul>
+<h3 id="hspice-pwl">HSPICE PWL</h3>
+<pre><code>* 넷리스트 안의 PWL 소스 (여러 개면 어느 것인지 되묻습니다. V 소스는 전압이라 되묻습니다)
+Iload vdd 0 PWL(0 1m 200u 1m   $ 주석
++ 201u 100m 500u 100m
++ 501u 1m 999u 1m) TD=10u R
+
+* 데이터 기반 PWL (.DATA 블록)
+I2 vdd 0 PWL(TIME, cur)
+.DATA stim TIME cur
+0 1m
+1n 1.2m
+.ENDDATA</code></pre>
+<ul><li><code>+</code> 이어쓰기, <code>*</code> 주석 줄, <code>$</code> 줄 끝 주석, 쉼표/괄호 구분, <code>TD=</code>(그만큼 늦춤), <code>R</code>(반복 표시는 무시하고 한 주기만 — 반복은 <code>transform</code>의 repeat 사용)</li><li>넷리스트 없이 <code>PWL(</code> + <code>+ t v</code> 줄만 있거나 <code>t v</code> 쌍만 있는 파일(<code>.pwl</code>)도 읽습니다.</li><li>확장자 <code>.sp .spi .cir .net .inc .lib .hsp .pwl</code> 또는 내용에 <code>I… PWL(</code>가 있으면 PWL로 판단합니다.</li><li><code>.PARAM</code> 변수나 <code>&#x27;수식&#x27;</code>이 들어간 PWL은 숫자로 풀어 쓴 파일이 필요합니다 (어느 값인지 알려줍니다).</li></ul>
+<h3 id="데이터-묶음block-규칙">데이터 묶음(block) 규칙</h3>
+<p>시간이 <b>그 구간의 시작 근처로 되돌아갈 때만</b> 파일을 여러 묶음으로 나눕니다. 여러 번의 측정, 스코프 세그먼트, sweep, LTspice <code>.step</code>처럼 한 파일에 여러 실행 결과가 이어진 경우입니다.</p>
+<ul><li>나뉘면 각 묶음의 점 개수와 시간 범위를 보여주며 고르라고 되묻습니다.<ul><li>번호: 그 묶음만 불러옵니다.</li><li><code>all</code>: 묶음마다 따로 불러옵니다.</li><li><code>concat</code>: 시간순으로 이어 붙여 하나로 만듭니다.</li></ul></li><li>시간이 <b>처음 근처까지는 아니고 조금</b> 뒤로 돌아가는 경우는 나누지 않습니다.<ul><li>예: timestep을 되돌려 다시 계산한 점이 같이 출력된 경우, 구간이 겹치게 추출된 경우, 출력 반올림</li><li>겹친 구간은 <b>나중에 나온 값</b>을 쓰고, 그 값에 덮인 앞쪽 점은 버립니다.</li><li>몇 곳에서 몇 점을 버렸는지 warnings에 남깁니다.</li><li>PWL 파일도 같은 방식으로 정리합니다. 원본 PWL은 HSPICE에서 오류가 날 수 있으니, 정리된 파형이 필요하면 export로 다시 저장하세요.</li></ul></li></ul>
+<h3 id="원본과-같은-양식으로-저장-keep_source_format">원본과 같은 양식으로 저장 (<code>keep_source_format</code>)</h3>
+<p>"원본이랑 같은 양식으로 저장해줘"라고 하면 원본 파일을 틀로 써서 <b>파형 점 부분만</b> 바꿉니다.</p>
+<ul><li>HSPICE 넷리스트: subckt 이름·포트, 소스 이름·노드, 다른 소자·문장, 주석, <code>TD=</code> 같은 옵션, <code>+</code> 이어쓰기 모양, 한 줄당 점 개수, 구분자(공백/쉼표), 숫자 표기(<code>5u 1.2m</code> 또는 <code>5e-06</code>)가 원본 그대로입니다. <code>.DATA</code> 기반 PWL은 <code>.DATA</code> 값 줄만 바뀝니다.</li><li>CSV/TXT: 앞쪽 메타데이터·헤더 줄, 구분자, 단위(예: us, mA), 숫자 표기가 원본 그대로입니다.</li><li>불러온 원본 파일을 자동으로 씁니다 (transform/align/combine 결과도 원본 정보를 이어받음). 다른 파일을 틀로 쓰려면 <code>template_path</code>.</li><li>이 옵션 없이 <code>.inc</code>로 저장하면 <code>CP_이름</code> subckt를 새로 만드는 형식입니다.</li></ul>
+<h3 id="점-추가-add_points">점 추가 (<code>add_points</code>)</h3>
+<p>"5us 밀고 t=0에 0을 찍어서 0~5us는 선형으로 올라가게"처럼 특정 점을 넣고 싶을 때 씁니다.</p>
+<ul><li>점은 <code>&#x27;시각,전류&#x27;</code>로 씁니다 (예: <code>0,0</code>, <code>5us,1mA</code>).</li><li>보간 없이 그 점 하나만 시간 순서 자리에 들어가고 기존 점은 그대로입니다.</li><li>시간 이동 등 다른 변환을 모두 한 뒤 마지막에 넣습니다. 그래서 위 예는 한 번에 됩니다: 이동 → (0, 0) 추가.</li><li>같은 시각에 이미 점이 있으면 그 점의 값만 바꿉니다. 원본 점 그대로인 파형에서도 기존 점은 건드리지 않습니다.</li></ul>
+<h3 id="원본-점을-그대로-두기-keep_original_points">원본 점을 그대로 두기 (<code>keep_original_points</code>)</h3>
+<p>"원본 포인트는 건드리지 말고 배율만 바꿔서 다시 저장"처럼 점을 보존하고 싶으면 이 옵션으로 불러옵니다. 에이전트에게 "원본 점 그대로 불러와줘"라고 말하면 됩니다.</p>
+<ul><li>불러올 때 아무것도 고치지 않습니다: 역행 정리, 같은 시각 점 보정, 균일 간격 보정 모두 하지 않음</li><li>점별 연산은 원본 점 그대로 합니다. 점 개수와 순서가 유지됩니다.<ul><li>전류 배율·offset, 시간 배율·이동, rezero, 음수 0으로</li><li>그래프, 파일 저장</li></ul></li><li>시간이 한 방향이어야 하는 계산은 역행을 정리한 <b>임시 사본</b>으로 하고, 결과 notes에 그렇게 했다고 적습니다. 저장된 원본 점은 그대로입니다.<ul><li>분석(평균, active/idle …), 더하기/빼기/이어붙이기, 자르기, 스무딩, 재샘플링, 반복, 정렬의 edge 찾기</li></ul></li><li>시간이 처음 근처로 되돌아가는 진짜 재시작(block)은 이 모드에서도 똑같이 물어봅니다.</li><li>데이터 중간에 반복된 헤더나 주석 줄이 있으면 건너뛰고 이어서 읽습니다.</li></ul>
+<hr>
+<h2 id="7-계산-규칙-결과를-해석할-때">7. 계산 규칙 (결과를 해석할 때)</h2>
+<table><thead><tr><th>항목</th><th>규칙</th></tr></thead><tbody><tr><td>샘플 사이</td><td>선형보간 (PWL과 같은 해석)</td></tr><tr><td>평균, RMS, 전하량</td><td><b>시간가중</b> 적분 (비균일 간격, PWL에서도 정확)</td></tr><tr><td>active / idle</td><td>threshold 이상 = active. 기본 threshold = 시간가중 5% 레벨(idle)과 95% 레벨(active)의 중간. <code>min_duration</code>, <code>merge_gap</code>으로 noise 정리</td></tr><tr><td>구간 최대 평균 (<code>window</code>)</td><td>길이 w의 모든 구간 중 평균이 가장 큰/작은 구간</td></tr><tr><td>더하기/빼기</td><td>두 파형의 모든 시간점을 합쳐서 계산(정보 손실 없음). 범위가 다르면 <code>outside</code>: zero(범위 밖 0 A, 기본) / hold / crop</td></tr><tr><td>반복 / 이어붙이기</td><td>측정·표 데이터(균일 간격)는 N×dt 주기, PWL은 꺾은점 길이가 주기. <code>repeat_period</code>로 직접 지정 가능</td></tr><tr><td>시간 scale</td><td>모든 시각에 곱함 (0초 기준). 시작을 0으로 하려면 <code>rezero</code></td></tr><tr><td>재샘플링</td><td>간격을 키우면 구간 평균(전하량 보존), 줄이면 선형보간</td></tr><tr><td>edge 정렬</td><td><code>edge</code>: idle/active 중간 레벨 통과 시점(노이즈에 강함), <code>max_didt</code>: di/dt 최대 순간, <code>xcorr</code>: 전체 모양 상호상관</td></tr><tr><td>HSPICE 저장(<code>.inc</code>)</td><td><code>.SUBCKT CP_이름 P N</code> / <code>I1 P N PWL(...)</code>. <code>X1 vdd 0 CP_이름</code>이면 vdd에서 0으로 전류가 흐르는 부하</td></tr></tbody></table>
+<hr>
+<h2 id="8-속도와-제한">8. 속도와 제한</h2>
+<table><thead><tr><th>작업 (테스트 머신 기준)</th><th>시간</th></tr></thead><tbody><tr><td>HSPICE PWL 10만 점 (<code>+</code> 이어쓰기 / 한 줄 / <code>.DATA</code>) 불러오기</td><td>약 0.4초</td></tr><tr><td>CSV/TXT 10만 줄 불러오기</td><td>약 0.5초</td></tr><tr><td>CSV 1천만 줄(320 MB) 불러오기</td><td>약 5초</td></tr><tr><td>1천만 점 분석 / 1ms 구간 최대 평균 포함 분석</td><td>약 1.6초 / 4.4초</td></tr><tr><td>1천만 점 정렬(align) / 반복 / 그래프(HTML)</td><td>약 1.7초 / 3초 / 1.2초</td></tr><tr><td>1천만 점 CSV / HSPICE .inc 저장</td><td>약 7.5초 / 8.3초</td></tr></tbody></table>
+<ul><li>스크립트 한 번은 300초(5분) 제한입니다 (<code>MCP_SCRIPT_TIMEOUT_SEC</code>로 변경). 위 시간은 테스트 머신 기준이라, 느린 서버나 네트워크 디스크에서는 몇 배 걸릴 수 있어서 여유 있게 잡았습니다.</li><li>결과 하나당 최대 2천만 점입니다 (<code>CP_MAX_POINTS</code>로 변경). 넘으면 줄이는 방법을 안내하며 되묻습니다.</li><li>1천만 점 CSV를 읽을 때 메모리를 약 2 GB 씁니다.</li><li>작업공간 디스크가 차면 "디스크 공간 부족" 안내가 나옵니다. "지워줘"로 정리하거나 <code>CP_WORKSPACE</code>를 옮기세요.</li></ul>
+<hr>
+<h2 id="9-문제-해결">9. 문제 해결</h2>
+<table><thead><tr><th>증상</th><th>원인 / 해결</th></tr></thead><tbody><tr><td>opencode에 tool이 안 보임</td><td><code>python3 -c &quot;import MCP&quot;</code>로 확인. <code>command</code>의 python 경로 확인. opencode 재시작</td></tr><tr><td>작업공간이 엉뚱한 곳에 생김</td><td>list 결과의 <code>workspace</code> 확인. opencode를 원하는 폴더에서 실행하거나 <code>CP_WORKSPACE</code> 지정</td></tr><tr><td>"데이터 묶음(block)이 N개"</td><td>시간이 처음 근처로 N−1번 되돌아가는 파일. 목록의 시간 범위를 보고 번호 / <code>all</code> / <code>concat</code> 선택</td></tr><tr><td>"전류 열을 하나로 정할 수 없습니다" / "PWL 소스가 여러 개"</td><td>정상 동작. 에이전트가 목록을 보여주면 어느 것인지 답하면 됩니다</td></tr><tr><td>값이 1000배 다름</td><td>단위 표기가 없어 A로 가정한 경우. warnings 확인 후 <code>current_unit=&#x27;mA&#x27;</code>로 다시 불러오기</td></tr><tr><td>제한 시간 초과</td><td>파일을 직접 <code>time python3 scripts/current_profile.py load --path=... --json</code>으로 실행해 시간 확인. <code>MCP_SCRIPT_TIMEOUT_SEC</code>를 늘리거나, 너무 크면 구간을 잘라서 사용. 정확히 60초쯤에서 끊기면 opencode 쪽 제한 시간 확인</td></tr><tr><td><code>ModuleNotFoundError</code></td><td>MCP 서버를 실행하는 python에 <code>requirements.txt</code> 설치</td></tr></tbody></table>
+<hr>
+<h2 id="10-파일-구성">10. 파일 구성</h2>
+<pre><code>MCP.py                         MCP 서버 (공통 함수 + current profile tool 9개)
+scripts/current_profile.py     CLI 진입점 (load/list/analyze/transform/combine/align/plot/export/delete)
+scripts/cplib/common.py        단위·숫자 해석, 작업공간, JSON 출력
+scripts/cplib/formats.py       CSV/TXT 표, HSPICE PWL 읽기, 열/단위/block 선택
+scripts/cplib/ops.py           파형 연산과 통계
+scripts/cplib/viewer.py        인터랙티브 HTML 그래프 (viewer_template.html)
+scripts/cplib/plot.py          PNG/SVG/PDF 그래프 (matplotlib)
+tests/                         자동 테스트 (samples.py: 샘플 파일 생성기)
+test_mcp.py                    MCP 연결 수동 테스트 (가이드 5.2절)
+opencode.example.json          opencode 설정 예시</code></pre>
+<div class="foot">원본: current_profile_mcp.md (scripts/md_to_html.py로 생성)</div>
+</main>
+</body>
+</html>

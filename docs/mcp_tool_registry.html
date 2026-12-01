@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Tool 등록현황 — current profile (전류 파형)</title>
+<style>
+:root { color-scheme: light dark; --bg:#ffffff; --fg:#191919; --muted:#666666; --line:#e7e7e7; --code:#f5f5f5; --accent:#257de0; }
+@media (prefers-color-scheme: dark) { :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#303030; --code:#242424; --accent:#338ced; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14.5px/1.65 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", "Malgun Gothic", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 28px 64px; }
+nav.toc { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0 20px; font-size: 13.5px; }
+nav.toc b { display: block; margin-bottom: 4px; }
+nav.toc a { color: var(--accent); text-decoration: none; } nav.toc a:hover { text-decoration: underline; }
+nav.toc ul { margin: 0; padding-left: 18px; }
+h1 { font-size: 24px; margin: 8px 0 12px; } h2 { font-size: 19px; margin: 32px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; margin: 22px 0 8px; } h4 { font-size: 14.5px; margin: 18px 0 6px; }
+a { color: var(--accent); }
+code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "D2Coding", monospace; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+pre code { background: none; padding: 0; font-size: 12.5px; white-space: pre; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0 16px; font-size: 13.5px; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--code); font-weight: 600; white-space: nowrap; }
+blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--line); color: var(--muted); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
+.foot { color: var(--muted); font-size: 12px; margin-top: 40px; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="mcp-tool-등록현황--current-profile-전류-파형">MCP Tool 등록현황 — current profile (전류 파형)</h1><nav class="toc"><b>목차</b><ul><li style="margin-left:0px"><a href="#요약표">요약표</a></li><li style="margin-left:0px"><a href="#1-load_current_profile--파일-불러오기">1. <code>load_current_profile</code> — 파일 불러오기</a></li><li style="margin-left:0px"><a href="#2-list_current_profiles--목록">2. <code>list_current_profiles</code> — 목록</a></li><li style="margin-left:0px"><a href="#3-analyze_current_profile--통계">3. <code>analyze_current_profile</code> — 통계</a></li><li style="margin-left:0px"><a href="#4-transform_current_profile--변환">4. <code>transform_current_profile</code> — 변환</a></li><li style="margin-left:0px"><a href="#5-combine_current_profiles--더하기--빼기--이어붙이기">5. <code>combine_current_profiles</code> — 더하기 / 빼기 / 이어붙이기</a></li><li style="margin-left:0px"><a href="#6-align_current_profiles--edge-정렬">6. <code>align_current_profiles</code> — edge 정렬</a></li><li style="margin-left:0px"><a href="#7-plot_current_profiles--그래프-인터랙티브-html">7. <code>plot_current_profiles</code> — 그래프 (인터랙티브 HTML)</a></li><li style="margin-left:0px"><a href="#8-export_current_profile--파일로-저장">8. <code>export_current_profile</code> — 파일로 저장</a></li><li style="margin-left:0px"><a href="#9-delete_current_profiles--삭제">9. <code>delete_current_profiles</code> — 삭제</a></li><li style="margin-left:0px"><a href="#대화-한-번에-여러-tool이-이어지는-예">대화 한 번에 여러 tool이 이어지는 예</a></li></ul></nav>
+<ul><li>MCP 서버: <code>MCP.py</code> (서버 이름 <code>current-profile</code>) / 실행 스크립트: <code>scripts/current_profile.py</code></li><li>지원 파일: CSV/TXT 표, HSPICE PWL (넷리스트 <code>I/V … PWL(...)</code>, <code>+</code> 이어쓰기, <code>.DATA</code> 기반 PWL, PWL 값 파일)</li><li>공통 규칙<ul><li>파형은 <code>load</code>로 불러올 때 붙인 <b>이름</b>으로 가리킵니다. 결과는 작업공간(opencode 실행 폴더/<code>cp_workspace/</code>)에 새 이름으로 저장되고 원본 파일은 바뀌지 않습니다.</li><li>시간·전류 값은 숫자(초, A) 또는 단위를 붙인 문자열로 넣을 수 있습니다: <code>&quot;5us&quot;</code>, <code>&quot;1.5ms&quot;</code>, <code>&quot;200mA&quot;</code>, <code>&quot;10uA&quot;</code>.</li><li>필수 값이 없거나 애매하면 <code>[사용자 확인 필요]</code> 오류로 무엇이 필요한지 되묻습니다.</li><li>모든 출력은 JSON이며 <code>status</code>, <code>summary</code>(한 줄 요약)가 항상 있습니다.</li></ul></li></ul>
+<h2 id="요약표">요약표</h2>
+<table><thead><tr><th>Tool</th><th>기능</th><th>주요 Input</th><th>Output</th></tr></thead><tbody><tr><td><code>load_current_profile</code></td><td>파일을 읽어 이름을 붙여 작업공간에 저장 (양식·열·단위 자동 판별)</td><td><code>path</code>(필수), <code>name</code>, <code>current_col</code>, <code>time_unit</code>/<code>current_unit</code>, <code>dt</code>/<code>sample_rate</code>, <code>shunt_ohm</code>, <code>block</code>, <code>keep_original_points</code></td><td><code>names</code>, <code>profiles</code>(점 수·구간·평균·최대·최소·읽은 열/단위), <code>columns</code>, <code>warnings</code>, <code>workspace</code></td></tr><tr><td><code>list_current_profiles</code></td><td>작업공간의 파형 목록</td><td>없음</td><td><code>profiles</code>(이름·점 수·길이·평균·최대·만든 과정), <code>count</code>, <code>workspace</code></td></tr><tr><td><code>analyze_current_profile</code></td><td>평균·RMS·최대/최소·전하량·di/dt, active/idle 평균·duty·burst, 구간 최대 평균, 전력</td><td><code>name</code>(필수), <code>t_start</code>/<code>t_end</code>, <code>threshold</code>, <code>min_duration</code>, <code>merge_gap</code>, <code>window</code>, <code>supply_voltage</code>, <code>smooth_time</code></td><td><code>basic</code>, <code>active_idle</code>, <code>window_average</code>, <code>power</code>, <code>range</code></td></tr><tr><td><code>transform_current_profile</code></td><td>파형 하나 변환: 자르기, 시간 배율/이동, 전류 배율/offset, 음수 제거, 스무딩, 재샘플링, 반복, 점 추가</td><td><code>name</code>(필수), <code>t_start</code>/<code>t_end</code>, <code>rezero</code>, <code>time_scale</code>, <code>time_shift</code>, <code>current_scale</code>, <code>current_offset</code>, <code>clip_negative</code>, <code>smooth_time</code>, <code>resample_dt</code>, <code>repeat</code>, <code>repeat_period</code>, <code>repeat_fill</code>, <code>add_points</code>, <code>result_name</code></td><td><code>result_name</code>, <code>applied</code>(적용 순서대로), <code>profile</code>, <code>notes</code></td></tr><tr><td><code>combine_current_profiles</code></td><td>여러 파형 가중합(더하기/빼기/평균) 또는 이어붙이기</td><td><code>names</code>(필수), <code>weights</code>, <code>mode</code>, <code>outside</code>, <code>dt</code>, <code>result_name</code></td><td><code>result_name</code>, <code>profile</code>, <code>notes</code></td></tr><tr><td><code>align_current_profiles</code></td><td>켜지는 edge(di/dt 큰 곳) 기준으로 target을 시간 이동해 ref에 맞춤</td><td><code>ref</code>, <code>targets</code>(필수), <code>method</code>, <code>direction</code>, <code>edge_index</code>, <code>threshold</code>, <code>smooth_time</code>, <code>max_shift</code>, <code>suffix</code></td><td><code>ref_edge</code>, <code>results</code>(target별 <code>shift</code>·<code>result_name</code>), <code>result_names</code></td></tr><tr><td><code>plot_current_profiles</code></td><td>인터랙티브 HTML 그래프 생성 (확대·축소, 파형 켜기/끄기, 이동평균, 커서, 축 범위)</td><td><code>names</code>(필수, 앞쪽이 위에 그려짐), <code>all_profiles</code>, <code>t_start</code>/<code>t_end</code>, <code>y_min</code>/<code>y_max</code>, <code>separate</code>, <code>moving_average</code>, <code>moving_average_raw</code>, <code>title</code>, <code>output_path</code></td><td><code>plot_path</code>(.html), <code>notes</code>, <code>created</code></td></tr><tr><td><code>export_current_profile</code></td><td>파일로 저장: csv / txt / pwl / HSPICE <code>.inc</code> / 원본과 같은 양식</td><td><code>name</code>, <code>output_path</code>(필수), <code>format</code>, <code>time_unit</code>, <code>current_unit</code>, <code>keep_source_format</code>, <code>template_path</code>, <code>template_source</code>, <code>include_history</code></td><td><code>output_path</code>, <code>format</code>, <code>points</code>, <code>created</code>/<code>modified</code></td></tr><tr><td><code>delete_current_profiles</code></td><td>작업공간에서 파형 삭제 (원본 파일은 그대로)</td><td><code>names</code>(필수)</td><td><code>deleted</code>, <code>missing</code></td></tr></tbody></table>
+<hr>
+<h2 id="1-load_current_profile--파일-불러오기">1. <code>load_current_profile</code> — 파일 불러오기</h2>
+<p><b>기능</b>: CSV/TXT/HSPICE PWL 파일을 읽어 SI 단위 (시간[s], 전류[A]) 파형으로 바꾸고 이름을 붙여 저장합니다. 다른 모든 tool의 시작점입니다.</p>
+<table><thead><tr><th>Input</th><th>형식</th><th>기본값</th><th>설명</th></tr></thead><tbody><tr><td><code>path</code></td><td>문자열 (절대경로)</td><td><b>필수</b></td><td>불러올 파일</td></tr><tr><td><code>name</code></td><td>문자열</td><td>파일 이름</td><td>작업공간에서 부를 이름</td></tr><tr><td><code>current_col</code></td><td>이름 / 번호(1부터) / <code>&quot;all&quot;</code></td><td>자동</td><td>전류 열, 넷리스트면 소스 이름(<code>&quot;Iload&quot;</code>)</td></tr><tr><td><code>time_col</code></td><td>이름 / 번호 / <code>&quot;none&quot;</code></td><td>자동</td><td>시간 열 (<code>none</code>이면 dt로 시간 생성)</td></tr><tr><td><code>time_unit</code></td><td><code>s ms us ns ps min h</code></td><td>자동</td><td>파일에 단위 표기가 없을 때</td></tr><tr><td><code>current_unit</code></td><td><code>A mA uA nA pA</code></td><td>자동</td><td>파일에 단위 표기가 없거나 틀릴 때</td></tr><tr><td><code>dt</code> / <code>sample_rate</code></td><td><code>&quot;1us&quot;</code> / <code>&quot;1MHz&quot;</code></td><td>—</td><td>시간 열이 없는 파일</td></tr><tr><td><code>shunt_ohm</code></td><td><code>&quot;10mohm&quot;</code></td><td>—</td><td>전압 열 ÷ 션트 저항 = 전류</td></tr><tr><td><code>block</code></td><td>번호 / <code>&quot;all&quot;</code> / <code>&quot;concat&quot;</code></td><td>—</td><td>시간이 처음으로 되돌아가는 묶음이 여러 개일 때</td></tr><tr><td><code>keep_original_points</code></td><td>true/false</td><td>false</td><td>점(시간 역행 포함)을 하나도 바꾸지 않고 저장</td></tr><tr><td><code>overwrite</code></td><td>true/false</td><td>false</td><td>같은 이름이 작업공간에 있을 때 덮어쓰기</td></tr></tbody></table>
+<p><b>Output</b>: <code>names</code>, <code>profiles[]</code>(points, t_start, t_end, duration, sampling, mean, max, min, current_column, current_unit, time_unit), <code>file_format</code>, <code>columns</code>, <code>warnings</code>(단위 가정·시간 역행 정리 등), <code>workspace</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;/data/meas/idle.csv 불러와줘&quot;
+→ {&quot;path&quot;: &quot;/data/meas/idle.csv&quot;, &quot;name&quot;: &quot;idle&quot;}
+
+&quot;/sim/load.sp에서 Iload PWL을 원본 점 그대로 불러와줘&quot;
+→ {&quot;path&quot;: &quot;/sim/load.sp&quot;, &quot;current_col&quot;: &quot;Iload&quot;, &quot;name&quot;: &quot;sim&quot;, &quot;keep_original_points&quot;: true}
+
+&quot;전류 값이 mA인 단위 없는 txt야, 시간은 us&quot;
+→ {&quot;path&quot;: &quot;/data/raw.txt&quot;, &quot;time_unit&quot;: &quot;us&quot;, &quot;current_unit&quot;: &quot;mA&quot;}
+
+&quot;시간 열 없이 1MHz로 샘플링한 파일&quot;
+→ {&quot;path&quot;: &quot;/data/i_only.csv&quot;, &quot;sample_rate&quot;: &quot;1MHz&quot;}
+
+&quot;션트 10mΩ 전압 파형&quot;
+→ {&quot;path&quot;: &quot;/data/scope.csv&quot;, &quot;shunt_ohm&quot;: &quot;10mohm&quot;}
+
+&quot;step 8개를 하나로 이어 붙여서&quot;
+→ {&quot;path&quot;: &quot;/data/steps.txt&quot;, &quot;block&quot;: &quot;concat&quot;}</code></pre>
+<hr>
+<h2 id="2-list_current_profiles--목록">2. <code>list_current_profiles</code> — 목록</h2>
+<p><b>기능</b>: 작업공간에 있는 파형 목록. <b>Input</b>: 없음. <b>Output</b>: <code>profiles[]</code>(name, points, duration, t_start, mean, max, made_by, saved_at), <code>count</code>, <code>workspace</code></p>
+<pre><code>&quot;지금 뭐 불러와 있어?&quot; → {}</code></pre>
+<hr>
+<h2 id="3-analyze_current_profile--통계">3. <code>analyze_current_profile</code> — 통계</h2>
+<p><b>기능</b>: 시간가중 평균, RMS, 최대/최소(시각), 피크-피크, 전하량(C, Ah), 최대 상승/하강 di/dt, active/idle 평균·비율·burst 수/길이/주기, 이동 구간 최대·최소 평균, 평균 전력·에너지.</p>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>name</code></td><td>문자열</td><td><b>필수</b></td></tr><tr><td><code>t_start</code>, <code>t_end</code></td><td><code>&quot;2ms&quot;</code></td><td>분석 구간</td></tr><tr><td><code>threshold</code></td><td><code>&quot;50mA&quot;</code> 또는 <code>&quot;30%&quot;</code></td><td>active/idle 기준 (기본: idle·active 레벨 중간)</td></tr><tr><td><code>min_duration</code></td><td><code>&quot;5us&quot;</code></td><td>이보다 짧은 active는 noise로 무시</td></tr><tr><td><code>merge_gap</code></td><td><code>&quot;10us&quot;</code></td><td>이보다 짧은 idle 틈은 하나의 burst로</td></tr><tr><td><code>window</code></td><td><code>&quot;1ms&quot;</code></td><td>이 길이 구간 평균의 최대/최소</td></tr><tr><td><code>supply_voltage</code></td><td><code>&quot;3.8V&quot;</code></td><td>평균 전력, 에너지</td></tr><tr><td><code>smooth_time</code></td><td><code>&quot;1us&quot;</code></td><td>노이즈 다듬은 뒤 계산</td></tr></tbody></table>
+<p><b>Output</b>: <code>range</code>, <code>basic</code>(mean, rms, max/max_at, min/min_at, peak_to_peak, charge, max_rise_didt, max_fall_didt), <code>active_idle</code>(threshold, active_mean, idle_mean, active_ratio, bursts{count, duration_*, period_*, first_bursts}), <code>window_average</code>(max_avg, max_avg_start, min_avg …), <code>power</code>(mean_power, energy)</p>
+<p><b>예시</b></p>
+<pre><code>&quot;burst 평균이랑 피크 알려줘&quot;                → {&quot;name&quot;: &quot;burst&quot;}
+&quot;2ms~5ms 구간 active/idle 평균&quot;            → {&quot;name&quot;: &quot;burst&quot;, &quot;t_start&quot;: &quot;2ms&quot;, &quot;t_end&quot;: &quot;5ms&quot;}
+&quot;20mA 기준으로 active 나눠줘&quot;               → {&quot;name&quot;: &quot;burst&quot;, &quot;threshold&quot;: &quot;20mA&quot;}
+&quot;1ms 최대 평균 전류, 3.8V 기준 전력도&quot;       → {&quot;name&quot;: &quot;burst&quot;, &quot;window&quot;: &quot;1ms&quot;, &quot;supply_voltage&quot;: &quot;3.8V&quot;}</code></pre>
+<hr>
+<h2 id="4-transform_current_profile--변환">4. <code>transform_current_profile</code> — 변환</h2>
+<p><b>기능</b>: 파형 하나를 변환해 새 이름으로 저장. 여러 옵션을 함께 주면 <b>이 순서</b>로 적용: 자르기 → rezero → time_scale → time_shift → current_scale → current_offset → clip_negative → smooth_time → resample_dt → repeat → add_points</p>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>name</code></td><td>문자열</td><td><b>필수</b></td></tr><tr><td><code>t_start</code>, <code>t_end</code></td><td><code>&quot;1ms&quot;</code></td><td>구간 자르기</td></tr><tr><td><code>rezero</code></td><td>true</td><td>시작을 0초로</td></tr><tr><td><code>time_scale</code></td><td><code>2</code></td><td>모든 시각 × 2 (길게), <code>0.5</code> = 짧게</td></tr><tr><td><code>time_shift</code></td><td><code>&quot;5us&quot;</code>, <code>&quot;-100us&quot;</code></td><td>시간 이동</td></tr><tr><td><code>current_scale</code></td><td><code>1.5</code>, <code>-1</code></td><td>전류 배율</td></tr><tr><td><code>current_offset</code></td><td><code>&quot;2mA&quot;</code></td><td>전류 더하기</td></tr><tr><td><code>clip_negative</code></td><td>true</td><td>음수 → 0</td></tr><tr><td><code>smooth_time</code></td><td><code>&quot;10us&quot;</code></td><td>이동평균으로 다듬기</td></tr><tr><td><code>resample_dt</code></td><td><code>&quot;1us&quot;</code></td><td>균일 간격으로 다시 샘플링</td></tr><tr><td><code>repeat</code>, <code>repeat_period</code>, <code>repeat_fill</code></td><td><code>5</code>, <code>&quot;10ms&quot;</code>, <code>hold</code>/<code>zero</code></td><td>반복 (주기가 길면 빈 구간 채우기)</td></tr><tr><td><code>add_points</code></td><td><code>[&quot;0,0&quot;, &quot;20us,0&quot;]</code></td><td><code>&#x27;시각,전류&#x27;</code> 점을 보간 없이 끼워 넣기 (마지막에 적용)</td></tr><tr><td><code>result_name</code>, <code>overwrite</code></td><td>문자열, bool</td><td>결과 이름</td></tr></tbody></table>
+<p><b>Output</b>: <code>result_name</code>, <code>applied</code>(실제 적용한 변환 목록), <code>profile</code>(points, t_start, t_end, mean, max, min), <code>notes</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;시간 2배로 늘리고 3번 반복&quot;          → {&quot;name&quot;: &quot;burst&quot;, &quot;time_scale&quot;: 2, &quot;repeat&quot;: 3}
+&quot;전류 1.2배, 2mA 올려줘&quot;              → {&quot;name&quot;: &quot;burst&quot;, &quot;current_scale&quot;: 1.2, &quot;current_offset&quot;: &quot;2mA&quot;}
+&quot;1ms~3ms만 잘라서 0초부터 시작하게&quot;    → {&quot;name&quot;: &quot;meas&quot;, &quot;t_start&quot;: &quot;1ms&quot;, &quot;t_end&quot;: &quot;3ms&quot;, &quot;rezero&quot;: true}
+&quot;10ms 주기로 5번 반복, 사이는 0A&quot;      → {&quot;name&quot;: &quot;burst&quot;, &quot;repeat&quot;: 5, &quot;repeat_period&quot;: &quot;10ms&quot;, &quot;repeat_fill&quot;: &quot;zero&quot;}
+&quot;5us 밀고 t=0에 0 찍어서 선형으로 올라가게&quot;
+                                     → {&quot;name&quot;: &quot;cl&quot;, &quot;time_shift&quot;: &quot;5us&quot;, &quot;add_points&quot;: [&quot;0,0&quot;]}
+&quot;1us 간격으로 리샘플링해서 sim_1us로&quot; → {&quot;name&quot;: &quot;sim&quot;, &quot;resample_dt&quot;: &quot;1us&quot;, &quot;result_name&quot;: &quot;sim_1us&quot;}</code></pre>
+<hr>
+<h2 id="5-combine_current_profiles--더하기--빼기--이어붙이기">5. <code>combine_current_profiles</code> — 더하기 / 빼기 / 이어붙이기</h2>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>names</code></td><td><code>[&quot;A&quot;, &quot;B&quot;]</code></td><td><b>필수</b> (순서 중요)</td></tr><tr><td><code>weights</code></td><td><code>[1, -1]</code></td><td>계수 (기본 모두 1)</td></tr><tr><td><code>mode</code></td><td><code>sum</code> / <code>concat</code></td><td>같은 시각끼리 더하기 / A 끝난 뒤 B</td></tr><tr><td><code>outside</code></td><td><code>zero</code> / <code>hold</code> / <code>crop</code></td><td>시간 범위가 다를 때: 범위 밖 0A / 끝값 유지 / 공통 구간만</td></tr><tr><td><code>dt</code></td><td><code>&quot;1us&quot;</code></td><td>결과를 균일 간격으로</td></tr><tr><td><code>result_name</code>, <code>overwrite</code></td><td></td><td></td></tr></tbody></table>
+<p><b>Output</b>: <code>result_name</code>, <code>profile</code>, <code>notes</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;idle이랑 burst 더해줘&quot;              → {&quot;names&quot;: [&quot;idle&quot;, &quot;burst&quot;]}
+&quot;meas에서 sim 빼줘 (겹치는 구간만)&quot;   → {&quot;names&quot;: [&quot;meas&quot;, &quot;sim&quot;], &quot;weights&quot;: [1, -1], &quot;outside&quot;: &quot;crop&quot;}
+&quot;두 측정 평균&quot;                       → {&quot;names&quot;: [&quot;m1&quot;, &quot;m2&quot;], &quot;weights&quot;: [0.5, 0.5]}
+&quot;boot 다음에 idle 이어 붙여&quot;          → {&quot;names&quot;: [&quot;boot&quot;, &quot;idle&quot;], &quot;mode&quot;: &quot;concat&quot;}</code></pre>
+<hr>
+<h2 id="6-align_current_profiles--edge-정렬">6. <code>align_current_profiles</code> — edge 정렬</h2>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>ref</code></td><td>문자열</td><td><b>필수</b>, 기준(움직이지 않음)</td></tr><tr><td><code>targets</code></td><td><code>[&quot;sim&quot;]</code></td><td><b>필수</b>, 움직일 파형</td></tr><tr><td><code>method</code></td><td><code>edge</code> / <code>max_didt</code> / <code>xcorr</code></td><td>중간 레벨 통과(노이즈에 강함) / di/dt 최대 순간 / 모양 전체 상호상관</td></tr><tr><td><code>direction</code></td><td><code>rising</code> / <code>falling</code></td><td>켜지는 / 꺼지는 edge</td></tr><tr><td><code>edge_index</code></td><td><code>1</code>, <code>-1</code></td><td>여러 edge 중 몇 번째 (기본: 가장 가파른 것)</td></tr><tr><td><code>threshold</code>, <code>smooth_time</code>, <code>max_shift</code>, <code>suffix</code></td><td><code>&quot;50mA&quot;</code>, <code>&quot;1us&quot;</code>, <code>&quot;100us&quot;</code>, <code>&quot;_aligned&quot;</code></td><td></td></tr></tbody></table>
+<p><b>Output</b>: <code>ref_edge</code>(time, edge, edge_slope, threshold), <code>results[]</code>(target, result_name, shift, target_edge), <code>result_names</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;측정이랑 시뮬 켜지는 부분 맞춰줘&quot;       → {&quot;ref&quot;: &quot;meas&quot;, &quot;targets&quot;: [&quot;sim&quot;]}
+&quot;꺼지는 edge 기준, 두 번째 edge로&quot;       → {&quot;ref&quot;: &quot;meas&quot;, &quot;targets&quot;: [&quot;sim&quot;], &quot;direction&quot;: &quot;falling&quot;, &quot;edge_index&quot;: 2}
+&quot;모양 전체로 맞춰줘&quot;                    → {&quot;ref&quot;: &quot;meas&quot;, &quot;targets&quot;: [&quot;sim&quot;], &quot;method&quot;: &quot;xcorr&quot;}</code></pre>
+<hr>
+<h2 id="7-plot_current_profiles--그래프-인터랙티브-html">7. <code>plot_current_profiles</code> — 그래프 (인터랙티브 HTML)</h2>
+<p><b>기능</b>: 브라우저로 여는 <code>.html</code> 한 파일 생성(인터넷 불필요). 화면에서 휠/드래그 확대·축소, 이동, 파형 켜기/끄기·순서(▲▼)·색, 겹쳐/나눠 보기, 이동평균 선, 보이는 구간 통계, A/B 커서, 측정 커서(값이 그래프에 고정 → 캡처에 찍힘), 축 범위 입력, 다크 모드, PNG 저장.</p>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>names</code></td><td><code>[&quot;meas&quot;, &quot;sim&quot;]</code></td><td><b>필수</b> (앞쪽 파형이 위에 그려짐)</td></tr><tr><td><code>all_profiles</code></td><td>true</td><td>작업공간의 다른 파형도 넣기 (처음엔 꺼짐)</td></tr><tr><td><code>t_start</code>, <code>t_end</code></td><td><code>&quot;0.5ms&quot;</code></td><td>처음 보여줄 시간 범위</td></tr><tr><td><code>y_min</code>, <code>y_max</code></td><td><code>&quot;0&quot;</code>, <code>&quot;200mA&quot;</code></td><td>처음 Y축 범위 (둘 다)</td></tr><tr><td><code>separate</code></td><td>true</td><td>파형마다 나눠 보기</td></tr><tr><td><code>moving_average</code>, <code>moving_average_raw</code></td><td><code>&quot;50us&quot;</code>, <code>dim</code>/<code>show</code>/<code>hide</code></td><td>이동평균 선을 켠 채로 열기, 원본 표시 방식</td></tr><tr><td><code>title</code>, <code>output_path</code>, <code>overwrite</code></td><td><code>&quot;/data/plot.html&quot;</code></td><td>경로 없으면 작업공간 <code>plots/</code>에 저장. <code>.png/.svg/.pdf</code>면 그림 한 장</td></tr></tbody></table>
+<p><b>Output</b>: <code>plot_path</code>, <code>notes</code>(큰 파형 표시용 축약 안내 등), <code>created</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;meas랑 sim 겹쳐서 그려줘&quot;                     → {&quot;names&quot;: [&quot;meas&quot;, &quot;sim&quot;]}
+&quot;sim이 위로 오게, Y축 0~200mA&quot;                 → {&quot;names&quot;: [&quot;sim&quot;, &quot;meas&quot;], &quot;y_min&quot;: &quot;0&quot;, &quot;y_max&quot;: &quot;200mA&quot;}
+&quot;50us 이동평균도 같이, 원본은 숨기고&quot;           → {&quot;names&quot;: [&quot;meas&quot;], &quot;moving_average&quot;: &quot;50us&quot;, &quot;moving_average_raw&quot;: &quot;hide&quot;}
+&quot;작업공간 거 다 넣어서 골라 보게&quot;               → {&quot;names&quot;: [&quot;meas&quot;], &quot;all_profiles&quot;: true}
+&quot;1~2ms 확대해서 /data/zoom.html로&quot;             → {&quot;names&quot;: [&quot;meas&quot;], &quot;t_start&quot;: &quot;1ms&quot;, &quot;t_end&quot;: &quot;2ms&quot;, &quot;output_path&quot;: &quot;/data/zoom.html&quot;}</code></pre>
+<hr>
+<h2 id="8-export_current_profile--파일로-저장">8. <code>export_current_profile</code> — 파일로 저장</h2>
+<table><thead><tr><th>Input</th><th>형식</th><th>설명</th></tr></thead><tbody><tr><td><code>name</code></td><td>문자열</td><td><b>필수</b></td></tr><tr><td><code>output_path</code></td><td>절대경로</td><td><b>필수</b>. 확장자로 형식 결정: <code>.csv</code> <code>.txt</code> <code>.pwl</code> <code>.inc</code>/<code>.sp</code></td></tr><tr><td><code>format</code></td><td><code>auto csv txt pwl hspice</code></td><td>직접 지정</td></tr><tr><td><code>time_unit</code>, <code>current_unit</code></td><td><code>us</code>, <code>mA</code></td><td>csv/txt 단위 (pwl/hspice는 항상 s, A)</td></tr><tr><td><code>keep_source_format</code></td><td>true</td><td><b>원본과 같은 양식</b>: 원본을 틀로 점만 바꿈 (subckt·포트·소스 이름·노드·주석·옵션·헤더·구분자·단위 그대로)</td></tr><tr><td><code>template_path</code>, <code>template_source</code></td><td>경로, <code>&quot;Icpu&quot;</code></td><td>다른 파일을 틀로 쓸 때 / 틀 넷리스트의 소스 이름</td></tr><tr><td><code>include_history</code></td><td>false</td><td>csv/txt 맨 앞 <code>#</code> 이력 주석 빼기</td></tr><tr><td><code>overwrite</code></td><td>true</td><td>같은 파일이 있을 때 덮어쓰기 (사용자가 허락했을 때만)</td></tr></tbody></table>
+<p><b>Output</b>: <code>output_path</code>, <code>format</code>, <code>points</code>, <code>subckt</code>(hspice 형식일 때), <code>notes</code>, <code>created</code>/<code>modified</code></p>
+<p><b>예시</b></p>
+<pre><code>&quot;결과 csv로, ms·mA 단위로&quot;           → {&quot;name&quot;: &quot;r&quot;, &quot;output_path&quot;: &quot;/data/r.csv&quot;, &quot;time_unit&quot;: &quot;ms&quot;, &quot;current_unit&quot;: &quot;mA&quot;}
+&quot;HSPICE용 .inc로 저장&quot;               → {&quot;name&quot;: &quot;r&quot;, &quot;output_path&quot;: &quot;/sim/r.inc&quot;}
+                                       (→ .SUBCKT CP_r P N 생성, X1 vdd 0 CP_r 로 사용)
+&quot;원본이랑 같은 양식으로 저장&quot;          → {&quot;name&quot;: &quot;cl_sh_pts&quot;, &quot;output_path&quot;: &quot;/sim/new.sp&quot;, &quot;keep_source_format&quot;: true}
+&quot;a.sp를 틀로 Icpu 점만 바꿔서&quot;         → {&quot;name&quot;: &quot;r&quot;, &quot;output_path&quot;: &quot;/sim/b.sp&quot;, &quot;template_path&quot;: &quot;/sim/a.sp&quot;, &quot;template_source&quot;: &quot;Icpu&quot;}</code></pre>
+<hr>
+<h2 id="9-delete_current_profiles--삭제">9. <code>delete_current_profiles</code> — 삭제</h2>
+<p><b>기능</b>: 작업공간의 사본만 삭제 (원본 파일 그대로). <b>Input</b>: <code>names</code>(필수). <b>Output</b>: <code>deleted</code>, <code>missing</code></p>
+<pre><code>&quot;tmp1, tmp2 지워줘&quot; → {&quot;names&quot;: [&quot;tmp1&quot;, &quot;tmp2&quot;]}</code></pre>
+<hr>
+<h2 id="대화-한-번에-여러-tool이-이어지는-예">대화 한 번에 여러 tool이 이어지는 예</h2>
+<pre><code>&quot;/sim/load.sp의 Iload를 원본 점 그대로 불러와서 5us 밀고 t=0에 0 찍은 다음, 원본이랑 같은 양식으로 /sim/load_new.sp에 저장해줘&quot;
+ 1) load_current_profile      {&quot;path&quot;: &quot;/sim/load.sp&quot;, &quot;current_col&quot;: &quot;Iload&quot;, &quot;name&quot;: &quot;load&quot;, &quot;keep_original_points&quot;: true}
+ 2) transform_current_profile {&quot;name&quot;: &quot;load&quot;, &quot;time_shift&quot;: &quot;5us&quot;, &quot;add_points&quot;: [&quot;0,0&quot;]}        → result_name &quot;load_sh_pts&quot;
+ 3) export_current_profile    {&quot;name&quot;: &quot;load_sh_pts&quot;, &quot;output_path&quot;: &quot;/sim/load_new.sp&quot;, &quot;keep_source_format&quot;: true}
+
+&quot;측정이랑 시뮬 맞춰서 차이 그래프 보여줘&quot;
+ 1) align_current_profiles    {&quot;ref&quot;: &quot;meas&quot;, &quot;targets&quot;: [&quot;sim&quot;]}                                 → &quot;sim_aligned&quot;
+ 2) combine_current_profiles  {&quot;names&quot;: [&quot;meas&quot;, &quot;sim_aligned&quot;], &quot;weights&quot;: [1, -1], &quot;outside&quot;: &quot;crop&quot;}
+ 3) plot_current_profiles     {&quot;names&quot;: [&quot;meas&quot;, &quot;sim_aligned&quot;, &quot;meas-sim_aligned&quot;], &quot;separate&quot;: true}</code></pre>
+<div class="foot">원본: mcp_tool_registry.md (scripts/md_to_html.py로 생성)</div>
+</main>
+</body>
+</html>
