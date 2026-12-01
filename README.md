@@ -9,6 +9,7 @@
 브라우저로 여는 인터랙티브 HTML 그래프(확대·축소, 파형 켜고 끄기, A/B 커서), 파일 저장.
 
 - 사용 설명서: [docs/current_profile_mcp.md](docs/current_profile_mcp.md)
+- tool 등록현황 (tool/기능/input/output, 예시): [docs/mcp_tool_registry.md](docs/mcp_tool_registry.md)
 - 설치: `python3 -m pip install -r requirements.txt`
 - 작업공간: opencode를 실행한 폴더 아래 `cp_workspace/` (환경변수 `CP_WORKSPACE`로 변경)
 - opencode 연결: [opencode.example.json](opencode.example.json)
