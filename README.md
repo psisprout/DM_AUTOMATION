@@ -131,6 +131,33 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 ---
 
+**6 · TDR** - 고른 포트에 step을 넣고 반사를 임피던스(Ω) vs 시간으로 봅니다.
+
+* 포트 고르기는 1~3번 탭과 같습니다(검색, Ctrl/Shift → *Drive*). *Drive the IN ports of*는 시나리오의 IN 포트를 한 번에 고릅니다.
+* **한 번에 포트 하나만 구동합니다.** 여러 포트에 동시에 step을 넣으면 서로의 크로스톡이 반사에 섞이기 때문입니다.
+  * Built-in: 포트마다 따로 계산합니다.
+  * SPICE: 덱 안에서 **구동 포트마다 채널을 한 벌씩 따로 복사**합니다(S element를 포트 수만큼 두고 `.model`은 하나를 공유).
+    복사본끼리는 노드를 공유하지 않아 step이 절대 섞이지 않습니다. 한 덱에서 한 번에 돌아가고, *Ports per deck*로 덱(=job)을 나눌 수 있습니다.
+* 구동하지 않는 포트: Termination 포트는 3번 탭의 부하(short는 S element 노드를 `0`에 연결), 다른 Signal 포트는 Z0(또는 *Open*)입니다.
+* 소스: 1 V step + 직렬 Z0(기본은 파일 Z0). 포트 전압 `v = 0.5(1+ρ)` → `Z = Z0(1+ρ)/(1−ρ)`. 시간 0은 step의 50 % 지점입니다.
+* Rise time은 10-90 % 기준입니다(SPICE에서는 같은 10-90 %를 갖는 선형 PWL 램프).
+* **Built-in (FFT)**: 다른 포트를 모두 부하로 묶은 반사 S'(f)를 DC부터 균일 격자로 보간(DC는 첫 점의 크기, 위상 0/π),
+  Gaussian edge를 곱하고 IFFT 후 누적합으로 step 응답을 만듭니다. 시뮬레이터 없이 바로 나옵니다.
+  40 Ω→70 Ω 이상 선로 모델로 계단 값이 맞는지 검증했습니다.
+* **SPICE (PrimeSim)**: sparabbs와 같은 방식으로 실행합니다. 명령 템플릿 기본값은 `primesim_sub -spice -cpu {cpu} -i {deck}`이고
+  `{deck}`, `{deck_abs}`, `{cpu}`, `{dir}`가 치환됩니다. 덱은 `work dir/<모델>/tdr*/tdr.sp`에 생깁니다.
+  연결 모델(PKG+보드)은 `.sNp`로 먼저 써서 S element가 읽게 합니다.
+  * 채널: `S<k> c<k>_1 … c<k>_N mname=chan` + `.model chan S tstonefile='…'`
+  * 측정: 각 복사본의 구동 노드를 `Etdr<k>`로 `tdr<k>`에 복사하고 `.print tran v(tdr1) v(tdr2) …`
+  * **submit 명령이 끝나도 시뮬레이션이 끝난 게 아니므로** 각 덱 폴더를 2초마다 보며 `.lis`(그리고 .print/.out/.csv 등)의
+    print 표(`x` … `y` 블록, `499.9m` 같은 SPICE 단위)를 읽습니다. 모든 probe가 나오거나 `job concluded`가 보이면 완료로 봅니다.
+  * *Wait for result*로 대기 시간을 제한할 수 있고, 나중에 *Read results in work dir*로 이전 실행 결과를 다시 읽을 수 있습니다.
+  * *Options* 칸(기본 `.option probe post=1`)은 덱 앞부분에 그대로 들어갑니다.
+* Built-in과 SPICE 결과는 따로 저장되어 같은 포트에 겹쳐 볼 수 있습니다(교차 검증용).
+* 결과 표: 모델 / 포트 / 엔진 / Z min / Z max / Z end. *Save HTML...*은 전체 겹침 그래프 + 포트별 그래프(모델 겹침, 검색 필터),
+  *Save CSV...*는 model, port, engine, time_ps, v_port, impedance_ohm입니다.
+* `Z = Z0(1+ρ)/(1−ρ)`는 단일 반사 근사입니다. 불연속이 여러 개면 뒤쪽 구간 값에 앞쪽 반사가 섞여 보입니다(일반 TDR과 같음).
+
 ### 지표 정의
 
 모든 지표는 시나리오별입니다. `@X`는 victim을 그 OUT 포트(위치 X)에서 본 값, `←`는 aggressor입니다.
@@ -160,7 +187,7 @@ python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.ht
 ### 프로젝트 파일 (JSON)
 
 모델 경로(같은 폴더 아래면 상대 경로), 포트 이름과 net/side, 포트별 역할(Signal/Termination)과 부하,
-시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록이 모두 들어갑니다.
+시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록, TDR 설정과 구동 포트가 모두 들어갑니다.
 설정은 포트 이름 기준이라, 이름이 같은 다른 버전 모델을 추가하면 그대로 적용됩니다.
 같은 보드의 다른 버전 파일에는 *Add .sNp*로 모델만 추가하면 같은 설정이 그대로 적용됩니다.
 
@@ -174,6 +201,7 @@ chanxt/
   analysis.py     곡선 카탈로그(Key), 곡선, Nyquist 값, 라벨
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
+  tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
   workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
   cli.py          GUI 없는 실행
@@ -183,6 +211,7 @@ tests/
   make_fixtures.py  RLC 래더 + 결합 C로 만든 LP5X 유사 채널, multi-drop 채널
   test_engine.py    엔진 테스트 (터미네이션은 독립적인 nodal 해석과 비교)
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
+  test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사
 ```

@@ -87,3 +87,30 @@ def reduce_power(
         red = s_kk + np.matmul(s_kt * g[:, None, :], x)
         out[a : a + _CHUNK] = (red.real ** 2 + red.imag ** 2).astype(np.float32)
     return out
+
+
+def reduce_complex(
+    s: np.ndarray,
+    keep: list[int],
+    loaded: list[int],
+    gammas: np.ndarray,
+) -> np.ndarray:
+    """Complex ``S'`` (F, K, K) for the kept ports; used by TDR, which needs phase."""
+    f = s.shape[0]
+    k = np.asarray(keep, dtype=int)
+    t = np.asarray(loaded, dtype=int)
+    if len(t) == 0:
+        return s[:, k[:, None], k[None, :]].copy()
+    out = np.empty((f, len(k), len(k)), dtype=complex)
+    eye = np.eye(len(t), dtype=complex)
+    for a in range(0, f, _CHUNK):
+        blk = s[a : a + _CHUNK]
+        g = gammas[a : a + _CHUNK]
+        s_kk = blk[:, k[:, None], k[None, :]]
+        s_kt = blk[:, k[:, None], t[None, :]]
+        s_tk = blk[:, t[:, None], k[None, :]]
+        s_tt = blk[:, t[:, None], t[None, :]]
+        lhs = eye[None] - s_tt * g[:, None, :]
+        x = np.linalg.solve(lhs, s_tk)
+        out[a : a + _CHUNK] = s_kk + np.matmul(s_kt * g[:, None, :], x)
+    return out

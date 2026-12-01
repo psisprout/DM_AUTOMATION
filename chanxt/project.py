@@ -147,6 +147,7 @@ class Project:
     net_gbps: Dict[str, float] = field(default_factory=dict)  # nets at another speed
     presets: Dict[str, dict] = field(default_factory=dict)
     plot: Dict[str, object] = field(default_factory=dict)
+    tdr: Dict[str, object] = field(default_factory=dict)  # TdrSettings.to_dict()
     path: str = ""  # where it was loaded from / saved to (not serialized)
 
     def __post_init__(self) -> None:
@@ -308,6 +309,7 @@ class Project:
             "speed": {"default_gbps": self.default_gbps, "nets": dict(self.net_gbps)},
             "presets": copy.deepcopy(self.presets),
             "plot": copy.deepcopy(self.plot),
+            "tdr": copy.deepcopy(self.tdr),
         }
 
     @classmethod
@@ -344,6 +346,7 @@ class Project:
         p.net_gbps = {k: float(v) for k, v in speed.get("nets", {}).items()}
         p.presets = copy.deepcopy(d.get("presets", {}))
         p.plot = copy.deepcopy(d.get("plot", {}))
+        p.tdr = copy.deepcopy(d.get("tdr", {}))
         return p
 
     def save(self, path: str) -> None:

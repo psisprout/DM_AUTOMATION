@@ -1,0 +1,595 @@
+"""TDR: a step into one port at a time, the reflected voltage turned into impedance.
+
+Only one port is ever driven in a run.  Driving several at once would add the
+crosstalk of every other step into each port's reflection, so:
+
+* the built-in engine solves each port separately (all other ports loaded);
+* the SPICE deck gives each driven port its **own copy** of the channel (one
+  S element per driven port, sharing one ``.model``), so the steps never meet.
+
+Every port that is not driven is loaded: termination ports with their load
+(tab 3), the other signal ports with Z0 (or left open, if chosen).
+
+The source is a 1 V step behind ``Z0`` (``R_src = Z0``), so the port sees
+``v = 0.5 (1 + rho)`` and ``Z = Z0 (1 + rho) / (1 - rho)``.
+
+Built-in engine: the port's reflection ``S'(f)`` (with every other port
+loaded) is put on a uniform grid from DC, multiplied by a Gaussian edge of the
+chosen 10-90 % rise time, and its inverse FFT summed into a step response.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .project import ROLE_TERM, Project, TermRule
+from .terminate import load_gamma, reduce_complex
+from .touchstone import Network, write_touchstone
+
+ENGINES = ("builtin", "spice")
+ENGINE_LABELS = {"builtin": "Built-in (FFT, no simulator)", "spice": "SPICE (PrimeSim)"}
+OTHERS = ("z0", "open")
+DEFAULT_COMMAND = "primesim_sub -spice -cpu {cpu} -i {deck}"
+DEFAULT_OPTIONS = ".option probe post=1"
+#: files a run may print its .print table into
+OUTPUT_EXT = (".lis", ".print", ".out", ".log", ".csv", ".txt")
+
+
+@dataclass
+class TdrSettings:
+    rise_ps: float = 30.0  # 10-90 % rise time of the step
+    stop_ns: float = 3.0  # how long to look
+    step_ps: float = 1.0  # SPICE .tran step
+    z0: float = 0.0  # source / reference impedance; 0 = the model's own
+    others: str = "z0"  # other signal ports: "z0" or "open"
+    engine: str = "builtin"
+    ports: List[str] = field(default_factory=list)  # driven ports
+    models: List[str] = field(default_factory=list)  # empty = every analysed model
+    work_dir: str = ""
+    command: str = DEFAULT_COMMAND
+    cpu: int = 4
+    ports_per_deck: int = 0  # 0 = every driven port in one deck
+    options: str = DEFAULT_OPTIONS
+    timeout_min: float = 0.0  # 0 = wait as long as it takes
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TdrSettings":
+        known = {k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+
+@dataclass
+class TdrCurve:
+    model: str
+    port: str
+    time: np.ndarray  # s, 0 = the step's 50 % point at the port
+    volt: np.ndarray  # V at the port (1 V source behind Z0: 0.5 V = matched)
+    z0: float
+    source: str = "builtin"
+
+    @property
+    def rho(self) -> np.ndarray:
+        return 2.0 * self.volt - 1.0
+
+    @property
+    def ohm(self) -> np.ndarray:
+        r = np.clip(self.rho, -0.999, 0.999)
+        return self.z0 * (1 + r) / (1 - r)
+
+    def summary(self, t_from: float = 0.0) -> Tuple[float, float, float]:
+        """(min, max, final) impedance after ``t_from`` seconds."""
+        z = self.ohm[self.time >= t_from]
+        if len(z) == 0:
+            return float("nan"), float("nan"), float("nan")
+        return float(z.min()), float(z.max()), float(z[-1])
+
+
+# ----------------------------------------------------------------------
+# which ports get what
+# ----------------------------------------------------------------------
+
+
+def model_z0(net: Network, settings: TdrSettings) -> float:
+    if settings.z0 > 0:
+        return float(settings.z0)
+    z = net.uniform_z0()
+    return float(z) if z else 50.0
+
+
+def port_loads(project: Project, net: Network, driven: str, settings: TdrSettings,
+               ) -> Dict[int, TermRule]:
+    """Load of every port but ``driven`` (by index); Z0 loads are listed too."""
+    out = {}
+    for i, name in enumerate(net.port_names):
+        if name == driven:
+            continue
+        if project.role_of_port(name) == ROLE_TERM:
+            out[i] = project.load_of_port(name)
+        else:
+            out[i] = TermRule(type="open" if settings.others == "open" else "z0")
+    return out
+
+
+def driven_ports(project: Project, net: Network, settings: TdrSettings) -> List[str]:
+    want = set(settings.ports)
+    return [p for p in net.port_names if p in want]
+
+
+# ----------------------------------------------------------------------
+# built-in engine
+# ----------------------------------------------------------------------
+
+
+def reflection(project: Project, net: Network, port: str, settings: TdrSettings,
+               z0: float) -> np.ndarray:
+    """S'(f) of ``port`` with every other port loaded, referenced to ``z0``."""
+    from .connect import renormalize
+
+    if not np.allclose(net.z0, z0):
+        net = renormalize(net, z0)
+    k = net.port_names.index(port)
+    loads = port_loads(project, net, port, settings)
+    loaded, gammas = [], []
+    for i, rule in loads.items():
+        g = load_gamma(rule, net.freq, z0)
+        if np.any(g != 0):
+            loaded.append(i)
+            gammas.append(g)
+    g = np.stack(gammas, axis=1) if gammas else np.zeros((len(net.freq), 0))
+    return reduce_complex(net.s, [k], loaded, g)[:, 0, 0]
+
+
+def step_response(freq: np.ndarray, s11: np.ndarray, rise_s: float, stop_s: float,
+                  ) -> Tuple[np.ndarray, np.ndarray]:
+    """Reflected step ``rho(t)`` for a Gaussian edge of 10-90 % ``rise_s``.
+
+    Returns ``(t, rho)`` with ``t = 0`` at the edge's 50 % point.
+    """
+    freq = np.asarray(freq, dtype=float)
+    fmax = float(freq[-1])
+    # time window: at least 4x the view, so the wrap-around stays out of it
+    df = 1.0 / (4.0 * stop_s)
+    n_half = int(math.ceil(fmax / df)) + 1
+    fu = np.arange(n_half) * df
+    # DC: |S| of the first point, phase snapped to 0 or pi (a real number)
+    mag = np.abs(s11)
+    ph = np.unwrap(np.angle(s11))
+    ph_dc = round(ph[0] / math.pi) * math.pi
+    f_ext = np.concatenate(([0.0], freq)) if freq[0] > 0 else freq
+    m_ext = np.concatenate(([mag[0]], mag)) if freq[0] > 0 else mag
+    p_ext = np.concatenate(([ph_dc], ph)) if freq[0] > 0 else ph
+    hu = np.interp(fu, f_ext, m_ext) * np.exp(1j * np.interp(fu, f_ext, p_ext))
+    sigma = rise_s / 2.563  # 10-90 % of a Gaussian edge
+    t0 = 4.0 * sigma + 2.0 * rise_s  # delay so the edge starts inside the window
+    hu = hu * np.exp(-0.5 * (2 * np.pi * fu * sigma) ** 2) * np.exp(-2j * np.pi * fu * t0)
+    # zero-pad above fmax (the Gaussian edge has nothing there) for ~rise/10 time steps
+    n_pad = max(n_half, int(math.ceil(10.0 / (2.0 * rise_s * df))) + 1)
+    if n_pad > n_half:
+        hu = np.concatenate((hu, np.zeros(n_pad - n_half, dtype=complex)))
+    n = 2 * (len(hu) - 1)
+    h = np.fft.irfft(hu, n)
+    step = np.cumsum(h)
+    dt = 1.0 / (n * df)
+    t = np.arange(n) * dt - t0
+    keep = (t >= -2.0 * rise_s) & (t <= stop_s)
+    return t[keep], step[keep]
+
+
+def run_builtin(project: Project, networks: Dict[str, Network], settings: TdrSettings,
+                models: Sequence[str], log=print) -> List[TdrCurve]:
+    out = []
+    for alias in models:
+        net = networks.get(alias)
+        if net is None:
+            continue
+        z0 = model_z0(net, settings)
+        ports = driven_ports(project, net, settings)
+        log(f"{alias}: TDR of {len(ports)} port(s), Z0 {z0:g} Ω")
+        for port in ports:
+            s11 = reflection(project, net, port, settings, z0)
+            t, rho = step_response(net.freq, s11, settings.rise_ps * 1e-12, settings.stop_ns * 1e-9)
+            out.append(TdrCurve(alias, port, t, 0.5 * (1.0 + rho), z0, "builtin"))
+    return out
+
+
+# ----------------------------------------------------------------------
+# SPICE deck
+# ----------------------------------------------------------------------
+
+
+def _q(path: str) -> str:
+    return "'" + path.replace("'", "") + "'"
+
+
+def _load_lines(name: str, node: str, rule: TermRule, z0: float) -> List[str]:
+    t = rule.type
+    if t == "z0":
+        return [f"R{name} {node} 0 {z0:g}"]
+    if t == "open":
+        return [f"R{name} {node} 0 1e12"]
+    if t == "r":
+        return [f"R{name} {node} 0 {rule.r:g}"]
+    if t == "l":
+        return [f"L{name} {node} 0 {rule.l:g}"]
+    if t == "c":
+        return [f"C{name} {node} 0 {rule.c:g}"]
+    if t == "rc_series":
+        return [f"R{name} {node} {node}_m {rule.r:g}", f"C{name} {node}_m 0 {rule.c:g}"]
+    if t == "rc_parallel":
+        return [f"R{name} {node} 0 {rule.r:g}", f"C{name} {node} 0 {rule.c:g}"]
+    raise ValueError(f"{t!r} is not a load")  # "short" never gets here
+
+
+def _wrap(head: str, nodes: Sequence[str], tail: str, width: int = 100) -> List[str]:
+    lines, cur = [], head
+    for tok in list(nodes) + [tail]:
+        if len(cur) + 1 + len(tok) > width:
+            lines.append(cur)
+            cur = "+"
+        cur += " " + tok
+    lines.append(cur)
+    return lines
+
+
+@dataclass
+class Deck:
+    path: str
+    model: str
+    probes: Dict[str, str]  # probe name (lower case) -> driven port
+    z0: float
+    text: str = ""
+
+
+def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports: Sequence[str],
+               settings: TdrSettings, deck_path: str) -> Deck:
+    """One deck: a separate copy of the channel for each driven port."""
+    z0 = model_z0(net, settings)
+    rise = settings.rise_ps * 1e-12
+    ramp = rise / 0.8  # 0-100 % of a linear ramp with that 10-90 % time
+    delay = 2.0 * rise
+    stop = settings.stop_ns * 1e-9 + delay + ramp
+    n = net.nports
+    lines = [
+        f"* chanxt TDR: {alias}, {len(ports)} driven port(s), one channel copy per port",
+        "* only one step per copy - steps on several ports of one copy would mix their crosstalk in",
+        f"* source 1 V behind {z0:g} ohm; v(port) = 0.5 (1 + rho);  Z = Z0 (1 + rho) / (1 - rho)",
+        f"* rise 10-90 % {settings.rise_ps:g} ps (linear ramp 0-100 % {ramp * 1e12:.4g} ps)",
+    ]
+    lines += [x for x in settings.options.splitlines() if x.strip()]
+    lines.append(f".model chan S tstonefile={_q(os.path.abspath(snp_path))}")
+    probes: Dict[str, str] = {}
+    for k, port in enumerate(ports, 1):
+        d = net.port_names.index(port)
+        loads = port_loads(project, net, port, settings)
+        nodes = []
+        for i in range(n):
+            if i != d and loads[i].type == "short":
+                nodes.append("0")
+            else:
+                nodes.append(f"c{k}_{i + 1}")
+        lines.append("")
+        lines.append(f"* copy {k}: step on {port} (port {d + 1})")
+        lines += _wrap(f"S{k}", nodes, "mname=chan")
+        drive = nodes[d]
+        lines.append(f"V{k} src{k} 0 PWL(0 0 {delay:.6g} 0 {delay + ramp:.6g} 1)")
+        lines.append(f"Rsrc{k} src{k} {drive} {z0:g}")
+        for i in range(n):
+            if i == d or loads[i].type == "short":
+                continue
+            lines += _load_lines(f"t{k}_{i + 1}", nodes[i], loads[i], z0)
+        probes[f"tdr{k}"] = port
+        lines.append(f"Etdr{k} tdr{k} 0 {drive} 0 1")
+    lines.append("")
+    lines.append(f".tran {settings.step_ps * 1e-12:.6g} {stop:.6g}")
+    lines += _wrap(".print tran", [f"v(tdr{k})" for k in range(1, len(ports) + 1)], "")
+    lines[-1] = lines[-1].rstrip()
+    lines.append(f"* time shift: the edge's 50 % point is at {delay + ramp / 2:.6g} s")
+    lines.append(".end")
+    text = "\n".join(lines) + "\n"
+    os.makedirs(os.path.dirname(os.path.abspath(deck_path)), exist_ok=True)
+    with open(deck_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return Deck(deck_path, alias, probes, z0, text)
+
+
+def edge_time(settings: TdrSettings) -> float:
+    """Where the deck's step crosses 50 % (subtracted from SPICE time)."""
+    rise = settings.rise_ps * 1e-12
+    return 2.0 * rise + rise / 0.8 / 2.0
+
+
+def write_decks(project: Project, networks: Dict[str, Network], settings: TdrSettings,
+                models: Sequence[str], log=print) -> List[Deck]:
+    """Decks under ``work_dir/<model>/``; a connected model is written as .sNp first."""
+    if not settings.work_dir:
+        raise ValueError("choose a working directory for the SPICE run")
+    decks = []
+    for alias in models:
+        net = networks.get(alias)
+        spec = next((m for m in project.models if m.alias == alias), None)
+        if net is None or spec is None:
+            continue
+        ports = driven_ports(project, net, settings)
+        if not ports:
+            continue
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", alias)
+        folder = os.path.join(settings.work_dir, safe)
+        os.makedirs(folder, exist_ok=True)
+        snp = spec.path if (spec.path and os.path.exists(spec.path)) else ""
+        if not snp:
+            snp = os.path.join(folder, f"{safe}.s{net.nports}p")
+            write_touchstone(net, snp)
+            log(f"{alias}: written as {snp} for the S element")
+        per = settings.ports_per_deck if settings.ports_per_deck > 0 else len(ports)
+        groups = [ports[i:i + per] for i in range(0, len(ports), per)]
+        for g, grp in enumerate(groups, 1):
+            sub = os.path.join(folder, f"tdr_{g:02d}") if len(groups) > 1 else os.path.join(folder, "tdr")
+            deck = write_deck(project, alias, net, snp, grp, settings, os.path.join(sub, "tdr.sp"))
+            decks.append(deck)
+            log(f"{alias}: deck {deck.path} ({len(grp)} port(s))")
+    return decks
+
+
+# ----------------------------------------------------------------------
+# reading what the simulator printed
+# ----------------------------------------------------------------------
+
+_SUFFIX = {"t": 1e12, "g": 1e9, "x": 1e6, "meg": 1e6, "k": 1e3, "": 1.0, "m": 1e-3,
+           "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18}
+_NUM = re.compile(r"^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(meg|[tgxkmunpfa]?)$", re.I)
+
+
+def spice_number(tok: str) -> Optional[float]:
+    m = _NUM.match(tok.strip())
+    if not m:
+        return None
+    return float(m.group(1)) * _SUFFIX[m.group(2).lower()]
+
+
+def _probe_name(tok: str) -> str:
+    t = tok.strip().lower()
+    m = re.match(r"^v\((.*)\)$", t)
+    return m.group(1) if m else t
+
+
+def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Columns of every ``.print`` table in a listing: name -> (time, values).
+
+    HSPICE-style listings put each table between a line ``x`` and a line
+    ``y``: header lines (``time  voltage ...`` and the node names), then one
+    row per time point with SPICE suffixes (``499.9m``).  A plain CSV / space
+    separated file with a header row (``time,v(tdr1),...``) is read too.
+    """
+    out: Dict[str, Tuple[List[float], List[float]]] = {}
+    lines = text.splitlines()
+    blocks: List[List[str]] = []
+    cur: Optional[List[str]] = None
+    for line in lines:
+        s = line.strip()
+        if s == "x":
+            cur = []
+            continue
+        if s == "y" and cur is not None:
+            blocks.append(cur)
+            cur = None
+            continue
+        if cur is not None:
+            cur.append(line)
+    if not blocks:  # CSV / plain table
+        blocks = [lines]
+    for blk in blocks:
+        header: List[str] = []
+        rows: List[List[float]] = []
+        for line in blk:
+            toks = [t for t in re.split(r"[,\s;]+", line.strip()) if t]
+            if not toks:
+                continue
+            vals = [spice_number(t) for t in toks]
+            if all(v is not None for v in vals):
+                rows.append(vals)  # type: ignore[arg-type]
+            elif not rows:
+                # keep the last header line that names the columns
+                if any(_probe_name(t) not in ("time", "voltage", "current") for t in toks) \
+                        or not header:
+                    header = toks
+        if not rows:
+            continue
+        width = max(len(r) for r in rows)
+        rows = [r for r in rows if len(r) == width]
+        arr = np.array(rows, dtype=float)
+        names = [_probe_name(t) for t in header]
+        if names and names[0] != "time" and len(names) == width - 1:
+            names = ["time"] + names
+        if len(names) != width:
+            names = ["time"] + [f"col{i}" for i in range(1, width)]
+        for c in range(1, width):
+            tl, vl = out.setdefault(names[c], ([], []))
+            tl.extend(arr[:, 0].tolist())
+            vl.extend(arr[:, c].tolist())
+    res = {}
+    for k, (t, v) in out.items():
+        ta, va = np.array(t), np.array(v)
+        order = np.argsort(ta, kind="stable")
+        ta, va = ta[order], va[order]
+        keep = np.concatenate(([True], np.diff(ta) > 0))
+        res[k] = (ta[keep], va[keep])
+    return res
+
+
+def listing_done(text: str) -> bool:
+    low = text.lower()
+    return "job concluded" in low or "job aborted" in low or "simulation completed" in low
+
+
+def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for name in names:
+        full = os.path.join(folder, name)
+        if not os.path.isfile(full) or not name.lower().endswith(OUTPUT_EXT):
+            continue
+        try:
+            if os.path.getmtime(full) < since - 1.0:
+                continue
+        except OSError:
+            continue
+        out.append(full)
+    return sorted(out, key=lambda p: (not p.lower().endswith(".lis"), p))
+
+
+def read_deck_results(deck: Deck, settings: TdrSettings, since: float = 0.0,
+                      ) -> Tuple[List[TdrCurve], List[str], bool]:
+    """Curves found next to ``deck``; also the files read and whether the run is over."""
+    folder = os.path.dirname(deck.path)
+    curves: Dict[str, TdrCurve] = {}
+    files, done = [], False
+    shift = edge_time(settings)
+    for path in candidate_outputs(folder, since):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        done = done or listing_done(text)
+        cols = parse_print_tables(text)
+        hit = False
+        for probe, port in deck.probes.items():
+            if probe in cols and port not in curves:
+                t, v = cols[probe]
+                curves[port] = TdrCurve(deck.model, port, t - shift, v, deck.z0, "spice")
+                hit = True
+        if hit:
+            files.append(path)
+    if len(curves) == len(deck.probes):
+        done = True
+    order = list(deck.probes.values())
+    return sorted(curves.values(), key=lambda c: order.index(c.port)), files, done
+
+
+def load_deck_dir(work_dir: str) -> List[str]:
+    """Every tdr.sp under ``work_dir`` (to read results of an earlier run)."""
+    out = []
+    for root, _dirs, names in os.walk(work_dir):
+        if "tdr.sp" in names:
+            out.append(os.path.join(root, "tdr.sp"))
+    return sorted(out)
+
+
+def deck_from_file(path: str) -> Optional[Deck]:
+    """Rebuild a :class:`Deck` from the comments and probes of a written deck."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    m = re.search(r"^\* chanxt TDR: (.*), \d+ driven port", text, re.M)
+    z = re.search(r"source 1 V behind ([0-9.eE+-]+) ohm", text)
+    if not m or not z:
+        return None
+    probes = {}
+    for k, port in re.findall(r"^\* copy (\d+): step on (.*) \(port \d+\)$", text, re.M):
+        probes[f"tdr{k}"] = port
+    return Deck(path, m.group(1), probes, float(z.group(1)), text)
+
+
+# ----------------------------------------------------------------------
+# output
+# ----------------------------------------------------------------------
+
+
+def write_csv(curves: Sequence[TdrCurve], path: str) -> None:
+    """Long format: model, port, source, time_ps, volt, ohm."""
+    import csv
+
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["model", "port", "engine", "time_ps", "v_port", "impedance_ohm"])
+        for c in curves:
+            for t, v, z in zip(c.time, c.volt, c.ohm):
+                w.writerow([c.model, c.port, c.source, f"{t * 1e12:.4f}", f"{v:.6g}", f"{z:.4f}"])
+
+
+def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",
+               settings: Optional[TdrSettings] = None, max_points: int = 4000) -> None:
+    """A self-contained page: all ports overlaid, then one chart per port (models overlaid)."""
+    import json
+
+    from .export import WEB
+
+    data = []
+    for c in curves:
+        step = max(1, len(c.time) // max_points)
+        data.append({"model": c.model, "port": c.port, "src": c.source,
+                     "t": np.round(c.time[::step] * 1e9, 6).tolist(),
+                     "z": np.round(c.ohm[::step], 4).tolist()})
+    info = ""
+    if settings is not None:
+        info = (f"rise {settings.rise_ps:g} ps (10-90 %), other signal ports "
+                f"{'open' if settings.others == 'open' else 'at Z0'}, termination ports with "
+                "their loads; one port driven at a time")
+    with open(os.path.join(WEB, "plotly.min.js"), encoding="utf-8") as fh:
+        plotly = fh.read().replace("</script", "<\\/script")
+    page = _TDR_PAGE.replace("__TITLE__", title).replace("__INFO__", info)
+    page = page.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+    head, tail = page.split("__PLOTLY__")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(head + plotly + tail)
+
+
+_TDR_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>__TITLE__</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#fff;--fg:#1d2330;--muted:#5d6677;--line:#e3e6ec}
+@media (prefers-color-scheme: dark){:root{--bg:#15181e;--fg:#e6e9ef;--muted:#9aa3b2;--line:#2b303a}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+h1{font-size:18px;margin:0 0 4px} .muted{color:var(--muted)}
+#find{width:260px;max-width:100%;padding:4px 6px;margin:8px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
+.card{border:1px solid var(--line);border-radius:6px;padding:4px;min-height:300px}
+@media (max-width:480px){.grid{grid-template-columns:1fr}}
+</style>
+<script>__PLOTLY__</script></head><body>
+<h1>__TITLE__</h1><div class="muted">__INFO__</div>
+<input id="find" placeholder="filter ports (words, AND)">
+<div id="all" class="card" style="height:440px"></div>
+<div id="grid" class="grid" style="margin-top:12px"></div>
+<script>
+const D=__DATA__;
+const dark=matchMedia('(prefers-color-scheme: dark)').matches;
+const base={margin:{l:56,r:12,t:30,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',
+ font:{color:dark?'#e6e9ef':'#1d2330',size:11},xaxis:{title:'time (ns)',gridcolor:dark?'#2b303a':'#e3e6ec'},
+ yaxis:{title:'impedance (Ω)',gridcolor:dark?'#2b303a':'#e3e6ec'},legend:{font:{size:10}}};
+const models=[...new Set(D.map(d=>d.model))];
+const dash=['solid','dash','dot','dashdot','longdash'];
+function tr(d,name){return {x:d.t,y:d.z,type:'scattergl',mode:'lines',name:name,
+ line:{dash:dash[models.indexOf(d.model)%dash.length],width:1.4}};}
+function draw(){
+ const words=document.getElementById('find').value.toLowerCase().split(/\\s+/).filter(Boolean);
+ const sel=D.filter(d=>words.every(w=>(d.port+' '+d.model).toLowerCase().includes(w)));
+ Plotly.react('all',sel.map(d=>tr(d,models.length>1?d.port+' · '+d.model:d.port)),
+   Object.assign({},base,{title:{text:'all ports',font:{size:12}}}),{responsive:true});
+ const g=document.getElementById('grid'); g.innerHTML='';
+ const ports=[...new Set(sel.map(d=>d.port))];
+ const io=new IntersectionObserver(es=>es.forEach(e=>{const el=e.target;
+  if(e.isIntersecting&&!el.dataset.on){el.dataset.on=1;
+   Plotly.newPlot(el,sel.filter(d=>d.port===el.dataset.port).map(d=>tr(d,d.model+' ('+d.src+')')),
+   Object.assign({},base,{title:{text:el.dataset.port,font:{size:12}}}),{responsive:true});}
+  else if(!e.isIntersecting&&el.dataset.on){Plotly.purge(el);delete el.dataset.on;}}),{rootMargin:'400px'});
+ ports.forEach(p=>{const el=document.createElement('div');el.className='card';el.dataset.port=p;g.appendChild(el);io.observe(el);});
+}
+document.getElementById('find').addEventListener('input',draw);draw();
+</script></body></html>
+"""

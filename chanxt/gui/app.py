@@ -350,6 +350,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._build_term_tab(), "3 · Termination")
         self.tabs.addTab(self._build_select_tab(), "4 · Select")
         self.tabs.addTab(self._build_output_tab(), "5 · Output")
+        self.tdr_panel = TdrPanel(self)
+        self.tabs.addTab(self.tdr_panel, "6 · TDR")
         self.tabs.currentChanged.connect(self._on_tab)
         self._build_menu()
         self._sel_timer = QtCore.QTimer(self)
@@ -1181,6 +1183,8 @@ class MainWindow(QtWidgets.QMainWindow):
         elif index in (3, 4):
             if self.project.models and (self.analysis is None or self.stale):
                 self.compute()
+        elif index == 5:
+            self.tdr_panel.refresh()
 
     # ==================================================================
     # tab 4: select
@@ -1901,10 +1905,12 @@ class MainWindow(QtWidgets.QMainWindow):
         return [d for d, cb in self.split_checks.items() if cb.isChecked()]
 
     def _store_output_options(self) -> None:
+        self.tdr_panel.store()
         self.project.plot = {"split_by": self._split(), "freqs": self.edit_freqs.text().strip(),
                              "title": self.edit_title.text().strip()}
 
     def _restore_output_options(self) -> None:
+        self.tdr_panel.restore()
         plot = self.project.plot or {}
         for d, cb in self.split_checks.items():
             cb.setChecked(d in plot.get("split_by", ["metric"]))
@@ -1999,6 +2005,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_nets_tab()
         self._fill_dir_tab()
         self._fill_term_tab()
+        self.tdr_panel.refresh()
 
 
 # ======================================================================
@@ -2744,6 +2751,454 @@ class ConnectDialog(QtWidgets.QDialog):
         self.result_spec = spec
         self.report = report
         self.accept()
+
+
+class TdrPanel(QtWidgets.QWidget):
+    """Tab 6: TDR of chosen ports, one driven port at a time.
+
+    Built-in: an FFT of each port's reflection (no simulator).  SPICE: decks
+    with one copy of the channel per driven port, run with the site's
+    PrimeSim command; the window keeps watching for the listing because a
+    queue submit command returns long before the simulation ends.
+    """
+
+    def __init__(self, main: "MainWindow") -> None:
+        super().__init__(main)
+        from .. import tdr as tdr_mod
+
+        self.tdr = tdr_mod
+        self.main = main
+        self.curves: Dict[tuple, object] = {}  # (model, port, engine) -> TdrCurve
+        self._procs: List[object] = []
+        self._queue: List[object] = []
+        self._pending: List[tuple] = []  # (deck, launched at)
+        self._started = 0.0
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._poll)
+
+        lay = QtWidgets.QHBoxLayout(self)
+        left = QtWidgets.QVBoxLayout()
+        self.f_models = CheckList("Models", height=90)
+        left.addWidget(self.f_models)
+
+        box = QtWidgets.QGroupBox("Step")
+        g = QtWidgets.QFormLayout(box)
+        self.spin_rise = QtWidgets.QDoubleSpinBox()
+        self.spin_rise.setRange(1, 2000)
+        self.spin_rise.setSuffix(" ps")
+        self.spin_rise.setToolTip("10-90 % rise time of the step")
+        self.spin_stop = QtWidgets.QDoubleSpinBox()
+        self.spin_stop.setRange(0.05, 1000)
+        self.spin_stop.setDecimals(2)
+        self.spin_stop.setSuffix(" ns")
+        self.spin_z0 = QtWidgets.QDoubleSpinBox()
+        self.spin_z0.setRange(0, 1000)
+        self.spin_z0.setSuffix(" Ω")
+        self.spin_z0.setSpecialValueText("model Z0")
+        self.spin_z0.setToolTip("Source / reference impedance (0 = the file's Z0)")
+        self.combo_others = combo(["Z0 (matched)", "Open"], "z0", data=["z0", "open"])
+        g.addRow("Rise time (10-90 %)", self.spin_rise)
+        g.addRow("Show up to", self.spin_stop)
+        g.addRow("Source Z0", self.spin_z0)
+        g.addRow("Other signal ports", self.combo_others)
+        g.addRow(hint("Termination ports keep their loads (tab 3). Exactly one port is driven "
+                      "per run, so no crosstalk mixes into the reflection."))
+        left.addWidget(box)
+
+        box = QtWidgets.QGroupBox("Engine")
+        g = QtWidgets.QFormLayout(box)
+        self.combo_engine = combo([tdr_mod.ENGINE_LABELS[e] for e in tdr_mod.ENGINES], "builtin",
+                                  data=list(tdr_mod.ENGINES))
+        g.addRow(self.combo_engine)
+        row = QtWidgets.QHBoxLayout()
+        self.edit_dir = QtWidgets.QLineEdit()
+        self.edit_dir.setPlaceholderText("working directory for decks and results")
+        self.btn_dir = small_button("...")
+        row.addWidget(self.edit_dir)
+        row.addWidget(self.btn_dir)
+        g.addRow("Work dir", row)
+        self.edit_cmd = QtWidgets.QLineEdit()
+        self.edit_cmd.setToolTip("{deck}, {deck_abs}, {cpu} and {dir} are substituted")
+        g.addRow("Command", self.edit_cmd)
+        self.spin_cpu = QtWidgets.QSpinBox()
+        self.spin_cpu.setRange(1, 256)
+        g.addRow("CPU", self.spin_cpu)
+        self.spin_per = QtWidgets.QSpinBox()
+        self.spin_per.setRange(0, 10000)
+        self.spin_per.setSpecialValueText("all in one deck")
+        self.spin_per.setToolTip("Driven ports per deck. Each deck still gives every driven port "
+                                 "its own copy of the channel; more decks = more jobs in parallel.")
+        g.addRow("Ports per deck", self.spin_per)
+        self.spin_step = QtWidgets.QDoubleSpinBox()
+        self.spin_step.setRange(0.01, 100)
+        self.spin_step.setSuffix(" ps")
+        g.addRow(".tran step", self.spin_step)
+        self.edit_opts = QtWidgets.QPlainTextEdit()
+        self.edit_opts.setMaximumHeight(48)
+        g.addRow("Options", self.edit_opts)
+        self.spin_wait = QtWidgets.QDoubleSpinBox()
+        self.spin_wait.setRange(0, 100000)
+        self.spin_wait.setSuffix(" min")
+        self.spin_wait.setSpecialValueText("no limit")
+        g.addRow("Wait for result", self.spin_wait)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_decks = small_button("Write decks only")
+        self.btn_load = small_button("Read results in work dir",
+                                     "Read the listings of an earlier run (decks under the work dir)")
+        row.addWidget(self.btn_decks)
+        row.addWidget(self.btn_load)
+        g.addRow(row)
+        self.spice_box = box
+        left.addWidget(box)
+
+        row = QtWidgets.QHBoxLayout()
+        self.btn_run = QtWidgets.QPushButton("Run TDR")
+        self.btn_stop = QtWidgets.QPushButton("Stop waiting")
+        self.btn_stop.setEnabled(False)
+        row.addWidget(self.btn_run)
+        row.addWidget(self.btn_stop)
+        left.addLayout(row)
+        left.addStretch(1)
+        lw = QtWidgets.QWidget()
+        lw.setLayout(left)
+        lw.setMaximumWidth(400)
+        lay.addWidget(lw)
+
+        right = QtWidgets.QVBoxLayout()
+        right.addWidget(QtWidgets.QLabel("<b>Pick the ports to drive, then press Drive.</b>  "
+                                         "Each is stepped on its own."))
+        row = QtWidgets.QHBoxLayout()
+        self.btn_drive = QtWidgets.QPushButton("Drive")
+        self.btn_nodrive = QtWidgets.QPushButton("Don't drive")
+        row.addWidget(QtWidgets.QLabel("Selected ports ->"))
+        row.addWidget(self.btn_drive)
+        row.addWidget(self.btn_nodrive)
+        row.addSpacing(16)
+        self.combo_scen = QtWidgets.QComboBox()
+        self.btn_scen_in = small_button("Drive the IN ports of", "Mark every IN port of the scenario")
+        row.addWidget(self.btn_scen_in)
+        row.addWidget(self.combo_scen)
+        row.addStretch(1)
+        right.addLayout(row)
+        self.pick = PortPicker(["Driven"])
+        right.addWidget(self.pick, 3)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("<b>Results</b>"))
+        row.addStretch(1)
+        self.btn_html = small_button("Save HTML...")
+        self.btn_csv = small_button("Save CSV...")
+        self.btn_clear = small_button("Clear results")
+        for b in (self.btn_html, self.btn_csv, self.btn_clear):
+            row.addWidget(b)
+        right.addLayout(row)
+        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Model", "Port", "Engine", "Z min (Ω)", "Z max (Ω)",
+                                              "Z end (Ω)"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setColumnWidth(1, 200)
+        right.addWidget(self.table, 2)
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(130)
+        right.addWidget(self.log)
+        lay.addLayout(right, 1)
+
+        self.btn_dir.clicked.connect(self._browse)
+        self.combo_engine.currentIndexChanged.connect(lambda *_: self._engine_changed())
+        self.btn_drive.clicked.connect(lambda: self._drive(True))
+        self.btn_nodrive.clicked.connect(lambda: self._drive(False))
+        self.btn_scen_in.clicked.connect(self._drive_scenario)
+        self.btn_run.clicked.connect(self.run)
+        self.btn_stop.clicked.connect(lambda: self._finish("stopped waiting"))
+        self.btn_decks.clicked.connect(self.write_decks)
+        self.btn_load.clicked.connect(self.load_results)
+        self.btn_html.clicked.connect(self.save_html)
+        self.btn_csv.clicked.connect(self.save_csv)
+        self.btn_clear.clicked.connect(self.clear_results)
+        self.restore()
+
+    # -- settings <-> project -------------------------------------------
+
+    @property
+    def project(self):
+        return self.main.project
+
+    def settings(self):
+        st = self.tdr.TdrSettings.from_dict(self.project.tdr)
+        st.rise_ps = self.spin_rise.value()
+        st.stop_ns = self.spin_stop.value()
+        st.z0 = self.spin_z0.value()
+        st.others = combo_value(self.combo_others)
+        st.engine = combo_value(self.combo_engine)
+        st.work_dir = self.edit_dir.text().strip()
+        st.command = self.edit_cmd.text().strip() or self.tdr.DEFAULT_COMMAND
+        st.cpu = self.spin_cpu.value()
+        st.ports_per_deck = self.spin_per.value()
+        st.step_ps = self.spin_step.value()
+        st.options = self.edit_opts.toPlainText()
+        st.timeout_min = self.spin_wait.value()
+        if self.f_models.values():
+            st.models = self.f_models.checked()
+        return st
+
+    def store(self) -> None:
+        self.project.tdr = self.settings().to_dict()
+
+    def restore(self) -> None:
+        st = self.tdr.TdrSettings.from_dict(self.project.tdr)
+        self.spin_rise.setValue(st.rise_ps)
+        self.spin_stop.setValue(st.stop_ns)
+        self.spin_z0.setValue(st.z0)
+        set_combo(self.combo_others, st.others)
+        set_combo(self.combo_engine, st.engine)
+        self.edit_dir.setText(st.work_dir)
+        self.edit_cmd.setText(st.command)
+        self.spin_cpu.setValue(st.cpu)
+        self.spin_per.setValue(st.ports_per_deck)
+        self.spin_step.setValue(st.step_ps)
+        self.edit_opts.setPlainText(st.options)
+        self.spin_wait.setValue(st.timeout_min)
+        self._engine_changed()
+        self.refresh()
+
+    def _engine_changed(self) -> None:
+        spice = combo_value(self.combo_engine) == "spice"
+        for w in self.spice_box.findChildren(QtWidgets.QWidget):
+            if w is not self.combo_engine:
+                w.setEnabled(spice)
+
+    def refresh(self) -> None:
+        proj = self.project
+        st = self.tdr.TdrSettings.from_dict(proj.tdr)
+        models = [m.alias for m in proj.models if m.analyse and m.alias in self.main.networks]
+        keep = [m for m in st.models if m in models] if st.models else models
+        self.f_models.set_items(models, keep or models)
+        driven = set(st.ports)
+        rows = []
+        for port in proj.port_names():
+            net, side = proj.port_info(port)
+            on = port in driven
+            rows.append((port, net, side, ["drive" if on else ""], [TINT[DIR_IN] if on else None]))
+        self.pick.set_rows(rows)
+        cur = self.combo_scen.currentText()
+        self.combo_scen.clear()
+        self.combo_scen.addItems([s.name for s in proj.scenarios])
+        if cur:
+            self.combo_scen.setCurrentText(cur)
+
+    def _set_driven(self, ports) -> None:
+        st = self.settings()
+        st.ports = [p for p in self.project.port_names() if p in set(ports)]
+        self.project.tdr = st.to_dict()
+        self.refresh()
+        self.main._status(f"{len(st.ports)} port(s) will be driven")
+
+    def _drive(self, on: bool) -> None:
+        sel = set(self.pick.selected())
+        if not sel:
+            self.main._status("select some ports first (search + Enter, or Ctrl/Shift-click)")
+            return
+        cur = set(self.tdr.TdrSettings.from_dict(self.project.tdr).ports)
+        self._set_driven(cur | sel if on else cur - sel)
+
+    def _drive_scenario(self) -> None:
+        scen = self.project.scenario(self.combo_scen.currentText())
+        if scen is None:
+            return
+        cur = set(self.tdr.TdrSettings.from_dict(self.project.tdr).ports)
+        self._set_driven(cur | {p for p, d in scen.ports.items() if d == DIR_IN})
+
+    def _browse(self) -> None:
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "TDR working directory",
+                                                       self.edit_dir.text() or os.getcwd())
+        if d:
+            self.edit_dir.setText(d)
+
+    def _log(self, text: str) -> None:
+        self.log.appendPlainText(text)
+
+    # -- running ---------------------------------------------------------
+
+    def _ready(self):
+        st = self.settings()
+        self.project.tdr = st.to_dict()
+        if not st.ports:
+            self.main._warn("TDR", "Pick the ports to drive first (select them, press Drive).")
+            return None
+        if not st.models:
+            self.main._warn("TDR", "Tick at least one model.")
+            return None
+        return st
+
+    def run(self) -> None:
+        st = self._ready()
+        if st is None:
+            return
+        if st.engine == "builtin":
+            self.main._busy(True)
+            try:
+                curves = self.tdr.run_builtin(self.project, self.main.networks, st, st.models,
+                                              log=self._log)
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                self.main._busy(False)
+                self.main._warn("TDR failed", str(exc))
+                return
+            self.main._busy(False)
+            self._add(curves)
+            self._log(f"done: {len(curves)} curve(s)")
+            return
+        decks = self.write_decks()
+        if not decks:
+            return
+        self._queue = list(decks)
+        self._pending = []
+        self._started = __import__("time").time()
+        self.btn_run.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self._launch_next()
+        self._timer.start()
+
+    def write_decks(self):
+        st = self._ready()
+        if st is None:
+            return []
+        try:
+            decks = self.tdr.write_decks(self.project, self.main.networks, st, st.models,
+                                         log=self._log)
+        except (OSError, ValueError) as exc:
+            self.main._warn("TDR decks", str(exc))
+            return []
+        if not decks:
+            self.main._warn("TDR decks", "None of the driven ports is in the ticked models.")
+        return decks
+
+    def _launch_next(self) -> None:
+        import shlex
+        import time
+
+        if not self._queue:
+            return
+        deck = self._queue.pop(0)
+        st = self.settings()
+        folder = os.path.dirname(deck.path)
+        text = st.command.format(deck=os.path.basename(deck.path), deck_abs=deck.path,
+                                 cpu=st.cpu, dir=folder)
+        argv = shlex.split(text)
+        self._pending.append((deck, time.time()))
+        if not argv:
+            self._log("the run command is empty")
+            return
+        proc = QtCore.QProcess(self)
+        proc.setWorkingDirectory(folder)
+        proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda p=proc: self._log(bytes(p.readAllStandardOutput()).decode(errors="replace").rstrip()))
+        proc.finished.connect(lambda *_a, d=deck: (self._log(f"launcher exited: {d.path}"),
+                                                    self._launch_next()))
+        proc.errorOccurred.connect(lambda err, d=deck: self._log(f"cannot start {argv[0]!r} for {d.path}"))
+        self._procs.append(proc)
+        self._log(f"$ {text}   (in {folder})")
+        proc.start(argv[0], argv[1:])
+
+    def _poll(self) -> None:
+        import time
+
+        st = self.settings()
+        still = []
+        for deck, since in self._pending:
+            curves, files, done = self.tdr.read_deck_results(deck, st, since)
+            if done:
+                self._add(curves)
+                missing = len(deck.probes) - len(curves)
+                self._log(f"{deck.path}: {len(curves)} curve(s) from "
+                          f"{', '.join(os.path.basename(f) for f in files) or 'no listing'}"
+                          + (f" - {missing} probe(s) missing, check the listing" if missing else ""))
+            else:
+                still.append((deck, since))
+        self._pending = still
+        if not self._pending and not self._queue:
+            self._finish("all decks done")
+        elif st.timeout_min and time.time() - self._started > st.timeout_min * 60:
+            self._finish("gave up waiting")
+
+    def _finish(self, why: str) -> None:
+        self._timer.stop()
+        for deck, _ in self._pending:
+            self._log(f"no result yet for {deck.path} - 'Read results in work dir' reads it later")
+        self._pending, self._queue = [], []
+        self.btn_run.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self._log(why)
+
+    def load_results(self) -> None:
+        st = self.settings()
+        if not st.work_dir:
+            self.main._warn("TDR", "Set the work dir first.")
+            return
+        n = 0
+        for path in self.tdr.load_deck_dir(st.work_dir):
+            deck = self.tdr.deck_from_file(path)
+            if deck is None:
+                continue
+            curves, files, _ = self.tdr.read_deck_results(deck, st)
+            self._add(curves)
+            n += len(curves)
+            self._log(f"{path}: {len(curves)} of {len(deck.probes)} curve(s)")
+        self._log(f"read {n} curve(s)")
+
+    # -- results ---------------------------------------------------------
+
+    def _add(self, curves) -> None:
+        for c in curves:
+            self.curves[(c.model, c.port, c.source)] = c
+        self._fill_table()
+
+    def clear_results(self) -> None:
+        self.curves = {}
+        self._fill_table()
+
+    def _fill_table(self) -> None:
+        t = self.table
+        t.setSortingEnabled(False)
+        t.setRowCount(len(self.curves))
+        for r, c in enumerate(self.curves.values()):
+            lo, hi, end = c.summary(0.0)
+            t.setItem(r, 0, ro_item(c.model))
+            t.setItem(r, 1, ro_item(c.port))
+            t.setItem(r, 2, ro_item(c.source))
+            for col, v in ((3, lo), (4, hi), (5, end)):
+                t.setItem(r, col, NumItem(v))
+        t.setSortingEnabled(True)
+
+    def save_html(self, path: Optional[str] = None) -> None:
+        if not self.curves:
+            self.main._warn("TDR", "Run TDR first.")
+            return
+        if not path:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save TDR report",
+                                                            os.path.join(os.getcwd(), "tdr.html"),
+                                                            "HTML (*.html)")
+        if not path:
+            return
+        self.tdr.write_html(list(self.curves.values()), path, settings=self.settings())
+        self.main._status(f"saved {path}")
+
+    def save_csv(self, path: Optional[str] = None) -> None:
+        if not self.curves:
+            self.main._warn("TDR", "Run TDR first.")
+            return
+        if not path:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save TDR values",
+                                                            os.path.join(os.getcwd(), "tdr.csv"),
+                                                            "CSV (*.csv)")
+        if not path:
+            return
+        self.tdr.write_csv(list(self.curves.values()), path)
+        self.main._status(f"saved {path}")
 
 
 def main(argv=None) -> int:

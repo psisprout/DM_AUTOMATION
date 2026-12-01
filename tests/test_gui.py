@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+
+import numpy as np
 import re
 import sys
 import tempfile
@@ -418,6 +420,77 @@ class GuiTests(unittest.TestCase):
         dlg2 = ConnectDialog(w2, w2.project.models[2])
         self.assertEqual(len(dlg2.links), 3)
         self.assertEqual(dlg2.parts(), ["package", "brd"])
+
+    # -- TDR ---------------------------------------------------------------
+
+    def test_tdr_builtin_and_spice(self):
+        import time
+
+        from chanxt.touchstone import write_touchstone
+        from tests.test_tdr import two_lines
+
+        net = two_lines()
+        path = os.path.join(self.tmp.name, "lines.s4p")
+        write_touchstone(net, path)
+        w = self.w
+        w.add_model_files([path])
+        w.tabs.setCurrentIndex(5)
+        tp = w.tdr_panel
+        self.assertEqual(tp.f_models.values(), ["lines"])
+        self._pick(tp.pick, "_SoC")
+        tp._drive(True)
+        self.assertEqual(tp.settings().ports, ["A_SoC", "B_SoC"])
+        tp.spin_rise.setValue(20)
+        tp.spin_stop.setValue(1.0)
+        tp.run()
+        self.assertEqual(self.warnings, [])
+        self.assertEqual(tp.table.rowCount(), 2)
+        c = tp.curves[("lines", "A_SoC", "builtin")]
+        self.assertAlmostEqual(float(np.interp(100e-12, c.time, c.ohm)), 40.0, delta=1.0)
+        # SPICE path with a stand-in simulator that prints a matched (0.5 V) table
+        fake = os.path.join(self.tmp.name, "fakesim.py")
+        with open(fake, "w") as fh:
+            fh.write(FAKE_SIM)
+        set_combo(tp.combo_engine, "spice")
+        tp.edit_dir.setText(os.path.join(self.tmp.name, "run"))
+        tp.edit_cmd.setText(f"{sys.executable} {fake} {{deck}}")
+        tp.spin_per.setValue(1)
+        tp.run()
+        self.assertTrue(tp._timer.isActive())
+        t0 = time.time()
+        while tp._timer.isActive() and time.time() - t0 < 20:
+            self.app.processEvents()
+            time.sleep(0.05)
+        self.assertFalse(tp._timer.isActive())
+        self.assertIn(("lines", "B_SoC", "spice"), tp.curves)
+        s = tp.curves[("lines", "B_SoC", "spice")]
+        self.assertAlmostEqual(float(s.ohm[len(s.ohm) // 2]), 50.0, delta=0.01)
+        self.assertEqual(tp.table.rowCount(), 4)
+        out = os.path.join(self.tmp.name, "tdr.html")
+        tp.save_html(out)
+        self.assertTrue(os.path.getsize(out) > 1000)
+        # settings and driven ports are saved with the project
+        pj = os.path.join(self.tmp.name, "p.json")
+        w._save(pj)
+        with open(pj) as fh:
+            d = json.load(fh)
+        self.assertEqual(d["tdr"]["ports"], ["A_SoC", "B_SoC"])
+        self.assertEqual(d["tdr"]["engine"], "spice")
+        # an earlier run's listings can be read back
+        tp.clear_results()
+        tp.load_results()
+        self.assertEqual(tp.table.rowCount(), 2)
+
+
+FAKE_SIM = """import os, re, sys
+deck = open(sys.argv[1]).read()
+probes = re.findall(r"v\\((tdr\\d+)\\)", deck)
+rows = ["x", "", "  time  " + "  ".join("voltage" for _ in probes), "        " + "  ".join(probes)]
+for i in range(200):
+    rows.append("  %.3fp " % (i * 10.0) + " ".join("500.0000m" for _ in probes))
+rows += ["y", "  ***** job concluded"]
+open(os.path.splitext(sys.argv[1])[0] + ".lis", "w").write("\\n".join(rows) + "\\n")
+"""
 
 
 if __name__ == "__main__":
