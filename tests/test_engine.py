@@ -268,7 +268,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn("NC1", nets)
         self.assertIn("DQ0", nets)
 
-    def test_basic_items_index_the_right_entries(self):
+    def test_items_index_the_right_entries(self):
         # With POWER shorted and NC open the network differs from the raw file,
         # so rebuild without loads to compare against raw S directly.
         p = project_for({"A": self.net}, terms=[])
@@ -276,24 +276,25 @@ class AnalysisTests(unittest.TestCase):
         s2 = np.abs(self.net.s) ** 2
         i = self.idx
 
-        def db(x):
-            return 10 * np.log10(x)
+        def db(x):  # the tool floors curves at -300 dB
+            return np.maximum(10 * np.log10(np.maximum(x, 1e-300)), -300.0)
 
         checks = [
-            (Key("", "IL", "DRAM", "DQ3", "", "SoC"), s2[:, i["DQ3_DRAM"], i["DQ3_SoC"]]),
-            (Key("", "RL", "SoC", "DQ3"), s2[:, i["DQ3_SoC"], i["DQ3_SoC"]]),
-            (Key("", "NEXT", "SoC", "DQ3", "DQ2"), s2[:, i["DQ3_SoC"], i["DQ2_SoC"]]),
-            (Key("", "FEXT", "DRAM", "DQ3", "DQ2", "SoC"), s2[:, i["DQ3_DRAM"], i["DQ2_SoC"]]),
-            (Key("", "FEXT", "SoC", "DQ3", "DQ4", "DRAM"), s2[:, i["DQ3_SoC"], i["DQ4_DRAM"]]),
+            (Key("WRITE", "IL", "DRAM", "DQ3", "", "SoC"), s2[:, i["DQ3_DRAM"], i["DQ3_SoC"]]),
+            (Key("WRITE", "RL", "SoC", "DQ3"), s2[:, i["DQ3_SoC"], i["DQ3_SoC"]]),
+            (Key("WRITE", "XT", "DRAM", "DQ3", "DQ2", "SoC"), s2[:, i["DQ3_DRAM"], i["DQ2_SoC"]]),
+            (Key("WRITE", "XT", "DRAM", "DQ3", "RDQS0_t", "DRAM"),
+             s2[:, i["DQ3_DRAM"], i["RDQS0_t_DRAM"]]),
+            (Key("READ", "XT", "SoC", "DQ3", "CA0", "SoC"), s2[:, i["DQ3_SoC"], i["CA0_SoC"]]),
         ]
         for key, ref in checks:
             np.testing.assert_allclose(a.curve("A", key), db(ref), atol=1e-4, err_msg=str(key))
+        # WRITE PSXT of DQ3 at DRAM: every other net from where it is driven
         others = [n for n in fx.LP5_NETS if n != "DQ3"]  # VDDQ and NC1 are terminations
-        ps = sum(s2[:, i["DQ3_SoC"], i[f"{n}_SoC"]] for n in others)
-        np.testing.assert_allclose(a.curve("A", Key("", "PSNEXT", "SoC", "DQ3")), db(ps), atol=1e-4)
-        ps = sum(s2[:, i["DQ3_DRAM"], i[f"{n}_SoC"]] for n in others)
-        np.testing.assert_allclose(a.curve("A", Key("", "PSFEXT", "DRAM", "DQ3", "", "SoC")),
-                                   db(ps), atol=1e-4)
+        ps = sum(s2[:, i["DQ3_DRAM"], i[f"{n}_{'DRAM' if n.startswith('RDQS') else 'SoC'}"]]
+                 for n in others)
+        np.testing.assert_allclose(a.curve("A", Key("WRITE", "PSXT", "DRAM", "DQ3")), db(ps), atol=1e-4)
+        self.assertFalse([k for k in a.keys("A") if not k.scen])  # no scenario-free curves
 
     def test_scenarios_classify_next_and_fext_by_driver_location(self):
         a = self.a
@@ -325,12 +326,9 @@ class AnalysisTests(unittest.TestCase):
         np.testing.assert_allclose(p(Key("WRITE", "PSXT", "DRAM", "DQ3")), total, **tol)
         nxt = sum(p(k) for k in xts if a.xtype(k) == "NEXT")
         np.testing.assert_allclose(p(Key("WRITE", "PSXT_TYPE", "DRAM", "DQ3", "NEXT")), nxt, **tol)
-        # no scenario overrides: the scenario IL is the basic IL
-        np.testing.assert_allclose(a.curve("A", Key("WRITE", "IL", "DRAM", "DQ3", "", "SoC")),
-                                   a.curve("A", Key("", "IL", "DRAM", "DQ3", "", "SoC")), atol=1e-6)
 
     def test_value_at_interpolates_the_db_curve(self):
-        key = Key("", "IL", "DRAM", "DQ3", "", "SoC")
+        key = Key("WRITE", "IL", "DRAM", "DQ3", "", "SoC")
         f = self.net.freq
         c = self.a.curve("A", key)
         mid = (f[10] + f[11]) / 2
@@ -338,10 +336,10 @@ class AnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(self.a.value_at("A", key, f[10]), c[10], places=6)
         self.assertTrue(np.isnan(self.a.value_at("A", key, 1e12)))
         self.assertAlmostEqual(self.a.nyquist_hz(key), 4e9)
-        self.assertAlmostEqual(self.a.nyquist_hz(Key("", "RL", "SoC", "CA0")), 1e9)
+        self.assertAlmostEqual(self.a.nyquist_hz(Key("WRITE", "RL", "SoC", "CA0")), 1e9)
 
     def test_every_other_signal_net_is_an_aggressor(self):
-        aggr = {k.aggr for k in self.a.slot("A", "", "NEXT", "SoC", "DQ3")}
+        aggr = {k.aggr for k in self.a.slot("A", "WRITE", "XT", "DRAM", "DQ3")}
         self.assertEqual(aggr, set(fx.LP5_NETS) - {"DQ3"})
 
     def test_terminated_ports_need_no_side(self):
@@ -354,7 +352,7 @@ class AnalysisTests(unittest.TestCase):
                 pm.loc = ""  # a rail whose name carries no side
         a = Analysis(p, {"m": net}).build()
         self.assertFalse(any("no net" in m for m in a.messages), a.messages)
-        terms = a.models["m"].datasets[0].terms
+        terms = a._base_terms(a.models["m"])
         self.assertEqual([terms[i].type for i, pm in enumerate(spec.ports) if pm.net == "VDDQ"],
                          ["short", "short"])
 
@@ -382,13 +380,12 @@ class AnalysisTests(unittest.TestCase):
                                    a1.curve("m", Key("W", "IL", "DRAM", "DQ1", "", "SoC")), atol=1e-9)
         self.assertEqual({a1.xtype(k) for k in a1.slot("m", "W", "XT", "DRAM", "DQ1")}, {"FEXT"})
         self.assertEqual({a2.xtype(k) for k in a2.slot("m", "W", "XT", "DQ1_DRAM", "DQ1")}, {"XT"})
-        self.assertFalse([k for k in a2.keys("m") if k.kind in ("NEXT", "FEXT", "PSNEXT", "PSFEXT")])
         keys = run_filter(a2, FilterSpec(models=["m"], scens=["W"], kinds=["PSXT", "XT"], locs=[],
                                          a_mode="all"))
         self.assertEqual(len([k for k in keys if k.kind == "XT"]), 6)
 
     def test_labels(self):
-        self.assertEqual(label(Key("", "FEXT", "DRAM", "DQ3", "DQ2", "SoC")), "FEXT@DRAM | DQ3 ← DQ2@SoC")
+        self.assertEqual(label(Key("READ", "IL", "SoC", "DQ3", "", "DRAM")), "READ IL | DQ3 DRAM→SoC")
         self.assertEqual(label(Key("WRITE", "PSXT_TYPE", "DRAM", "DQ3", "NEXT")), "WRITE PSNEXT@DRAM | DQ3")
         self.assertEqual(self.a.label(Key("WRITE", "XT", "DRAM", "DQ3", "RDQS0_t", "DRAM")),
                          "WRITE XT@DRAM | DQ3 ← RDQS0_t (NEXT)")
@@ -414,14 +411,10 @@ class MultiDropTests(unittest.TestCase):
         cls.p = p
         cls.a = Analysis(p, {"md": cls.net}).build()
 
-    def test_basic_items_cover_every_drop(self):
-        keys = set(self.a.keys("md"))
-        self.assertIn(Key("", "IL", "DRAM0", "DQ1", "", "SoC"), keys)
-        self.assertIn(Key("", "IL", "DRAM1", "DQ1", "", "DRAM0"), keys)
-        self.assertIn(Key("", "PSFEXT", "DRAM1", "DQ1", "", "SoC"), keys)
-        self.assertIn(Key("", "PSFEXT", "DRAM1", "DQ1", "", "DRAM0"), keys)
-        self.assertEqual(self.a.label(Key("", "PSFEXT", "DRAM1", "DQ1", "", "SoC")),
-                         "PSFEXT@DRAM1←SoC | DQ1")
+    def test_multi_drop_labels(self):
+        key = Key("WR_BOTH", "XT", "DRAM1", "DQ1", "DQ0", "SoC")
+        self.assertIn(key, set(self.a.keys("md")))
+        self.assertEqual(self.a.label(key), "WR_BOTH XT@DRAM1 | DQ1 ← DQ0@SoC (FEXT)")
 
     def test_several_out_ports(self):
         keys = set(self.a.keys("md"))
@@ -538,10 +531,10 @@ class SelectTests(unittest.TestCase):
     def test_default_has_no_per_aggressor_curves(self):
         keys = run_filter(self.a, default_spec(self.a))
         self.assertTrue(keys)
-        self.assertFalse(any(k.kind in ("NEXT", "FEXT", "XT") for k in keys))
+        self.assertFalse(any(k.kind == "XT" for k in keys))
 
     def test_worst_k_threshold_and_patterns(self):
-        spec = self._spec(kinds=["NEXT"], locs=["SoC"], v_pattern="DQ3", a_mode="topk", a_k=2)
+        spec = self._spec(kinds=["XT"], scens=["WRITE"], v_pattern="DQ3", a_mode="topk", a_k=2)
         keys = run_filter(self.a, spec)
         self.assertEqual(len(keys), 2)
         self.assertEqual({k.aggr for k in keys}, {"DQ2", "DQ4"})
@@ -558,8 +551,8 @@ class SelectTests(unittest.TestCase):
     def test_manual_add_and_remove(self):
         spec = self._spec(kinds=["IL"], v_pattern="DQ0")
         keys = run_filter(self.a, spec)
-        self.assertEqual(len(keys), 3)  # basic + WRITE + READ
-        extra = Key("", "FEXT", "DRAM", "DQ0", "DQ1", "SoC")
+        self.assertEqual(len(keys), 2)  # WRITE + READ
+        extra = Key("WRITE", "XT", "DRAM", "DQ0", "DQ1", "SoC")
         spec.add_key(extra)
         spec.remove_key(keys[0])
         out = run_filter(self.a, spec)
@@ -569,10 +562,10 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(run_filter(self.a, again), out)
 
     def test_matrix_and_breakdown(self):
-        mx = matrix(self.a, "revA", "", "NEXT", "SoC")
-        self.assertEqual(len(mx.victims), len(fx.LP5_NETS))
+        mx = matrix(self.a, "revA", "READ", "XT", "SoC")
+        self.assertEqual(len(mx.victims), 11)  # received at SoC in READ: DQ0-7, DMI0, RDQS0_t/c
         r, c = mx.victims.index("DQ3"), mx.aggressors.index("DQ2")
-        self.assertEqual(mx.keys[r][c], Key("", "NEXT", "SoC", "DQ3", "DQ2"))
+        self.assertEqual(mx.keys[r][c], Key("READ", "XT", "SoC", "DQ3", "DQ2", "DRAM"))
         self.assertIsNone(mx.keys[r][mx.aggressors.index("DQ3")])
         rows, total, f = breakdown(self.a, "revA", "WRITE", "DQ3", "DRAM")
         self.assertAlmostEqual(sum(x.share for x in rows), 1.0, places=9)
@@ -595,7 +588,7 @@ class ExportTests(unittest.TestCase):
         cls.p = p
         cls.a = Analysis(p, {m.alias: read_touchstone(m.path) for m in p.models}).build()
         cls.keys = run_filter(cls.a, FilterSpec(
-            models=["revA", "revB"], scens=["", "WRITE"], kinds=["IL", "PSXT"], locs=["SoC", "DRAM"],
+            models=["revA", "revB"], scens=["WRITE", "READ"], kinds=["IL", "PSXT"], locs=["SoC", "DRAM"],
             v_pattern="DQ[0-1]"))
 
     @classmethod
@@ -624,7 +617,7 @@ class ExportTests(unittest.TestCase):
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))
         self.assertEqual([x["alias"] for x in data["models"]], ["revA", "revB"])
-        self.assertEqual(len(data["panels"]), 6)  # (IL, WRITE IL, WRITE PSXT) x 2 models
+        self.assertEqual(len(data["panels"]), 8)  # (IL, PSXT) x (WRITE, READ) x 2 models
         traces = sum(len(p["traces"]) for p in data["panels"])
         self.assertEqual(traces, 2 * len(self.keys))
         first = data["panels"][0]["traces"][0]

@@ -68,8 +68,8 @@ def default_spec(analysis: Analysis) -> FilterSpec:
     proj = analysis.project
     return FilterSpec(
         models=list(analysis.models),
-        scens=[""] + [s.name for s in proj.scenarios],
-        kinds=["IL", "RL", "PSNEXT", "PSFEXT", "PSXT"],
+        scens=[s.name for s in proj.scenarios],
+        kinds=["IL", "RL", "PSXT"],
         locs=list(proj.locations),
     )
 
@@ -79,7 +79,7 @@ def net_sort_key(analysis: Analysis):
 
 
 _KIND_ORDER = {k: i for i, k in enumerate(
-    ("IL", "RL", "PSNEXT", "PSFEXT", "PSXT", "PSXT_TYPE", "NEXT", "FEXT", "XT"))}
+    ("IL", "RL", "PSXT", "PSXT_TYPE", "XT"))}
 
 
 def sort_keys(analysis: Analysis, keys) -> List[Key]:

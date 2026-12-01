@@ -2,9 +2,8 @@
 
 ## chanxt - 채널 S-파라미터 IL / RL / NEXT / FEXT / Power-sum 크로스톡 분석
 
-채널 모델(`.sNp`)을 읽어서 모든 net의 IL, RL, NEXT, FEXT, PSNEXT, PSFEXT를 계산합니다.
-그리고 사용자가 정한 **시나리오(IN/OUT 방향)** 기준으로 victim 리시버에서의 power-sum
-크로스톡과 aggressor별 기여도를 계산합니다. 보고 싶은 곡선만 골라서 HTML 그래프로 보거나,
+채널 모델(`.sNp`)을 읽어서, 사용자가 정한 **시나리오(포트별 IN/OUT)** 기준으로 IL, RL,
+victim 리시버에서의 power-sum 크로스톡(PSXT)과 aggressor별 기여도(XT, NEXT/FEXT 구분)를 계산합니다. 보고 싶은 곡선만 골라서 HTML 그래프로 보거나,
 특정 주파수 값을 CSV로 뽑을 수 있습니다.
 
 ```
@@ -37,7 +36,7 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 * 사용자는 **IN/OUT만** 정하면 됩니다. 계산(`S(victim OUT, aggressor IN)`의 power sum)에는 다른 정보가 필요 없고,
   시나리오마다 IN/OUT을 바꾸면 그대로 반영됩니다.
 * 이름에 `_SoC` / `_DRAM` 같은 끝 토큰이 있으면 툴이 뒤에서 읽어서 각 기여분에 **NEXT**(같은 쪽 끝) / **FEXT**(반대쪽 끝) 라벨을 붙입니다.
-  없으면 라벨만 **XT**로 나오고 값은 같습니다. 이 경우 시나리오와 무관한 기본 NEXT/FEXT/PSNEXT/PSFEXT 지표만 빠집니다.
+  없으면 라벨만 **XT**로 나오고 값은 같습니다(PSNEXT/PSFEXT 몫 구분만 빠집니다).
 * 끝 토큰은 SoC/DRAM이 아니어도 됩니다(`U1`, `U1100` …). 툴은 같은지 다른지만 비교합니다.
   이름에 핀 번호 같은 토큰이 섞여 있어도(`U1_A3_DQ0`, `DQ0_U1100_B7`, `A3_DQ0.U1`) 자동으로 찾습니다.
   몇 가지 값이 반복되는 토큰은 끝(refdes)으로 보고, 포트마다 바뀌는 토큰은 핀으로 보고 버립니다.
@@ -77,7 +76,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 **4 · Select** - 곡선을 하나씩 고르지 않고 **조건으로** 고릅니다.
 
-* 차원별 체크: 모델 × 시나리오(basic 포함) × 지표 × 관측 위치,
+* 차원별 체크: 모델 × 시나리오 × 지표 × 관측 위치,
   그리고 victim 이름(glob `DQ[0-3]`, `RDQS*` 또는 `re:정규식`).
 * 개별 aggressor 곡선(NEXT, FEXT, 시나리오 XT)은 수가 많으므로 아래 방식으로 줄입니다.
   * victim마다 **최악 K개**
@@ -110,22 +109,18 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 ### 지표 정의
 
-`@X`는 victim을 위치 X의 포트에서 본 값, `←`는 aggressor, `@Y`는 aggressor가 구동되는 위치입니다.
+모든 지표는 시나리오별입니다. `@X`는 victim을 그 OUT 포트(위치 X)에서 본 값, `←`는 aggressor입니다.
 
 | 이름 | 정의 |
 |---|---|
-| `IL \| DQ3 SoC→DRAM` | S(DQ3@DRAM, DQ3@SoC) |
-| `RL@SoC \| DQ3` | S(DQ3@SoC, DQ3@SoC) |
-| `NEXT@SoC \| DQ3 ← DQ2` | S(DQ3@SoC, DQ2@SoC) |
-| `FEXT@DRAM \| DQ3 ← DQ2@SoC` | S(DQ3@DRAM, DQ2@SoC) |
-| `PSNEXT@SoC \| DQ3` | 10·log10 Σ\|NEXT\|² (범위 안 aggressor) |
-| `PSFEXT@DRAM \| DQ3` | 10·log10 Σ\|FEXT\|² (위치가 3개 이상이면 `PSFEXT@DRAM1←SoC`처럼 구동 위치별) |
-| `WRITE XT@DRAM \| DQ3 ← RDQS0_t (NEXT)` | S(DQ3_OUT, RDQS0_t_IN): aggressor IN이 victim OUT과 같은 위치면 NEXT, 아니면 FEXT |
-| `WRITE PSXT@DRAM \| DQ3` | 시나리오 기여도 전체의 power sum |
-| `WRITE PSNEXT@DRAM \| DQ3`, `WRITE PSFEXT@…` | 그중 NEXT 부분, FEXT 부분 |
-| `WRITE IL \| DQ3 SoC→DRAM`, `WRITE RL@…` | 시나리오 터미네이션 기준 IN→OUT IL, IN/OUT 포트 RL |
+| `READ IL \| DQ3 DRAM→SoC` | S(DQ3 OUT, DQ3 IN) |
+| `READ RL@SoC \| DQ3` | IN 포트와 OUT 포트 각각의 반사 |
+| `READ XT@SoC \| DQ3 ← CA0 (NEXT)` | S(DQ3 OUT, CA0 IN): aggressor IN이 victim OUT과 같은 쪽 끝이면 NEXT, 반대쪽이면 FEXT |
+| `READ PSXT@SoC \| DQ3` | victim OUT에 들어오는 모든 XT의 power sum = 토탈 크로스톡 |
+| `READ PSNEXT@SoC \| DQ3`, `READ PSFEXT@SoC \| DQ3` | 그중 NEXT 몫, FEXT 몫 |
 
-기본 지표는 **양쪽(모든 위치) 기준**을 다 계산합니다. 차동 신호(`_t/_c`)는 각각 single-ended net으로 다룹니다.
+IN/OUT이 아닌 포트(Quiet net, multi-drop의 idle drop)는 계산에서 정한 부하로 종단됩니다.
+차동 신호(`_t/_c`)는 각각 single-ended net으로 다룹니다.
 
 ### CLI
 

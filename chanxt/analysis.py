@@ -4,18 +4,9 @@ Every curve the tool can show is an *item*, identified by a model-independent
 :class:`Key`, so the same item in two models (revA, revB) is overlaid and
 compared by key.
 
-Basic items use the project-wide terminations and look at every signal port:
-
-* ``IL``      S(net@obs, net@src)                         per pair of a net's ports
-* ``RL``      S(net@obs, net@obs)
-* ``NEXT``    S(v@obs, a@obs)                              aggressor port at the same location
-* ``FEXT``    S(v@obs, a@src), src != obs
-* ``PSNEXT``  power sum of NEXT over the aggressors in scope
-* ``PSFEXT``  power sum of FEXT from aggressors driven at ``src``
-
 Only signal nets are analysed; termination nets' ports are loaded first.
 
-Scenario items use the scenario's IN/OUT choice per signal net.  For a victim
+Every item belongs to a scenario and uses its IN/OUT choice per signal net.  For a victim
 observed at one of its OUT ports, aggressor ``a`` contributes
 ``S(v_OUT, a_IN)``: NEXT when ``a_IN`` sits at the victim's OUT location,
 FEXT otherwise.  A signal net's ports that are neither IN nor OUT (the idle
@@ -40,22 +31,16 @@ from .terminate import load_gamma, reduce_power
 from .touchstone import Network
 from .units import natural_key
 
-BASIC_KINDS = ("IL", "RL", "NEXT", "FEXT", "PSNEXT", "PSFEXT")
-SCENARIO_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT")
-ALL_KINDS = ("IL", "RL", "NEXT", "FEXT", "PSNEXT", "PSFEXT", "PSXT", "PSXT_TYPE", "XT")
+ALL_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT")
 KIND_LABELS = {
-    "IL": "IL",
-    "RL": "RL",
-    "NEXT": "NEXT (each aggressor)",
-    "FEXT": "FEXT (each aggressor)",
-    "PSNEXT": "PSNEXT",
-    "PSFEXT": "PSFEXT",
-    "PSXT": "Scenario PSXT (total)",
-    "PSXT_TYPE": "Scenario PSXT, NEXT / FEXT part",
-    "XT": "Scenario XT (each aggressor)",
+    "IL": "IL (IN -> OUT)",
+    "RL": "RL (IN and OUT ports)",
+    "PSXT": "PSXT - total crosstalk",
+    "PSXT_TYPE": "PSNEXT / PSFEXT part of PSXT",
+    "XT": "XT - each aggressor",
 }
 #: kinds with one curve per aggressor - the ones that need aggressor filtering
-PER_AGGRESSOR = ("NEXT", "FEXT", "XT")
+PER_AGGRESSOR = ("XT",)
 FLOOR_DB = -300.0
 
 
@@ -144,10 +129,6 @@ class Analysis:
             md = ModelData(alias=spec.alias, network=net, ports=self._ports(spec, net))
             self.models[spec.alias] = md
             self._sig_cache[spec.alias] = {}
-            if progress:
-                progress(f"{spec.alias}: basic metrics")
-            ds = self._dataset(md, self._base_terms(md))
-            self._basic_items(md, ds)
             for scen in proj.scenarios:
                 if progress:
                     progress(f"{spec.alias}: scenario {scen.name}")
@@ -244,39 +225,6 @@ class Analysis:
     def _add(self, md: ModelData, key: Key, item: Item) -> None:
         md.items[key] = item
         md.slots.setdefault((key.scen, key.kind, key.obs, key.victim), []).append(key)
-
-    # -- basic ----------------------------------------------------------
-
-    def _basic_items(self, md: ModelData, ds: int) -> None:
-        nets = self._signal_nets(md, ds)
-        for v, vports in nets.items():
-            locs = list(vports)
-            for x in locs:
-                self._add(md, Key("", "RL", x, v), Item(ds, vports[x], (vports[x],)))
-            for i, x in enumerate(locs):
-                for y in locs[i + 1 :]:
-                    self._add(md, Key("", "IL", y, v, "", x), Item(ds, vports[y], (vports[x],)))
-            for x, kx in vports.items():
-                if not self.side_known(x):
-                    continue  # NEXT / FEXT need sides; scenario XT does not
-                next_cols: List[int] = []
-                fext: Dict[str, List[int]] = {}
-                for a, aports in nets.items():
-                    if not self.in_scope(v, a):
-                        continue
-                    for y, ky in aports.items():
-                        if not self.side_known(y):
-                            continue
-                        if y == x:
-                            self._add(md, Key("", "NEXT", x, v, a), Item(ds, kx, (ky,), "NEXT"))
-                            next_cols.append(ky)
-                        else:
-                            self._add(md, Key("", "FEXT", x, v, a, y), Item(ds, kx, (ky,), "FEXT"))
-                            fext.setdefault(y, []).append(ky)
-                if next_cols:
-                    self._add(md, Key("", "PSNEXT", x, v), Item(ds, kx, tuple(next_cols), "NEXT"))
-                for y in sorted(fext, key=self._loc_order):
-                    self._add(md, Key("", "PSFEXT", x, v, "", y), Item(ds, kx, tuple(fext[y]), "FEXT"))
 
     # -- scenarios -------------------------------------------------------
 
@@ -431,14 +379,6 @@ def label(key: Key, multi_loc: bool = False, xtype: str = "") -> str:
         return f"{s}IL | {v} {key.src}→{key.obs}"
     if k == "RL":
         return f"{s}RL@{key.obs} | {v}"
-    if k == "NEXT":
-        return f"NEXT@{key.obs} | {v} ← {a}"
-    if k == "FEXT":
-        return f"FEXT@{key.obs} | {v} ← {a}@{key.src}"
-    if k == "PSNEXT":
-        return f"PSNEXT@{key.obs} | {v}"
-    if k == "PSFEXT":
-        return f"PSFEXT@{key.obs}" + (f"←{key.src}" if multi_loc else "") + f" | {v}"
     if k == "XT":
         at = f"@{key.src}" if multi_loc else ""
         return f"{s}XT@{key.obs} | {v} ← {a}{at} ({xtype})" if xtype else f"{s}XT@{key.obs} | {v} ← {a}{at}"

@@ -1121,7 +1121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(self.edit_vpat, 1)
         lay.addLayout(row)
 
-        box = QtWidgets.QGroupBox("Aggressors - for NEXT / FEXT / scenario XT (per-aggressor curves)")
+        box = QtWidgets.QGroupBox("Aggressors - for XT (one curve per aggressor)")
         h = QtWidgets.QHBoxLayout(box)
         v = QtWidgets.QVBoxLayout()
         self.combo_amode = combo([A_MODE_LABELS[m] for m in A_MODES], "topk", data=list(A_MODES))
@@ -1224,8 +1224,8 @@ class MainWindow(QtWidgets.QMainWindow):
             s.setRange(-300, 50)
             s.setValue(val)
             s.setSuffix(" dB")
-        for label, wid in (("Model", self.mx_model), ("Scenario", self.mx_scen), ("Kind", self.mx_kind),
-                           ("Observed at", self.mx_obs), ("Driven at", self.mx_src),
+        for label, wid in (("Model", self.mx_model), ("Scenario", self.mx_scen),
+                           ("Observed at", self.mx_obs),
                            ("White", self.mx_lo), ("Red", self.mx_hi)):
             row.addWidget(QtWidgets.QLabel(label))
             row.addWidget(wid)
@@ -1318,7 +1318,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a, proj = self.analysis, self.project
         return {
             "models": (list(a.models), None),
-            "scens": ([""] + [s.name for s in proj.scenarios], {"": "(basic)"}),
+            "scens": ([s.name for s in proj.scenarios], None),
             "kinds": (list(ALL_KINDS), KIND_LABELS),
             "locs": (list(proj.locations), None),
         }
@@ -1486,7 +1486,6 @@ class MainWindow(QtWidgets.QMainWindow):
         set_combo(self.mx_model, cur_model)
         cur = self.mx_scen.currentData()
         self.mx_scen.clear()
-        self.mx_scen.addItem("(basic)", "")
         for s in self.project.scenarios:
             self.mx_scen.addItem(s.name, s.name)
         if cur is not None:
@@ -1498,14 +1497,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._loading:
             return
         self._loading = True
-        scen = self.mx_scen.currentData() or ""
         kind = self.mx_kind.currentText()
         self.mx_kind.clear()
-        self.mx_kind.addItems(["XT"] if scen else ["NEXT", "FEXT"])
+        self.mx_kind.addItems(["XT"])
         set_combo(self.mx_kind, kind)
         obs = self.mx_obs.currentText()
         self.mx_obs.clear()
-        self.mx_obs.addItems(self.project.locations)
+        scen = self.mx_scen.currentData() or ""
+        have = {k.obs for k in self.analysis.keys(self.mx_model.currentText())
+                if k.scen == scen and k.kind == "XT"} if self.analysis else set()
+        locs = self.project.locations
+        self.mx_obs.addItems(sorted(have, key=lambda x: (locs.index(x) if x in locs else len(locs), x)))
         set_combo(self.mx_obs, obs)
         self._loading = False
         self._mx_obs_changed()

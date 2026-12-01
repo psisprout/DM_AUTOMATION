@@ -199,14 +199,15 @@ class GuiTests(unittest.TestCase):
         w.apply_filter()
         n0 = len(w.selected)
         self.assertGreater(n0, 0)
-        self.assertFalse(any(k.kind in ("NEXT", "FEXT", "XT") for k in w.selected))
+        self.assertFalse(any(k.kind == "XT" for k in w.selected))
+        self.assertFalse(any(not k.scen for k in w.selected))  # scenario curves only
 
-        # facets: add per-aggressor NEXT with worst-2, victims DQ3 only
-        w.f_kinds.set_checked(["NEXT"])
+        # facets: per-aggressor XT, worst-2, victims DQ3 only
+        w.f_kinds.set_checked(["XT"])
         w.edit_vpat.setText("DQ3")
         w.spin_k.setValue(2)
         w.apply_filter()
-        self.assertEqual({(k.kind, k.obs) for k in w.selected}, {("NEXT", "SoC"), ("NEXT", "DRAM")})
+        self.assertEqual({(k.scen, k.obs) for k in w.selected}, {("READ", "SoC"), ("WRITE", "DRAM")})
         self.assertEqual(len(w.selected), 4)
         self.assertEqual(w.table_preview.rowCount(), 4)
 
@@ -221,6 +222,8 @@ class GuiTests(unittest.TestCase):
         # matrix: tick a cell, toggle a row
         w.sel_tabs.setCurrentIndex(1)
         w.mx_model.setCurrentIndex(0)
+        set_combo(w.mx_scen, "WRITE")
+        set_combo(w.mx_obs, "DRAM")  # WRITE victims DQ/DM are received at DRAM
         w.draw_matrix()
         mx = w._matrix
         r, c = mx.victims.index("DQ0"), mx.aggressors.index("DQ7")
@@ -259,7 +262,7 @@ class GuiTests(unittest.TestCase):
         data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
                                     page, re.S).group(1))
         self.assertEqual([m["alias"] for m in data["models"]], ["lp5_revA", "lp5_revB"])
-        self.assertIn("NEXT · lp5_revA", [p["title"] for p in data["panels"]])
+        self.assertIn("WRITE XT · lp5_revA", [p["title"] for p in data["panels"]])
 
         # save, reopen: the selection comes back
         proj = os.path.join(self.tmp.name, "p.json")
