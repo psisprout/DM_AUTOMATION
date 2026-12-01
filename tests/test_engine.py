@@ -29,6 +29,7 @@ from chanxt.project import (  # noqa: E402
     TermRule,
     apply_lp5x_preset,
     auto_name_rule,
+    auto_regex,
     default_scenario,
     is_untouched_default,
     refresh_auto_scenarios,
@@ -223,6 +224,27 @@ class NamingTests(unittest.TestCase):
         self.assertEqual((maps[0].net, maps[0].loc), ("DQ0", "SoC"))
         self.assertEqual((maps[5].net, maps[5].loc), ("DQ1", "DRAM"))
         self.assertEqual(auto_name_rule([f"P{i}" for i in range(1, 9)]), "NET")
+
+    def test_side_found_among_pin_tokens(self):
+        """A repeated token is the side wherever it sits; a changing pin token is dropped."""
+        layouts = {
+            "<side>_<pin>_<net>": [f"U1_A{i}_DQ{i}" for i in range(6)] + ["U1_C1_WCK0_t"]
+            + [f"U1100_B{i + 3}_DQ{i}" for i in range(6)] + ["U1100_D2_WCK0_t"],
+            "<net>_<side>_<pin>": [f"DQ{i}_U1_A{i}" for i in range(6)]
+            + [f"DQ{i}_U1100_B{i}" for i in range(6)],
+            "<pin>_<net>_<side>": [f"A{i}_DQ{i}.U1" for i in range(6)]
+            + [f"B{i}_DQ{i}.U1100" for i in range(6)],
+            "<net>_<side>": [f"WCK{i}_t_U{s}" for s in (1, 2, 3) for i in range(4)],
+        }
+        for want, names in layouts.items():
+            found, regex = auto_regex(names)
+            self.assertEqual(found, want)
+            maps = parse_names(names, regex, {})
+            self.assertEqual({m.loc for m in maps} - {"U1", "U1100", "U2", "U3"}, set(), want)
+            self.assertTrue(all(m.net.startswith(("DQ", "WCK")) for m in maps), want)
+        maps = parse_names(layouts["<side>_<pin>_<net>"], auto_regex(layouts["<side>_<pin>_<net>"])[1], {})
+        self.assertEqual((maps[6].net, maps[6].loc), ("WCK0_t", "U1"))
+        self.assertEqual(auto_regex([f"P{i}" for i in range(1, 9)])[0], "<net> only")
 
     def test_positional_helpers(self):
         self.assertEqual(positional_locations(4, "halves", "A", "B"), ["A", "A", "B", "B"])

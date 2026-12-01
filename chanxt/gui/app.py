@@ -37,7 +37,7 @@ from ..project import (
     Scenario,
     TermRule,
     apply_lp5x_preset,
-    auto_name_rule,
+    auto_regex,
     default_scenario,
     positional_locations,
     positional_nets,
@@ -2086,13 +2086,15 @@ class PortMapDialog(QtWidgets.QDialog):
             return
         net = self.main.networks.get(spec.alias)
         set_combo(self.combo_rule, spec.name_rule)
-        rule = spec.name_rule
         self.combo_rule.setItemText(0, "Auto-detect")
-        if rule == "auto" and net is not None:
-            rule = auto_name_rule(net.port_names)
-            self.combo_rule.setItemText(0, f"Auto-detect (found {rule})")
-        self.edit_regex.setText(spec.name_regex if spec.name_rule == "custom"
-                                else NAME_RULES.get(rule, ""))
+        if spec.name_rule == "custom":
+            regex = spec.name_regex
+        elif spec.name_rule == "auto" and net is not None:
+            found, regex = auto_regex(net.port_names)
+            self.combo_rule.setItemText(0, f"Auto-detect (found {found})")
+        else:
+            regex = NAME_RULES.get(spec.name_rule, "")
+        self.edit_regex.setText(regex)
         self.edit_regex.setReadOnly(spec.name_rule != "custom")
         self.lbl_info.setText(net.describe() if net else "file not loaded")
         names = net.port_names if net else [f"P{i + 1}" for i in range(len(spec.ports))]

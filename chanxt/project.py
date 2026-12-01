@@ -487,33 +487,68 @@ def parse_names(names: list[str], regex: str, loc_alias: Dict[str, str]) -> list
     return out
 
 
-def auto_name_rule(names: list[str]) -> str:
-    """Guess which of NET_LOC / LOC_NET / NET describes these port names.
+_TOK = r"[^_.:@]+"
+_SEP = r"[_.:@]"
 
-    A location token repeats across many ports (a handful of distinct values,
-    each owned by several ports) while net tokens do not.  Pick the split with
-    the fewest distinct locations, provided it pairs ports up into nets.
+#: where the side token and an optional throw-away token (a pin number such
+#: as A3) sit: tokens taken off the front and off the back of the name
+_LAYOUTS = [  # on a tie the earlier layout wins: a trailing side is the most common
+    ("", ".side"), ("side.", ""),
+    ("side.pin", ""), ("pin.side", ""), ("", ".pin.side"), ("", ".side.pin"),
+    ("side", ".pin"), ("pin", ".side"),
+]
+
+
+def _layout_regex(front: str, back: str) -> str:
+    def part(role: str) -> str:
+        return f"(?P<loc>{_TOK})" if role == "side" else _TOK
+
+    head = "".join(part(r) + _SEP for r in front.split(".") if r)
+    tail = "".join(_SEP + part(r) for r in back.split(".") if r)
+    return f"^{head}(?P<net>.+){tail}$"
+
+
+def auto_regex(names: list[str]) -> Tuple[str, str]:
+    """Find where the side sits in these port names; return (description, regex).
+
+    The side token repeats: a handful of values (U1, U1100, SoC ...) each owned
+    by many ports.  A pin token (A3, B7) changes from port to port and is
+    dropped.  Every layout of side + optional pin at the front or back of the
+    name is tried, and the one that pairs the most ports into nets with two or
+    more sides wins; ties go to the simpler layout.
     """
-    best, best_score = "NET", None
     n = len(names)
-    for rule in ("NET_LOC", "LOC_NET"):
-        maps = parse_names(names, NAME_RULES[rule], {})
-        locs = [m.loc for m in maps if m.loc]
-        if len(locs) < n:  # some names did not split
+    best, best_score = ("<net> only", NAME_RULES["NET"]), None
+    for front, back in _LAYOUTS:
+        regex = _layout_regex(front, back)
+        maps = parse_names(names, regex, {})
+        sides = {m.loc for m in maps if m.loc}
+        if len(sides) < 2 or len(sides) > max(2, n // 3):
             continue
-        distinct = set(locs)
-        if len(distinct) < 2 or len(distinct) > max(2, n // 3):
-            continue
-        nets: Dict[str, int] = {}
+        by_net: Dict[str, List[str]] = {}
         for m in maps:
-            nets[m.net] = nets.get(m.net, 0) + 1
-        paired = sum(1 for c in nets.values() if c >= 2) / max(1, len(nets))
-        if paired < 0.5:
+            if m.loc:
+                by_net.setdefault(m.net, []).append(m.loc)
+        paired = sum(len(v) for v in by_net.values() if len(set(v)) >= 2)
+        dupes = sum(len(v) - len(set(v)) for v in by_net.values())
+        if paired == 0:
             continue
-        score = (len(distinct), -paired)
-        if best_score is None or score < best_score:
-            best, best_score = rule, score
+        used = len([r for r in (front + "." + back).split(".") if r])
+        score = (paired - dupes, -used, -len(sides))
+        if best_score is None or score > best_score:
+            parts = [f"<{r}>" for r in front.split(".") if r] + ["<net>"] + \
+                    [f"<{r}>" for r in back.split(".") if r]
+            best, best_score = ("_".join(parts), regex), score
     return best
+
+
+def auto_name_rule(names: list[str]) -> str:
+    """The NAME_RULES key matching :func:`auto_regex`, or "custom" for other layouts."""
+    _, regex = auto_regex(names)
+    for key, rx in NAME_RULES.items():
+        if rx == regex:
+            return key
+    return "custom"
 
 
 def regex_for(model: ModelSpec) -> str:

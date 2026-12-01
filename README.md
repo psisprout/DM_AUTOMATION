@@ -38,7 +38,12 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
   시나리오마다 IN/OUT을 바꾸면 그대로 반영됩니다.
 * 이름에 `_SoC` / `_DRAM` 같은 끝 토큰이 있으면 툴이 뒤에서 읽어서 각 기여분에 **NEXT**(같은 쪽 끝) / **FEXT**(반대쪽 끝) 라벨을 붙입니다.
   없으면 라벨만 **XT**로 나오고 값은 같습니다. 이 경우 시나리오와 무관한 기본 NEXT/FEXT/PSNEXT/PSFEXT 지표만 빠집니다.
+* 끝 토큰은 SoC/DRAM이 아니어도 됩니다(`U1`, `U1100` …). 툴은 같은지 다른지만 비교합니다.
+  이름에 핀 번호 같은 토큰이 섞여 있어도(`U1_A3_DQ0`, `DQ0_U1100_B7`, `A3_DQ0.U1`) 자동으로 찾습니다.
+  몇 가지 값이 반복되는 토큰은 끝(refdes)으로 보고, 포트마다 바뀌는 토큰은 핀으로 보고 버립니다.
+  무엇을 찾았는지는 *Port mapping...* 창에 `<side>_<pin>_<net>`처럼 표시됩니다.
 * 이름으로 net을 못 뽑는 파일(`P1`, `P2` …)만 *Port mapping...* 창에서 채우면 됩니다(net 이름 붙여넣기, 위치로 채우기, 정규식).
+* 같은 쪽 끝에 refdes가 여러 개면(SoC `U1` 옆에 커넥터 `J1` 포트가 같이 잡힌 경우 등) side alias `J1=U1`로 묶어 주세요.
 
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.

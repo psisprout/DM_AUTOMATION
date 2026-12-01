@@ -7,11 +7,10 @@ from typing import Dict, List, Optional
 
 from .analysis import Analysis
 from .project import (
-    NAME_RULES,
     ModelSpec,
     PortMap,
     Project,
-    auto_name_rule,
+    auto_regex,
     parse_names,
     refresh_auto_scenarios,
     regex_for,
@@ -31,8 +30,7 @@ def unique_alias(project: Project, path: str) -> str:
 def map_ports(spec: ModelSpec, network: Network, loc_alias: Dict[str, str]) -> None:
     """Fill ``spec.ports`` from the port names using the model's name rule."""
     if spec.name_rule == "auto":
-        rule = auto_name_rule(network.port_names)
-        regex = NAME_RULES[rule]
+        regex = auto_regex(network.port_names)[1]
     else:
         regex = regex_for(spec)
     spec.ports = parse_names(network.port_names, regex, loc_alias)
