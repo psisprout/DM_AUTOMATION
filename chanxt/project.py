@@ -8,9 +8,8 @@ Setup is done per **port name**, the names the user sees in the file:
 
 Behind that, each port name is split into a net and a side (``DQ0_SoC`` ->
 DQ0 at SoC) so that the IN and OUT ports of one net pair up, and so that
-crosstalk can be told NEXT (same side) from FEXT.  Groups (DQ, CA ...) are
-derived from the net names for speeds and for the selection tab; they are
-not part of the setup.
+crosstalk can be told NEXT (same side) from FEXT.  Nothing else is read from
+the names: no groups, no tags.
 """
 
 from __future__ import annotations
@@ -69,30 +68,6 @@ NAME_RULE_HELP = {
     "LOC_NET": "first token is the side (U1_DQ0)",
     "NET": "name is the net only; set sides by position",
 }
-
-#: (regex, group) - first match wins, case-insensitive, searched in the net name
-DEFAULT_GROUP_RULES: List[Tuple[str, str]] = [
-    (r"(?<![A-Z0-9])(VDD|VSS|VCC|GND|PWR|VREF|VIN)", "POWER"),
-    (r"(?<![A-Z0-9])(NC|UNUSED|DUMMY)(?![A-Z])", "UNUSED"),
-    (r"(?<![A-Z])DQ\d+", "DQ"),
-    (r"(?<![A-Z])DMI?\d*(?![A-Z])", "DM"),
-    (r"(?<![A-Z])DQS", "DQS"),
-    (r"RDQS", "RDQS"),
-    (r"WCK", "WCK"),
-    (r"(?<![A-Z])CA\d+", "CA"),
-    (r"(?<![A-Z])CS\d*(?![A-Z])", "CS"),
-    (r"(?<![A-Z])CK(?![A-Z])", "CK"),
-]
-#: groups listed last wherever groups are shown
-TAIL_GROUPS = ("POWER", "UNUSED")
-OTHER_GROUP = "OTHER"
-
-#: (regex, tag) - LPDDR byte lanes; harmless for anything else
-DEFAULT_TAG_RULES: List[Tuple[str, str]] = [
-    (r"(?<![A-Z0-9])(DQ[0-7]|DMI?0|RDQS0|WCK0)(?![0-9])", "Byte0"),
-    (r"(?<![A-Z0-9])(DQ([89]|1[0-5])|DMI?1|RDQS1|WCK1)(?![0-9])", "Byte1"),
-]
-
 
 # --------------------------------------------------------------------------
 # records
@@ -157,13 +132,8 @@ class Project:
     port_role: Dict[str, str] = field(default_factory=dict)  # set by hand
     port_load: Dict[str, TermRule] = field(default_factory=dict)  # set by hand
     scenarios: list[Scenario] = field(default_factory=list)
-    group_rules: List[Tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_GROUP_RULES))
-    tag_rules: List[Tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_TAG_RULES))
-    nets: Dict[str, Dict[str, str]] = field(default_factory=dict)  # manual group/tag
     default_gbps: float = 8.533
-    group_gbps: Dict[str, float] = field(default_factory=dict)
-    aggr_tag_mode: str = "all"  # "all" | "same_tag"
-    aggr_groups: list[str] = field(default_factory=list)  # empty = every group
+    net_gbps: Dict[str, float] = field(default_factory=dict)  # nets at another speed
     presets: Dict[str, dict] = field(default_factory=dict)
     plot: Dict[str, object] = field(default_factory=dict)
     path: str = ""  # where it was loaded from / saved to (not serialized)
@@ -235,7 +205,7 @@ class Project:
                 return net, loc
         return "", ""
 
-    # -- nets and groups (derived) ---------------------------------------
+    # -- nets ------------------------------------------------------------
 
     def signal_nets(self) -> Dict[str, Dict[str, List[str]]]:
         """net -> side -> port names, over the signal ports of every model."""
@@ -247,54 +217,11 @@ class Project:
                     names.append(name)
         return out
 
-    def rule_group(self, net: str) -> str:
-        for pattern, group in self.group_rules:
-            try:
-                if self._rx(pattern).search(net):
-                    return group
-            except re.error:
-                continue
-        return OTHER_GROUP
-
-    def rule_tag(self, net: str) -> str:
-        for pattern, tag in self.tag_rules:
-            try:
-                if self._rx(pattern).search(net):
-                    return tag
-            except re.error:
-                continue
-        return ""
-
-    def group_of(self, net: str) -> str:
-        manual = self.nets.get(net, {}).get("group")
-        return manual if manual else self.rule_group(net)
-
-    def tag_of(self, net: str) -> str:
-        entry = self.nets.get(net, {})
-        if "tag" in entry:
-            return entry["tag"]
-        return self.rule_tag(net)
-
     def all_nets(self) -> list[str]:
         """Nets of the signal ports."""
         from .units import natural_key
 
         return sorted(self.signal_nets(), key=natural_key)
-
-    def all_groups(self) -> list[str]:
-        """Groups of the signal nets, in rule order."""
-        used = {self.group_of(n) for n in self.all_nets()}
-        order: list[str] = []
-        for _, g in self.group_rules:
-            if g in used and g not in order:
-                order.append(g)
-        rest = sorted(g for g in used if g not in order and g != OTHER_GROUP)
-        tail = [OTHER_GROUP] if OTHER_GROUP in used else []
-        ordered = order + rest + tail
-        return [g for g in ordered if g not in TAIL_GROUPS] + [g for g in ordered if g in TAIL_GROUPS]
-
-    def all_tags(self) -> list[str]:
-        return sorted({t for t in (self.tag_of(n) for n in self.all_nets()) if t})
 
     def sync_locations(self) -> None:
         """Keep ``locations`` (sides of signal ports) in the user's order."""
@@ -307,11 +234,11 @@ class Project:
 
     # -- speed ---------------------------------------------------------
 
-    def gbps_of(self, group: str) -> float:
-        return float(self.group_gbps.get(group, self.default_gbps))
+    def gbps_of(self, net: str) -> float:
+        return float(self.net_gbps.get(net, self.default_gbps))
 
-    def nyquist_hz(self, group: str) -> float:
-        return self.gbps_of(group) * 1e9 / 2.0
+    def nyquist_hz(self, net: str) -> float:
+        return self.gbps_of(net) * 1e9 / 2.0
 
     # -- scenarios -------------------------------------------------------
 
@@ -362,11 +289,7 @@ class Project:
                  "auto": s.auto}
                 for s in self.scenarios
             ],
-            "group_rules": [list(r) for r in self.group_rules],
-            "tag_rules": [list(r) for r in self.tag_rules],
-            "nets": copy.deepcopy(self.nets),
-            "speed": {"default_gbps": self.default_gbps, "groups": dict(self.group_gbps)},
-            "aggressor_scope": {"tag_mode": self.aggr_tag_mode, "groups": list(self.aggr_groups)},
+            "speed": {"default_gbps": self.default_gbps, "nets": dict(self.net_gbps)},
             "presets": copy.deepcopy(self.presets),
             "plot": copy.deepcopy(self.plot),
         }
@@ -397,17 +320,9 @@ class Project:
                      auto=bool(s.get("auto", False)))
             for s in d.get("scenarios", [])
         ]
-        if "group_rules" in d:
-            p.group_rules = [tuple(r) for r in d["group_rules"]]
-        if "tag_rules" in d:
-            p.tag_rules = [tuple(r) for r in d["tag_rules"]]
-        p.nets = {k: dict(v) for k, v in d.get("nets", {}).items()}
         speed = d.get("speed", {})
         p.default_gbps = float(speed.get("default_gbps", p.default_gbps))
-        p.group_gbps = {k: float(v) for k, v in speed.get("groups", {}).items()}
-        scope = d.get("aggressor_scope", {})
-        p.aggr_tag_mode = scope.get("tag_mode", "all")
-        p.aggr_groups = list(scope.get("groups", []))
+        p.net_gbps = {k: float(v) for k, v in speed.get("nets", {}).items()}
         p.presets = copy.deepcopy(d.get("presets", {}))
         p.plot = copy.deepcopy(d.get("plot", {}))
         return p
@@ -584,13 +499,10 @@ def positional_nets(n: int, layout: str, net_names: list[str]) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# scenarios and presets
+# scenarios
 # --------------------------------------------------------------------------
 
 DEFAULT_SCENARIO = "DEFAULT"
-LP5X_GROUPS = ("DQ", "DM", "RDQS", "CA", "CS", "CK", "WCK")
-LP5X_CTRL_DRIVEN_WRITE = ("DQ", "DM", "CA", "CS", "CK", "WCK")
-LP5X_CTRL_DRIVEN_READ = ("CA", "CS", "CK", "WCK")
 
 
 def default_scenario(project: Project, name: str = DEFAULT_SCENARIO) -> Scenario:
@@ -609,32 +521,3 @@ def refresh_auto_scenarios(project: Project) -> None:
 
 def is_untouched_default(project: Project, scenario: Scenario) -> bool:
     return scenario.name == DEFAULT_SCENARIO and scenario.auto
-
-
-def apply_lp5x_preset(project: Project, ctrl: str, mem: str, gbps: float = 10.667) -> None:
-    """WRITE/READ scenarios and LPDDR5X speeds.
-
-    WRITE: the controller drives DQ, DM, CA, CS, CK and WCK; the DRAM drives RDQS.
-    READ:  the DRAM drives DQ, DM and RDQS; the controller drives CA, CS, CK, WCK.
-    Other signal ports are driven by the controller in both.
-
-    Speeds are equivalent bit rates: CK runs at 1/4 of WCK, CA is DDR on CK
-    (DQ/4), CS is SDR on CK (DQ/8).  A clock's Nyquist is its own frequency.
-    """
-    def fill(name: str, ctrl_groups) -> Scenario:
-        s = Scenario(name)
-        for _, _, port, net, loc in project.ports():
-            if not net or loc not in (ctrl, mem) or project.role_of_port(port) != ROLE_SIGNAL:
-                continue
-            g = project.group_of(net)
-            driver = ctrl if (g in ctrl_groups or g not in LP5X_GROUPS) else mem
-            s.ports[port] = DIR_IN if loc == driver else DIR_OUT
-        return s
-
-    new = [fill("WRITE", LP5X_CTRL_DRIVEN_WRITE), fill("READ", LP5X_CTRL_DRIVEN_READ)]
-    kept = [s for s in project.scenarios
-            if s.name not in ("WRITE", "READ") and not is_untouched_default(project, s)]
-    project.scenarios = kept + new
-    project.default_gbps = gbps
-    project.group_gbps.update({"CA": round(gbps / 4, 4), "CK": round(gbps / 4, 4),
-                               "CS": round(gbps / 8, 4)})

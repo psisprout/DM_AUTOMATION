@@ -52,14 +52,13 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 표에는 시나리오마다 열이 하나씩 있어서 WRITE와 READ를 나란히 볼 수 있습니다.
 
 * 모델을 처음 추가하면 `DEFAULT` 시나리오가 생깁니다(이름에 끝 토큰이 있으면 첫 쪽 = IN, 나머지 = OUT). 손대기 전까지는 포트 역할이 바뀌면 따라서 다시 채워집니다.
-* *LPDDR5X preset...*: WRITE / READ와 속도를 한 번에 채웁니다.
-  * WRITE: SoC가 DQ, DM, CA, CS, CK, WCK를 구동하고, DRAM이 RDQS를 구동합니다.
-  * READ: DRAM이 DQ, DM, RDQS를 구동하고, SoC가 CA, CS, CK, WCK를 구동합니다.
+* WRITE / READ 같은 시나리오는 *Add...*로 만들고 검색으로 채웁니다. 예를 들어 READ에서는
+  `re:^U1100_.*DQ` → IN, `re:^U1_.*DQ` → OUT 처럼 지정합니다. 툴은 이름으로 DQ/CA 같은 분류를 하지 않습니다.
 * 같은 net의 IN 포트가 victim의 드라이버, OUT 포트가 리시버입니다.
   IN이 없는 net은 그 시나리오에서 쉬는(quiet) net이고, 표 아래에 확인 결과(OUT만 있음, IN이 둘 등)가 나옵니다.
 * **Multi-drop**(3개 이상 side가 있는 net이 있을 때만 보임): IN도 OUT도 아닌 drop 포트에 걸 부하를 시나리오별로 정합니다. 예를 들어 rank1은 Open입니다.
-* **Speed**: 기본 Gbps 하나를 정하고, CA처럼 다른 net 묶음만 따로 줍니다. Nyquist = Gbps / 2 (NRZ).
-  LP5X preset은 CA, CK = DQ/4, CS = DQ/8로 둡니다.
+* **Speed**: 기본 Gbps 하나를 정합니다. CA처럼 속도가 다른 net은 그 포트를 골라 *Set*으로 따로 줍니다
+  (예: LPDDR5X에서 CA, CK = DQ/4, CS = DQ/8). Nyquist = Gbps / 2 (NRZ).
 * *Compute*로 계산합니다. 4/5번 탭을 열 때 설정이 바뀌었으면 자동으로 다시 계산합니다.
 
 **3 · Termination** - Termination 포트만 나옵니다. 포트를 골라 부하를 정하고 **Apply**를 누릅니다.
@@ -78,19 +77,19 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 **4 · Select** - 곡선을 하나씩 고르지 않고 **조건으로** 고릅니다.
 
-* 차원별 체크: 모델 × 시나리오(basic 포함) × 지표 × 관측 위치 × victim 그룹 × victim 태그,
+* 차원별 체크: 모델 × 시나리오(basic 포함) × 지표 × 관측 위치,
   그리고 victim 이름(glob `DQ[0-3]`, `RDQS*` 또는 `re:정규식`).
 * 개별 aggressor 곡선(NEXT, FEXT, 시나리오 XT)은 수가 많으므로 아래 방식으로 줄입니다.
   * victim마다 **최악 K개**
   * **dB 임계값** 이상
   * 전부
   * 없음(매트릭스에서만 선택)
-  * aggressor 그룹과 이름 필터도 함께 걸 수 있습니다.
+  * aggressor 이름 필터도 함께 걸 수 있습니다.
 * **Preview**: 선택 결과입니다. 지표별로 묶고 그 안에서 Nyquist 최악값 순으로 정렬합니다(IL은 낮은 값이 나쁨).
   체크를 끄면 그 곡선이 빠집니다.
 * **Crosstalk matrix**: victim(행) × aggressor(열) 히트맵입니다. 값은 victim Nyquist 기준 dB입니다.
   셀을 체크해 추가하고, 행/열 헤더 클릭으로 한 줄을 통째로 켜고 끕니다.
-* **Scenario breakdown**: victim 하나의 시나리오 PSXT를 aggressor별(또는 그룹별) 값, power 기여율 %,
+* **Scenario breakdown**: victim 하나의 시나리오 PSXT를 aggressor별 값, power 기여율 %,
   누적 %로 보여줍니다. 상위 K개나 체크한 행을 그래프 선택에 추가할 수 있습니다.
 * 선택 조건은 **프리셋**으로 프로젝트에 저장됩니다. 마지막 선택도 자동 저장됩니다.
 * 고른 곡선은 모델과 무관한 키로 저장됩니다. 그래서 한 번 고르면 선택된 모든 모델에서 같은 곡선이 나와 겹쳐 그려집니다.
@@ -124,7 +123,6 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 | `WRITE XT@DRAM \| DQ3 ← RDQS0_t (NEXT)` | S(DQ3_OUT, RDQS0_t_IN): aggressor IN이 victim OUT과 같은 위치면 NEXT, 아니면 FEXT |
 | `WRITE PSXT@DRAM \| DQ3` | 시나리오 기여도 전체의 power sum |
 | `WRITE PSNEXT@DRAM \| DQ3`, `WRITE PSFEXT@…` | 그중 NEXT 부분, FEXT 부분 |
-| `WRITE PSXT@DRAM \| DQ3 ← [CA] (FEXT)` | aggressor 그룹 하나의 power sum |
 | `WRITE IL \| DQ3 SoC→DRAM`, `WRITE RL@…` | 시나리오 터미네이션 기준 IN→OUT IL, IN/OUT 포트 RL |
 
 기본 지표는 **양쪽(모든 위치) 기준**을 다 계산합니다. 차동 신호(`_t/_c`)는 각각 single-ended net으로 다룹니다.
@@ -132,7 +130,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 ### CLI
 
 ```bash
-python -m chanxt.cli project.json --preset "Byte0 WRITE" --list
+python -m chanxt.cli project.json --preset "DQ WRITE" --list
 python -m chanxt.cli project.json --html out.html --split metric,model
 python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
@@ -152,7 +150,7 @@ python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.ht
 ```
 chanxt/
   touchstone.py   Touchstone v1/v2 읽기(큰 파일은 청크 단위 numpy 변환)/쓰기
-  project.py      프로젝트 설정: 포트별 역할·부하·IN/OUT, 이름 → net/side, LP5X preset
+  project.py      프로젝트 설정: 포트별 역할·부하·IN/OUT, 이름 → net/side, net별 속도
   terminate.py    터미네이션 Γ와 포트 축소 (|S|²을 float32로 보관)
   analysis.py     곡선 카탈로그(Key), 곡선, Nyquist 값, 라벨
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해

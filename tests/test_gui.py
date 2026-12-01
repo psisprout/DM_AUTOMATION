@@ -53,21 +53,10 @@ class GuiTests(unittest.TestCase):
         self.w._warn = lambda t, m: self.warnings.append((t, m))  # no modal dialogs
         self.addCleanup(self.w.deleteLater)
 
-    def _lp5x(self, w=None):
-        w = w or self.w
-        orig_item, orig_double = QtWidgets.QInputDialog.getItem, QtWidgets.QInputDialog.getDouble
-        answers = iter(["SoC", "DRAM"])
-        QtWidgets.QInputDialog.getItem = staticmethod(lambda *a, **k: (next(answers), True))
-        QtWidgets.QInputDialog.getDouble = staticmethod(lambda *a, **k: (8.0, True))
-        try:
-            w.on_lp5x()
-        finally:
-            QtWidgets.QInputDialog.getItem = orig_item
-            QtWidgets.QInputDialog.getDouble = orig_double
-
     def _loaded(self):
         self.w.add_model_files([REV_A, REV_B])
-        self._lp5x()
+        fx.lp5_scenarios(self.w.project, "SoC", "DRAM", gbps=8.0)  # WRITE / READ by port name
+        self.w.refresh_all()
         self.assertTrue(self.w.compute())
         return self.w
 
@@ -253,8 +242,7 @@ class GuiTests(unittest.TestCase):
         w._bd_add_topk()
         self.assertIn(Key("WRITE", "PSXT", "DRAM", "DQ3"), w.selected)
         self.assertIn(Key("WRITE", "XT", "DRAM", "DQ3", "DQ2", "SoC"), w.selected)
-        w.bd_group.setChecked(True)
-        self.assertEqual(w.table_bd.item(0, 1).text(), "DQ")
+        self.assertEqual(w.table_bd.item(0, 2).text(), "FEXT")
 
         # output
         w.edit_freqs.setText("1, 2 GHz")
@@ -309,6 +297,15 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(w.pick_dir.table.columnCount(), 3 + 3)
         w.spin_gbps.setValue(6.4)
         self.assertAlmostEqual(w.project.default_gbps, 6.4)
+        # another speed for the nets of the selected ports
+        self._pick(w.pick_dir, "re:^CS")
+        w.spin_net_gbps.setValue(1.6)
+        w._set_net_speed(True)
+        self.assertEqual(w.project.net_gbps["CS0"], 1.6)
+        self.assertEqual(w.table_speed.item(w.table_speed.rowCount() - 1, 0).text(), "CS0")
+        self.assertAlmostEqual(w.project.nyquist_hz("CS0"), 0.8e9)
+        w._set_net_speed(False)
+        self.assertNotIn("CS0", w.project.net_gbps)
         self.assertTrue(w.compute())
         self.assertIn("TX", w.f_scens.values())
         self.assertIn("TX", w.f_scens.checked())  # a new scenario starts ticked

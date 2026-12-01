@@ -27,7 +27,6 @@ from chanxt.project import (  # noqa: E402
     Project,
     Scenario,
     TermRule,
-    apply_lp5x_preset,
     auto_name_rule,
     auto_regex,
     default_scenario,
@@ -56,7 +55,7 @@ def project_for(nets: dict, preset: bool = True, terms=None) -> Project:
     for alias, net in nets.items():
         add_model(p, net, alias)
     if preset:
-        apply_lp5x_preset(p, "SoC", "DRAM", gbps=8.0)
+        fx.lp5_scenarios(p, "SoC", "DRAM", gbps=8.0)
     if terms == []:  # no loads at all: every termination port left at Z0
         for port in p.port_names():
             if p.role_of_port(port) == ROLE_TERM:
@@ -254,18 +253,6 @@ class NamingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             positional_nets(4, "halves", ["x", "y", "z"])
 
-    def test_groups_tags_and_display_order(self):
-        p = Project()
-        for net, group in (("DQ12", "DQ"), ("RDQS0_t", "RDQS"), ("WCK1_c", "WCK"), ("CK_t", "CK"),
-                           ("DMI0", "DM"), ("CA3", "CA"), ("CS1", "CS"), ("VDDQ", "POWER"),
-                           ("VDD_CA1", "POWER"), ("NC5", "UNUSED"), ("FOO", "OTHER")):
-            self.assertEqual(p.rule_group(net), group, net)
-        self.assertEqual(p.rule_tag("DQ3"), "Byte0")
-        self.assertEqual(p.rule_tag("DQ12"), "Byte1")
-        self.assertEqual(p.rule_tag("RDQS1_c"), "Byte1")
-        p.nets["DQ12"] = {"group": "SPECIAL"}
-        self.assertEqual(p.group_of("DQ12"), "SPECIAL")
-
 
 class AnalysisTests(unittest.TestCase):
     @classmethod
@@ -310,7 +297,7 @@ class AnalysisTests(unittest.TestCase):
 
     def test_scenarios_classify_next_and_fext_by_driver_location(self):
         a = self.a
-        # WRITE: DQ3 received at DRAM; controller-driven groups are FEXT, RDQS is NEXT
+        # WRITE: DQ3 received at DRAM; controller-driven nets are FEXT, RDQS is NEXT
         w = {k.aggr: a.xtype(k) for k in a.slot("A", "WRITE", "XT", "DRAM", "DQ3")}
         self.assertEqual(w["DQ2"], "FEXT")
         self.assertEqual(w["CA0"], "FEXT")
@@ -338,8 +325,6 @@ class AnalysisTests(unittest.TestCase):
         np.testing.assert_allclose(p(Key("WRITE", "PSXT", "DRAM", "DQ3")), total, **tol)
         nxt = sum(p(k) for k in xts if a.xtype(k) == "NEXT")
         np.testing.assert_allclose(p(Key("WRITE", "PSXT_TYPE", "DRAM", "DQ3", "NEXT")), nxt, **tol)
-        grp = sum(p(k) for k in xts if self.p.group_of(k.aggr) == "CA")
-        np.testing.assert_allclose(p(Key("WRITE", "PSXT_GRP", "DRAM", "DQ3", "CA")), grp, **tol)
         # no scenario overrides: the scenario IL is the basic IL
         np.testing.assert_allclose(a.curve("A", Key("WRITE", "IL", "DRAM", "DQ3", "", "SoC")),
                                    a.curve("A", Key("", "IL", "DRAM", "DQ3", "", "SoC")), atol=1e-6)
@@ -355,18 +340,9 @@ class AnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(self.a.nyquist_hz(key), 4e9)
         self.assertAlmostEqual(self.a.nyquist_hz(Key("", "RL", "SoC", "CA0")), 1e9)
 
-    def test_aggressor_scope(self):
-        p = project_for({"A": self.net})
-        p.aggr_groups = ["DQ"]
-        a = Analysis(p, {"A": self.net}).build()
-        aggr = {k.aggr for k in a.slot("A", "", "NEXT", "SoC", "DQ3")}
-        self.assertEqual(aggr, {f"DQ{i}" for i in range(8)} - {"DQ3"})
-        p.aggr_groups = []
-        p.aggr_tag_mode = "same_tag"
-        a = Analysis(p, {"A": self.net}).build()
-        aggr = {k.aggr for k in a.slot("A", "", "NEXT", "SoC", "DQ3")}
-        self.assertNotIn("CA0", aggr)
-        self.assertIn("RDQS0_t", aggr)
+    def test_every_other_signal_net_is_an_aggressor(self):
+        aggr = {k.aggr for k in self.a.slot("A", "", "NEXT", "SoC", "DQ3")}
+        self.assertEqual(aggr, set(fx.LP5_NETS) - {"DQ3"})
 
     def test_terminated_ports_need_no_side(self):
         net, _ = fx.channel(1.0, nets=["DQ0", "DQ1"], power="VDDQ", nc=None)
@@ -408,8 +384,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual({a2.xtype(k) for k in a2.slot("m", "W", "XT", "DQ1_DRAM", "DQ1")}, {"XT"})
         self.assertFalse([k for k in a2.keys("m") if k.kind in ("NEXT", "FEXT", "PSNEXT", "PSFEXT")])
         keys = run_filter(a2, FilterSpec(models=["m"], scens=["W"], kinds=["PSXT", "XT"], locs=[],
-                                         v_groups=a2.victim_groups(), v_tags=["Byte0"],
-                                         a_groups=a2.victim_groups(), a_mode="all"))
+                                         a_mode="all"))
         self.assertEqual(len([k for k in keys if k.kind == "XT"]), 6)
 
     def test_labels(self):
@@ -477,7 +452,7 @@ class ProjectFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             snp = write_touchstone(net, os.path.join(tmp, "m.s4p"))
             p = project_for({"m": read_touchstone(snp)})
-            p.nets["DQ1"] = {"group": "X", "tag": "T"}
+            p.net_gbps["DQ1"] = 2.0
             p.set_port_role("DQ1_DRAM", ROLE_TERM)
             p.set_port_load("DQ1_DRAM", TermRule(type="rc_parallel", r=40, c=1e-12))
             p.scenarios[0].idle = TermRule(type="r", r=48.0)
@@ -544,16 +519,6 @@ class ProjectFileTests(unittest.TestCase):
         refresh_auto_scenarios(p)  # edited: left alone
         self.assertEqual(s.ports, {"DQ0_SoC": DIR_OUT, "DQ0_DRAM": DIR_IN})
 
-    def test_preset_replaces_an_untouched_default(self):
-        p = self._two_port_project()
-        p.scenarios = [default_scenario(p)]
-        apply_lp5x_preset(p, "SoC", "DRAM")
-        self.assertEqual([s.name for s in p.scenarios], ["WRITE", "READ"])
-        self.assertEqual(p.scenarios[1].ports["DQ0_DRAM"], DIR_IN)
-        p.scenarios.insert(0, default_scenario(p))
-        p.set_port_dir(p.scenarios[0], "DQ0_SoC", DIR_OUT)
-        apply_lp5x_preset(p, "SoC", "DRAM")
-        self.assertEqual([s.name for s in p.scenarios], ["DEFAULT", "WRITE", "READ"])
 
 
 class SelectTests(unittest.TestCase):
@@ -616,10 +581,6 @@ class SelectTests(unittest.TestCase):
         self.assertAlmostEqual(f, 4e9)
         psxt = self.a.value_at_nyquist("revA", Key("WRITE", "PSXT", "DRAM", "DQ3"))
         self.assertAlmostEqual(total, psxt, delta=0.05)
-        grouped, gtotal, _ = breakdown(self.a, "revA", "WRITE", "DQ3", "DRAM", by_group=True)
-        self.assertAlmostEqual(gtotal, total, places=9)
-        self.assertEqual(grouped[0].name, "DQ")
-        self.assertEqual(sum(g.members for g in grouped), len(rows))
 
 
 class ExportTests(unittest.TestCase):
@@ -635,7 +596,7 @@ class ExportTests(unittest.TestCase):
         cls.a = Analysis(p, {m.alias: read_touchstone(m.path) for m in p.models}).build()
         cls.keys = run_filter(cls.a, FilterSpec(
             models=["revA", "revB"], scens=["", "WRITE"], kinds=["IL", "PSXT"], locs=["SoC", "DRAM"],
-            v_groups=["DQ"], v_tags=["Byte0"], v_pattern="DQ[0-1]", a_groups=["DQ"]))
+            v_pattern="DQ[0-1]"))
 
     @classmethod
     def tearDownClass(cls):
@@ -673,8 +634,7 @@ class ExportTests(unittest.TestCase):
         proj = os.path.join(self.tmp.name, "p.json")
         self.p.presets["dq"] = FilterSpec(
             models=["revA", "revB"], scens=["WRITE"], kinds=["PSXT", "XT"], locs=["DRAM"],
-            v_groups=["DQ"], v_tags=["Byte0"], v_pattern="DQ3", a_groups=["DQ", "RDQS"],
-            a_mode="topk", a_k=2).to_dict()
+            v_pattern="DQ3", a_mode="topk", a_k=2).to_dict()
         self.p.save(proj)
         html = os.path.join(self.tmp.name, "cli.html")
         out = os.path.join(self.tmp.name, "cli.csv")

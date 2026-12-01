@@ -166,3 +166,36 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ----------------------------------------------------------------------
+# WRITE / READ for the LP5-like fixtures, set up the way a user would:
+# IN / OUT picked by port name (the tool itself classifies nothing)
+# ----------------------------------------------------------------------
+
+#: nets the controller drives in WRITE / READ; everything else the DRAM drives
+CTRL_WRITE = r"^(DQ\d+|DMI\d+|CA\d+|CS\d+|CK_[tc]|WCK\d+_[tc])$"
+CTRL_READ = r"^(CA\d+|CS\d+|CK_[tc]|WCK\d+_[tc])$"
+
+
+def lp5_scenarios(project, ctrl: str = "SoC", mem: str = "DRAM", gbps: float = 8.0) -> None:
+    import re
+
+    from chanxt.project import DIR_IN, DIR_OUT, ROLE_SIGNAL, Scenario
+
+    def fill(name, ctrl_rx):
+        s = Scenario(name)
+        for _, _, port, net, loc in project.ports():
+            if not net or loc not in (ctrl, mem) or project.role_of_port(port) != ROLE_SIGNAL:
+                continue
+            driver = ctrl if re.match(ctrl_rx, net) else mem
+            s.ports[port] = DIR_IN if loc == driver else DIR_OUT
+        return s
+
+    project.scenarios = [fill("WRITE", CTRL_WRITE), fill("READ", CTRL_READ)]
+    project.default_gbps = gbps
+    for net in project.all_nets():
+        if re.match(r"^(CA\d+|CK_[tc])$", net):
+            project.net_gbps[net] = gbps / 4
+        elif re.match(r"^CS\d+$", net):
+            project.net_gbps[net] = gbps / 8

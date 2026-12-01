@@ -36,7 +36,6 @@ from ..project import (
     Project,
     Scenario,
     TermRule,
-    apply_lp5x_preset,
     auto_regex,
     default_scenario,
     positional_locations,
@@ -46,7 +45,6 @@ from ..project import (
 from ..select import (
     A_MODE_LABELS,
     A_MODES,
-    NO_TAG,
     FilterSpec,
     breakdown,
     default_spec,
@@ -62,7 +60,6 @@ from .qtcompat import QtCore, QtGui, QtWidgets, Signal
 from .widgets import (
     BAD,
     CheckList,
-    RuleTable,
     combo,
     combo_value,
     heat_colour,
@@ -412,8 +409,6 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("&Quit").triggered.connect(self.close)
         t = self.menuBar().addMenu("&Tools")
         t.addAction("&Port mapping (net / side of each port)...").triggered.connect(self.on_port_mapping)
-        t.addAction("Apply &LPDDR5X preset...").triggered.connect(self.on_lp5x)
-        t.addAction("&Group / tag rules (speeds, Select tab)...").triggered.connect(self.on_rules)
         t.addAction("&Compute").triggered.connect(self.compute)
 
     def on_new(self) -> None:
@@ -492,33 +487,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(f"chanxt - {os.path.basename(path)}")
         self._status(f"saved {path}")
 
-    def on_lp5x(self) -> None:
-        locs = list(self.project.locations)
-        if len(locs) < 2:
-            self._warn("LPDDR5X preset", "Signal ports need at least two sides first "
-                       "(see Tools > Port mapping).")
-            return
-        guess_ctrl = next((x for x in locs if x.lower() in ("soc", "ap", "cpu", "ctrl", "host", "mc", "u1")),
-                          locs[0])
-        ctrl, ok = QtWidgets.QInputDialog.getItem(self, "LPDDR5X preset", "Controller (SoC) side:",
-                                                  locs, locs.index(guess_ctrl), False)
-        if not ok:
-            return
-        rest = [x for x in locs if x != ctrl]
-        mem, ok = QtWidgets.QInputDialog.getItem(self, "LPDDR5X preset", "DRAM side:", rest, 0, False)
-        if not ok:
-            return
-        gbps, ok = QtWidgets.QInputDialog.getDouble(self, "LPDDR5X preset", "DQ speed (Gbps):",
-                                                    10.667, 0.1, 100.0, 3)
-        if not ok:
-            return
-        apply_lp5x_preset(self.project, ctrl, mem, gbps)
-        self.mark_stale()
-        self.refresh_all()
-        set_combo(self.combo_scen, "WRITE")
-        self.tabs.setCurrentIndex(1)
-        self._status("LPDDR5X WRITE/READ IN/OUT and speeds applied")
-
     def on_port_mapping(self) -> None:
         if not self.project.models:
             self._warn("Port mapping", "Add a model first.")
@@ -527,12 +495,6 @@ class MainWindow(QtWidgets.QMainWindow):
         _exec(dlg)
         self._roles_changed()
         self.refresh_all()
-
-    def on_rules(self) -> None:
-        dlg = RulesDialog(self)
-        if _exec(dlg) == QtWidgets.QDialog.Accepted:
-            self.mark_stale()
-            self.refresh_all()
 
     # ==================================================================
     # tab 1: ports - signal or termination
@@ -736,9 +698,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_scen_rename = small_button("Rename...")
         self.btn_scen_copy = small_button("Copy...")
         self.btn_scen_del = small_button("Delete")
-        self.btn_scen_lp5x = small_button("LPDDR5X preset...", "WRITE / READ for an LPDDR5X channel")
-        for b in (self.btn_scen_add, self.btn_scen_rename, self.btn_scen_copy, self.btn_scen_del,
-                  self.btn_scen_lp5x):
+        for b in (self.btn_scen_add, self.btn_scen_rename, self.btn_scen_copy, self.btn_scen_del):
             row.addWidget(b)
         row.addStretch(1)
         mid.addLayout(row)
@@ -785,11 +745,25 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(self.lbl_nyq)
         row.addStretch(1)
         v.addLayout(row)
-        v.addWidget(hint("Different speed for some nets (e.g. CA)? Set it per net-name group "
-                         "below; blank = default."))
+        v.addWidget(hint("Nets at another speed (e.g. CA): pick their ports on the left, "
+                         "then set."))
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Selected ->"))
+        self.spin_net_gbps = QtWidgets.QDoubleSpinBox()
+        self.spin_net_gbps.setRange(0.001, 1000.0)
+        self.spin_net_gbps.setDecimals(4)
+        self.spin_net_gbps.setValue(2.133)
+        self.spin_net_gbps.setSuffix(" Gbps")
+        row.addWidget(self.spin_net_gbps)
+        self.btn_net_gbps = small_button("Set")
+        self.btn_net_gbps_clear = small_button("Default")
+        row.addWidget(self.btn_net_gbps)
+        row.addWidget(self.btn_net_gbps_clear)
+        v.addLayout(row)
         self.table_speed = QtWidgets.QTableWidget(0, 3)
-        self.table_speed.setHorizontalHeaderLabels(["Nets", "Gbps", "Nyq GHz"])
+        self.table_speed.setHorizontalHeaderLabels(["Net", "Gbps", "Nyq GHz"])
         self.table_speed.verticalHeader().setVisible(False)
+        self.table_speed.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table_speed.horizontalHeader().setStretchLastSection(True)
         v.addWidget(self.table_speed)
         right.addWidget(box, 1)
@@ -816,13 +790,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_scen_rename.clicked.connect(self.on_scen_rename)
         self.btn_scen_copy.clicked.connect(self.on_scen_copy)
         self.btn_scen_del.clicked.connect(self.on_scen_delete)
-        self.btn_scen_lp5x.clicked.connect(self.on_lp5x)
         self.btn_in.clicked.connect(lambda: self._set_dirs(DIR_IN))
         self.btn_out.clicked.connect(lambda: self._set_dirs(DIR_OUT))
         self.btn_none.clicked.connect(lambda: self._set_dirs(""))
         self.btn_idle.clicked.connect(self.on_set_idle)
         self.spin_gbps.valueChanged.connect(self._on_speed)
-        self.table_speed.itemChanged.connect(self._on_speed_table)
+        self.btn_net_gbps.clicked.connect(lambda: self._set_net_speed(True))
+        self.btn_net_gbps_clear.clicked.connect(lambda: self._set_net_speed(False))
         self.btn_compute.clicked.connect(self.compute)
         return w
 
@@ -975,17 +949,19 @@ class MainWindow(QtWidgets.QMainWindow):
     # -- speed ---------------------------------------------------------
 
     def _fill_speed(self) -> None:
+        """Default speed, and the nets set to another one."""
+        from ..units import natural_key
+
         proj = self.project
-        groups = proj.all_groups()
+        nets = sorted(proj.net_gbps, key=natural_key)
         self._loading = True
         self.spin_gbps.setValue(proj.default_gbps)
         self.lbl_nyq.setText(f"Nyquist {proj.default_gbps / 2:g} GHz")
-        self.table_speed.setRowCount(len(groups))
-        for r, g in enumerate(groups):
-            self.table_speed.setItem(r, 0, ro_item(g))
-            gb = proj.group_gbps.get(g)
-            self.table_speed.setItem(r, 1, QtWidgets.QTableWidgetItem("" if gb is None else f"{gb:g}"))
-            self.table_speed.setItem(r, 2, ro_item(f"{proj.gbps_of(g) / 2:g}"))
+        self.table_speed.setRowCount(len(nets))
+        for r, n in enumerate(nets):
+            self.table_speed.setItem(r, 0, ro_item(n))
+            self.table_speed.setItem(r, 1, ro_item(f"{proj.net_gbps[n]:g}"))
+            self.table_speed.setItem(r, 2, ro_item(f"{proj.net_gbps[n] / 2:g}"))
         self._loading = False
 
     def _on_speed(self, value: float) -> None:
@@ -993,31 +969,21 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.project.default_gbps = float(value)
         self.lbl_nyq.setText(f"Nyquist {value / 2:g} GHz")
-        self._refresh_speed_nyq()
         self.mark_stale()
 
-    def _on_speed_table(self, item) -> None:
-        if self._loading or item.column() != 1:
+    def _set_net_speed(self, on: bool) -> None:
+        nets = sorted({self.project.port_info(p)[0] for p in self.pick_dir.selected()} - {""})
+        if not nets:
+            self._status("select ports of the nets first (search + Enter, or Ctrl/Shift-click)")
             return
-        g = self.table_speed.item(item.row(), 0).text()
-        text = item.text().strip()
-        if not text:
-            self.project.group_gbps.pop(g, None)
-        else:
-            try:
-                self.project.group_gbps[g] = float(text)
-            except ValueError:
-                self._warn("Speed", f"{text!r} is not a number")
-                return
-        self._refresh_speed_nyq()
+        for n in nets:
+            if on:
+                self.project.net_gbps[n] = float(self.spin_net_gbps.value())
+            else:
+                self.project.net_gbps.pop(n, None)
         self.mark_stale()
-
-    def _refresh_speed_nyq(self) -> None:
-        self._loading = True
-        for r in range(self.table_speed.rowCount()):
-            g = self.table_speed.item(r, 0).text()
-            self.table_speed.setItem(r, 2, ro_item(f"{self.project.gbps_of(g) / 2:g}"))
-        self._loading = False
+        self._fill_speed()
+        self._status(f"{len(nets)} net(s) -> " + (f"{self.spin_net_gbps.value():g} Gbps" if on else "default speed"))
 
     # ==================================================================
     # tab 3: termination ports
@@ -1143,9 +1109,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.f_scens = CheckList("Scenario", height=110)
         self.f_kinds = CheckList("Metric", height=110)
         self.f_locs = CheckList("Observed at", height=110)
-        self.f_vgroups = CheckList("Victim group", height=110)
-        self.f_vtags = CheckList("Victim tag", height=110)
-        for f in (self.f_models, self.f_scens, self.f_kinds, self.f_locs, self.f_vgroups, self.f_vtags):
+        for f in (self.f_models, self.f_scens, self.f_kinds, self.f_locs):
             facets.addWidget(f)
             f.changed.connect(self._facet_changed)
         lay.addLayout(facets)
@@ -1186,9 +1150,6 @@ class MainWindow(QtWidgets.QMainWindow):
         hint.setWordWrap(True)
         v.addWidget(hint)
         h.addLayout(v, 1)
-        self.f_agroups = CheckList("Aggressor group", height=110)
-        self.f_agroups.changed.connect(self._facet_changed)
-        h.addWidget(self.f_agroups, 1)
         lay.addWidget(box)
 
         row = QtWidgets.QHBoxLayout()
@@ -1308,7 +1269,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bd_victim = QtWidgets.QComboBox()
         self.bd_victim.setMinimumWidth(110)
         self.bd_obs = QtWidgets.QComboBox()
-        self.bd_group = QtWidgets.QCheckBox("Group by aggressor group")
         self.bd_freq = QtWidgets.QLineEdit()
         self.bd_freq.setPlaceholderText("Nyquist")
         self.bd_freq.setMaximumWidth(90)
@@ -1316,7 +1276,6 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("Victim", self.bd_victim), ("Observed at", self.bd_obs)):
             row.addWidget(QtWidgets.QLabel(label))
             row.addWidget(wid)
-        row.addWidget(self.bd_group)
         row.addWidget(QtWidgets.QLabel("at"))
         row.addWidget(self.bd_freq)
         row.addWidget(QtWidgets.QLabel("GHz"))
@@ -1325,8 +1284,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_bd = QtWidgets.QLabel("")
         self.lbl_bd.setStyleSheet("font-weight:600")
         v.addWidget(self.lbl_bd)
-        self.table_bd = QtWidgets.QTableWidget(0, 7)
-        self.table_bd.setHorizontalHeaderLabels(["#", "Aggressor", "Group", "Type", "dB", "Share", "Cumulative"])
+        self.table_bd = QtWidgets.QTableWidget(0, 6)
+        self.table_bd.setHorizontalHeaderLabels(["#", "Aggressor", "Type", "dB", "Share", "Cumulative"])
         self.table_bd.verticalHeader().setVisible(False)
         self.table_bd.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table_bd.horizontalHeader().setStretchLastSection(True)
@@ -1347,7 +1306,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bd_scen.currentIndexChanged.connect(self._bd_scen_changed)
         self.bd_victim.currentIndexChanged.connect(self._bd_victim_changed)
         self.bd_obs.currentIndexChanged.connect(self.draw_breakdown)
-        self.bd_group.toggled.connect(self.draw_breakdown)
         self.bd_freq.editingFinished.connect(self.draw_breakdown)
         self.btn_bd_topk.clicked.connect(self._bd_add_topk)
         self.btn_bd_checked.clicked.connect(self._bd_add_checked)
@@ -1358,21 +1316,16 @@ class MainWindow(QtWidgets.QMainWindow):
     def _facet_values(self) -> Dict[str, tuple]:
         """(values, labels) per facet for the current analysis."""
         a, proj = self.analysis, self.project
-        groups = a.victim_groups()
         return {
             "models": (list(a.models), None),
             "scens": ([""] + [s.name for s in proj.scenarios], {"": "(basic)"}),
             "kinds": (list(ALL_KINDS), KIND_LABELS),
             "locs": (list(proj.locations), None),
-            "v_groups": (groups, None),
-            "v_tags": (proj.all_tags() + [NO_TAG], None),
-            "a_groups": (groups, None),
         }
 
     def _facet_widgets(self) -> Dict[str, CheckList]:
         return {"models": self.f_models, "scens": self.f_scens, "kinds": self.f_kinds,
-                "locs": self.f_locs, "v_groups": self.f_vgroups, "v_tags": self.f_vtags,
-                "a_groups": self.f_agroups}
+                "locs": self.f_locs}
 
     def _fill_select_facets(self) -> None:
         if self.analysis is None:
@@ -1405,10 +1358,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return FilterSpec(
             models=self.f_models.checked(), scens=self.f_scens.checked(),
             kinds=self.f_kinds.checked(), locs=self.f_locs.checked(),
-            v_groups=self.f_vgroups.checked(), v_tags=self.f_vtags.checked(),
             v_pattern=self.edit_vpat.text().strip(),
             a_mode=combo_value(self.combo_amode), a_k=self.spin_k.value(),
-            a_threshold=self.spin_thr.value(), a_groups=self.f_agroups.checked(),
+            a_threshold=self.spin_thr.value(),
             a_pattern=self.edit_apat.text().strip(), add=list(old.add), remove=list(old.remove),
         )
 
@@ -1737,12 +1689,9 @@ class MainWindow(QtWidgets.QMainWindow):
             except (ValueError, IndexError):
                 self.lbl_bd.setText(f"Bad frequency {text!r}")
                 return
-        grouped = self.bd_group.isChecked()
         rows, total, f_used = breakdown(self.analysis, self.bd_model.currentText(), self.bd_scen.currentText(),
-                                        victim, obs, by_group=grouped, freq_hz=f)
+                                        victim, obs, freq_hz=f)
         self._bd_rows = rows
-        t.setHorizontalHeaderLabels(["#", "Group" if grouped else "Aggressor", "Group" if not grouped else "Members",
-                                     "Type", "dB", "Share", "Cumulative"])
         t.setRowCount(len(rows))
         for r, row in enumerate(rows):
             it = QtWidgets.QTableWidgetItem(str(row.rank))
@@ -1750,32 +1699,28 @@ class MainWindow(QtWidgets.QMainWindow):
             it.setCheckState(QtCore.Qt.Unchecked)
             t.setItem(r, 0, it)
             t.setItem(r, 1, ro_item(row.name))
-            t.setItem(r, 2, ro_item(str(row.members) if grouped else row.group))
-            t.setItem(r, 3, ro_item(row.xtype))
-            t.setItem(r, 4, NumItem(row.db))
+            t.setItem(r, 2, ro_item(row.xtype))
+            t.setItem(r, 3, NumItem(row.db))
             bar = QtWidgets.QProgressBar()
             bar.setRange(0, 1000)
             bar.setValue(int(round(row.share * 1000)))
             bar.setFormat(f"{row.share * 100:.1f} %")
-            t.setCellWidget(r, 5, bar)
-            t.setItem(r, 6, NumItem(row.cumulative * 100, f"{row.cumulative * 100:.1f} %"))
+            t.setCellWidget(r, 4, bar)
+            t.setItem(r, 5, NumItem(row.cumulative * 100, f"{row.cumulative * 100:.1f} %"))
         t.setColumnWidth(1, 140)
-        t.setColumnWidth(5, 180)
+        t.setColumnWidth(4, 180)
         top = rows[0].share * 100 if rows else 0
         n3 = rows[min(2, len(rows) - 1)].cumulative * 100 if rows else 0
         self.lbl_bd.setText(
             f"{self.bd_scen.currentText()} PSXT@{obs} | {victim} at {f_used / 1e9:g} GHz: "
-            f"{total:.2f} dB from {len(rows)} {'group(s)' if grouped else 'aggressor(s)'}"
+            f"{total:.2f} dB from {len(rows)} aggressor(s)"
             + (f";  largest {top:.1f} %, top 3 {n3:.1f} %" if rows else ""))
 
     def _bd_keys(self, rows) -> List[Key]:
         scen, victim, obs = self.bd_scen.currentText(), self.bd_victim.currentText(), self.bd_obs.currentText()
         keys = [Key(scen, "PSXT", obs, victim)]
         for row in rows:
-            if self.bd_group.isChecked():
-                keys.append(Key(scen, "PSXT_GRP", obs, victim, row.name))
-            else:
-                keys += row.keys
+            keys += row.keys
         return keys
 
     def _bd_add_topk(self) -> None:
@@ -2219,41 +2164,6 @@ class PortMapDialog(QtWidgets.QDialog):
         order = [self.list_sides.item(i).text() for i in range(self.list_sides.count())]
         if sorted(order) == sorted(self.project.locations) and order != self.project.locations:
             self.project.locations = order
-
-
-class RulesDialog(QtWidgets.QDialog):
-    """Regex rules that sort nets into groups and tags."""
-
-    def __init__(self, main: MainWindow) -> None:
-        super().__init__(main)
-        self.setWindowTitle("Group / tag rules")
-        self.resize(760, 640)
-        self.project = main.project
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.addWidget(QtWidgets.QLabel("<b>Group rules</b> - the first matching regex names the "
-                                       "group (used for speeds and the Select tab)"))
-        self.rules_group = RuleTable("Group")
-        self.rules_group.load_rows([list(r) for r in self.project.group_rules])
-        lay.addWidget(self.rules_group, 2)
-        lay.addWidget(QtWidgets.QLabel("<b>Tag rules</b> (optional, e.g. byte lanes)"))
-        self.rules_tag = RuleTable("Tag")
-        self.rules_tag.load_rows([list(r) for r in self.project.tag_rules])
-        lay.addWidget(self.rules_tag, 1)
-        self.check_clear = QtWidgets.QCheckBox("Also forget groups and tags set by hand")
-        lay.addWidget(self.check_clear)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def accept(self) -> None:
-        self.project.group_rules = self.rules_group.rules()
-        self.project.tag_rules = self.rules_tag.rules()
-        self.project._rx_cache.clear()
-        if self.check_clear.isChecked():
-            self.project.nets.clear()
-        self.project.sync_locations()
-        super().accept()
 
 
 def main(argv=None) -> int:

@@ -69,8 +69,8 @@
   var meta = "Generated " + D.generated + " · " + D.panels.length + " panel(s)";
   if (D.split_by.length) meta += " · split by " + D.split_by.join(", ");
   meta += " · Nyquist from " + D.speed.default_gbps + " Gbps";
-  var ov = Object.keys(D.speed.groups);
-  if (ov.length) meta += " (" + ov.map(function (g) { return g + " " + D.speed.groups[g]; }).join(", ") + ")";
+  var ov = Object.keys(D.speed.nets);
+  if (ov.length) meta += " (" + ov.map(function (g) { return g + " " + D.speed.nets[g]; }).join(", ") + ")";
   document.getElementById("meta").textContent = meta;
 
   function chip(parent, html, title, on, toggle) {

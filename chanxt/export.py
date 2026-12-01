@@ -40,8 +40,7 @@ def extract_table(
     include_nyquist: bool = True,
 ):
     """Rows of dB values, linearly interpolated, one row per (item, model)."""
-    proj = analysis.project
-    header = ["model", "scenario", "metric", "observed_at", "victim", "victim_group",
+    header = ["model", "scenario", "metric", "observed_at", "victim",
               "aggressor", "aggressor_at", "type", "label"]
     if include_nyquist:
         header += ["nyquist_GHz", "dB@nyquist"]
@@ -53,7 +52,7 @@ def extract_table(
                 continue
             row = [
                 m, key.scen or "(basic)", key.kind, key.obs, key.victim,
-                proj.group_of(key.victim), key.aggr, key.src, analysis.xtype(key),
+                key.aggr, key.src, analysis.xtype(key),
                 analysis.label(key),
             ]
             if include_nyquist:
@@ -149,7 +148,7 @@ def build_report(
         "panels": out_panels,
         "speed": {
             "default_gbps": proj.default_gbps,
-            "groups": dict(proj.group_gbps),
+            "nets": dict(proj.net_gbps),
         },
     }
 

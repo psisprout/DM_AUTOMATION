@@ -26,7 +26,6 @@ drop of a multi-drop bus) take the scenario's idle load.
 * ``XT``         one aggressor's contribution
 * ``PSXT``       power sum of every contribution
 * ``PSXT_TYPE``  power sum of the NEXT (or FEXT) contributions only
-* ``PSXT_GRP``   power sum of one aggressor group's contributions
 """
 
 from __future__ import annotations
@@ -42,8 +41,8 @@ from .touchstone import Network
 from .units import natural_key
 
 BASIC_KINDS = ("IL", "RL", "NEXT", "FEXT", "PSNEXT", "PSFEXT")
-SCENARIO_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "PSXT_GRP", "XT")
-ALL_KINDS = ("IL", "RL", "NEXT", "FEXT", "PSNEXT", "PSFEXT", "PSXT", "PSXT_TYPE", "PSXT_GRP", "XT")
+SCENARIO_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT")
+ALL_KINDS = ("IL", "RL", "NEXT", "FEXT", "PSNEXT", "PSFEXT", "PSXT", "PSXT_TYPE", "XT")
 KIND_LABELS = {
     "IL": "IL",
     "RL": "RL",
@@ -53,7 +52,6 @@ KIND_LABELS = {
     "PSFEXT": "PSFEXT",
     "PSXT": "Scenario PSXT (total)",
     "PSXT_TYPE": "Scenario PSXT, NEXT / FEXT part",
-    "PSXT_GRP": "Scenario PSXT per aggressor group",
     "XT": "Scenario XT (each aggressor)",
 }
 #: kinds with one curve per aggressor - the ones that need aggressor filtering
@@ -66,7 +64,7 @@ class Key(NamedTuple):
     kind: str
     obs: str  # where the victim is observed (IL: receiving end)
     victim: str
-    aggr: str = ""  # aggressor net, aggressor group (PSXT_GRP) or NEXT/FEXT (PSXT_TYPE)
+    aggr: str = ""  # aggressor net, or NEXT/FEXT (PSXT_TYPE)
     src: str = ""  # where the aggressor is driven (IL: sending end)
 
 
@@ -76,7 +74,6 @@ class Item:
     row: int
     cols: Tuple[int, ...]
     xtype: str = ""  # NEXT / FEXT / NEXT+FEXT for crosstalk items
-    agroup: str = ""
 
 
 @dataclass
@@ -85,8 +82,6 @@ class PortInfo:
     name: str
     net: str
     loc: str
-    group: str
-    tag: str
     role: str = ROLE_SIGNAL
 
 
@@ -187,9 +182,7 @@ class Analysis:
                     net_name = ""
                 else:
                     seen[(net_name, loc)] = i
-            group = proj.group_of(net_name) if net_name else ""
-            tag = proj.tag_of(net_name) if net_name else ""
-            out.append(PortInfo(i, name, net_name, loc if net_name else "", group, tag, role))
+            out.append(PortInfo(i, name, net_name, loc if net_name else "", role))
         if no_side:
             self.messages.append(
                 f"{spec.alias}: {len(no_side)} signal port(s) have no net and are left at "
@@ -243,17 +236,10 @@ class Analysis:
             ordered[net] = dict(sorted(nets[net].items(), key=lambda kv: self._loc_order(kv[0])))
         return ordered
 
-    def in_scope(self, victim: str, aggressor: str) -> bool:
-        if victim == aggressor:
-            return False
-        proj = self.project
-        if proj.aggr_groups and proj.group_of(aggressor) not in proj.aggr_groups:
-            return False
-        if proj.aggr_tag_mode == "same_tag":
-            vt = proj.tag_of(victim)
-            if vt and proj.tag_of(aggressor) != vt:
-                return False
-        return True
+    @staticmethod
+    def in_scope(victim: str, aggressor: str) -> bool:
+        """Every other signal net is an aggressor."""
+        return victim != aggressor
 
     def _add(self, md: ModelData, key: Key, item: Item) -> None:
         md.items[key] = item
@@ -262,7 +248,6 @@ class Analysis:
     # -- basic ----------------------------------------------------------
 
     def _basic_items(self, md: ModelData, ds: int) -> None:
-        proj = self.project
         nets = self._signal_nets(md, ds)
         for v, vports in nets.items():
             locs = list(vports)
@@ -279,15 +264,14 @@ class Analysis:
                 for a, aports in nets.items():
                     if not self.in_scope(v, a):
                         continue
-                    ag = proj.group_of(a)
                     for y, ky in aports.items():
                         if not self.side_known(y):
                             continue
                         if y == x:
-                            self._add(md, Key("", "NEXT", x, v, a), Item(ds, kx, (ky,), "NEXT", ag))
+                            self._add(md, Key("", "NEXT", x, v, a), Item(ds, kx, (ky,), "NEXT"))
                             next_cols.append(ky)
                         else:
-                            self._add(md, Key("", "FEXT", x, v, a, y), Item(ds, kx, (ky,), "FEXT", ag))
+                            self._add(md, Key("", "FEXT", x, v, a, y), Item(ds, kx, (ky,), "FEXT"))
                             fext.setdefault(y, []).append(ky)
                 if next_cols:
                     self._add(md, Key("", "PSNEXT", x, v), Item(ds, kx, tuple(next_cols), "NEXT"))
@@ -338,7 +322,6 @@ class Analysis:
 
     def _scenario_items(self, md: ModelData, ds: int, scen: Scenario,
                         sides: Dict[str, Tuple[str, List[str]]]) -> None:
-        proj = self.project
         pos = md.datasets[ds].pos
         roles: Dict[str, tuple] = {}
         for net, (inp, outs) in sides.items():
@@ -354,7 +337,6 @@ class Analysis:
             for x, kx in outs:
                 total: List[int] = []
                 by_type: Dict[str, List[int]] = {"NEXT": [], "FEXT": []}
-                by_group: Dict[str, List[Tuple[int, str]]] = {}
                 for a, (ain, ka, _) in roles.items():
                     if not self.in_scope(v, a):
                         continue
@@ -362,32 +344,16 @@ class Analysis:
                         typ = "NEXT" if ain == x else "FEXT"
                     else:
                         typ = "XT"  # value is the same; only the label needs sides
-                    ag = proj.group_of(a)
-                    self._add(md, Key(name, "XT", x, v, a, ain), Item(ds, kx, (ka,), typ, ag))
+                    self._add(md, Key(name, "XT", x, v, a, ain), Item(ds, kx, (ka,), typ))
                     total.append(ka)
                     if typ in by_type:
                         by_type[typ].append(ka)
-                    by_group.setdefault(ag, []).append((ka, typ))
                 if not total:
                     continue
                 self._add(md, Key(name, "PSXT", x, v), Item(ds, kx, tuple(total), _types(by_type)))
                 for typ, cols in by_type.items():
                     if cols:
                         self._add(md, Key(name, "PSXT_TYPE", x, v, typ), Item(ds, kx, tuple(cols), typ))
-                for g in sorted(by_group, key=self._group_order):
-                    cols = [c for c, _ in by_group[g]]
-                    typs = {t for _, t in by_group[g]}
-                    xt = "+".join(t for t in ("NEXT", "FEXT", "XT") if t in typs)
-                    self._add(md, Key(name, "PSXT_GRP", x, v, g), Item(ds, kx, tuple(cols), xt, g))
-
-    def _group_order(self, group: str) -> int:
-        groups = self.project.all_groups()
-        return groups.index(group) if group in groups else len(groups)
-
-    def victim_groups(self) -> List[str]:
-        """Groups that have at least one curve, in display order."""
-        used = {self.project.group_of(k.victim) for md in self.models.values() for k in md.items}
-        return [g for g in self.project.all_groups() if g in used]
 
     # ------------------------------------------------------------------
     # queries
@@ -423,7 +389,7 @@ class Analysis:
         return float(d0 + t * (d1 - d0))
 
     def nyquist_hz(self, key: Key) -> float:
-        return self.project.nyquist_hz(self.project.group_of(key.victim))
+        return self.project.nyquist_hz(key.victim)
 
     def value_at_nyquist(self, alias: str, key: Key) -> float:
         return self.value_at(alias, key, self.nyquist_hz(key))
@@ -480,9 +446,6 @@ def label(key: Key, multi_loc: bool = False, xtype: str = "") -> str:
         return f"{s}PSXT@{key.obs} | {v}"
     if k == "PSXT_TYPE":
         return f"{s}PS{a}@{key.obs} | {v}"
-    if k == "PSXT_GRP":
-        tail = f" ({xtype})" if xtype else ""
-        return f"{s}PSXT@{key.obs} | {v} ← [{a}]{tail}"
     return f"{s}{k}@{key.obs} | {v}"
 
 
@@ -491,8 +454,6 @@ def metric_name(key: Key) -> str:
     s = f"{key.scen} " if key.scen else ""
     if key.kind == "PSXT_TYPE":
         return f"{s}PS{key.aggr}"
-    if key.kind == "PSXT_GRP":
-        return f"{s}PSXT by group"
     return f"{s}{key.kind}"
 
 
