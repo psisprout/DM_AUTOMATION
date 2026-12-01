@@ -19,13 +19,19 @@ from chanxt.analysis import Analysis, Key, label  # noqa: E402
 from chanxt.cli import main as cli_main  # noqa: E402
 from chanxt.project import (  # noqa: E402
     NAME_RULES,
+    ROLE_SIGNAL,
+    ROLE_TERM,
     DirRule,
-    ModelSpec,
+    PortMap,
     Project,
     Scenario,
     TermRule,
     apply_lp5x_preset,
     auto_name_rule,
+    default_scenario,
+    direction_choices,
+    direction_text,
+    is_untouched_default,
     parse_names,
     positional_locations,
     positional_nets,
@@ -271,7 +277,7 @@ class AnalysisTests(unittest.TestCase):
         ]
         for key, ref in checks:
             np.testing.assert_allclose(a.curve("A", key), db(ref), atol=1e-4, err_msg=str(key))
-        others = [n for n in fx.LP5_NETS + ["VDDQ"] if n != "DQ3"]
+        others = [n for n in fx.LP5_NETS if n != "DQ3"]  # VDDQ and NC1 are terminations
         ps = sum(s2[:, i["DQ3_SoC"], i[f"{n}_SoC"]] for n in others)
         np.testing.assert_allclose(a.curve("A", Key("", "PSNEXT", "SoC", "DQ3")), db(ps), atol=1e-4)
         ps = sum(s2[:, i["DQ3_DRAM"], i[f"{n}_SoC"]] for n in others)
@@ -338,6 +344,23 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn("CA0", aggr)
         self.assertIn("RDQS0_t", aggr)
 
+    def test_terminated_ports_need_no_side(self):
+        net, _ = fx.channel(1.0, nets=["DQ0", "DQ1"], power="VDDQ", nc=None)
+        p = Project()
+        add_model(p, net, "m")
+        spec = p.models[0]
+        for pm in spec.ports:
+            if pm.net == "VDDQ":
+                pm.loc = ""  # a rail whose name carries no side
+        a = Analysis(p, {"m": net}).build()
+        self.assertFalse(any("no side" in m for m in a.messages), a.messages)
+        terms = a.models["m"].datasets[0].terms
+        self.assertEqual([terms[i].type for i, pm in enumerate(spec.ports) if pm.net == "VDDQ"],
+                         ["short", "short"])
+        spec.ports[0].loc = ""  # a signal port without a side cannot be analysed
+        a = Analysis(p, {"m": net}).build()
+        self.assertTrue(any("no side" in m for m in a.messages))
+
     def test_labels(self):
         self.assertEqual(label(Key("", "FEXT", "DRAM", "DQ3", "DQ2", "SoC")), "FEXT@DRAM | DQ3 ← DQ2@SoC")
         self.assertEqual(label(Key("WRITE", "PSXT_TYPE", "DRAM", "DQ3", "NEXT")), "WRITE PSNEXT@DRAM | DQ3")
@@ -357,8 +380,9 @@ class MultiDropTests(unittest.TestCase):
         p.locations = ["SoC", "DRAM0", "DRAM1"]
         p.scenarios = [
             Scenario("WR_BOTH", [DirRule("group", "DQ", "SoC", ["DRAM0", "DRAM1"])]),
+            # rank 0 only: the DRAM1 drop is neither IN nor OUT and takes the idle load
             Scenario("WR_R0", [DirRule("group", "DQ", "SoC", ["DRAM0"])],
-                     [TermRule("group", "DQ", "DRAM1", "open")]),
+                     idle=TermRule(type="open")),
         ]
         cls.p = p
         cls.a = Analysis(p, {"md": cls.net}).build()
@@ -401,8 +425,10 @@ class ProjectFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             snp = write_touchstone(net, os.path.join(tmp, "m.s4p"))
             p = project_for({"m": read_touchstone(snp)})
-            p.nets["DQ1"] = {"group": "X", "tag": "T"}
-            p.scenarios[0].terminations.append(TermRule("net", "DQ*", "DRAM", "rc_parallel", r=40, c=1e-12))
+            p.nets["DQ1"] = {"group": "X", "tag": "T", "role": ROLE_TERM}
+            p.set_term("DQ1", "DRAM", TermRule(type="rc_parallel", r=40, c=1e-12))
+            p.scenarios[0].idle = TermRule(type="r", r=48.0)
+            p.set_direction(p.scenarios[1], "DQ0", "DRAM", ["SoC"], False)
             p.presets["mine"] = FilterSpec(kinds=["IL"]).to_dict()
             path = os.path.join(tmp, "proj.json")
             p.save(path)
@@ -412,20 +438,83 @@ class ProjectFileTests(unittest.TestCase):
             q = Project.load(path)
             self.assertEqual(q.to_dict(), p.to_dict())
             self.assertEqual(q.models[0].path, os.path.join(tmp, "m.s4p"))
-            t = q.resolve_term("DQ1", "DRAM", q.scenarios[0])
+            t = q.resolve_term("DQ1", "DRAM")
             self.assertEqual((t.type, t.r, t.c), ("rc_parallel", 40.0, 1e-12))
+            self.assertEqual((q.scenarios[0].idle.type, q.scenarios[0].idle.r), ("r", 48.0))
+            self.assertEqual(q.role_of("DQ1"), ROLE_TERM)
+            d = q.resolve_direction(q.scenarios[1], "DQ0")
+            self.assertEqual((d.scope, d.inp, d.out), ("net", "DRAM", ["SoC"]))
 
     def test_termination_precedence(self):
         p = Project()
-        p.terminations = [TermRule("group", "DQ", "*", "short"), TermRule("net", "DQ1", "*", "open"),
-                          TermRule("group", "DQ", "DRAM", "r", r=40)]
-        s = Scenario("S", terminations=[TermRule("group", "DQ", "SoC", "c", c=1e-12)])
-        self.assertEqual(p.resolve_term("DQ0", "SoC").type, "short")
-        self.assertEqual(p.resolve_term("DQ0", "DRAM").type, "r")
-        self.assertEqual(p.resolve_term("DQ1", "DRAM").type, "open")  # net beats group
-        self.assertEqual(p.resolve_term("DQ1", "SoC", s).type, "c")  # scenario beats global
-        self.assertEqual(p.resolve_term("CA0", "SoC").type, "signal")
+        p.terminations = [TermRule("group", "POWER", "*", "short"),
+                          TermRule("net", "VDDQ", "*", "open"),
+                          TermRule("group", "POWER", "DRAM", "r", r=40),
+                          TermRule("glob", "VDD2*", "*", "c", c=1e-12)]
+        self.assertEqual(p.resolve_term("VDD1", "SoC").type, "short")
+        self.assertEqual(p.resolve_term("VDD1", "DRAM").type, "r")  # a side beats *
+        self.assertEqual(p.resolve_term("VDDQ", "DRAM").type, "open")  # net beats group
+        self.assertEqual(p.resolve_term("VDD2H", "SoC").type, "c")  # pattern beats group
+        self.assertEqual(p.resolve_term("VDDQX", "SoC").type, "short")  # "net" is exact
+        self.assertEqual(p.resolve_term("NC3", "DRAM").type, "z0")  # termination, no rule
+        self.assertEqual(p.resolve_term("CA0", "SoC").type, "signal")  # signal nets are kept
         self.assertEqual(p.resolve_term("", "SoC").type, "z0")
+        p.set_term("VDDQ", "DRAM", TermRule(type="r", r=1.0))
+        self.assertEqual(p.resolve_term("VDDQ", "DRAM").type, "r")
+        self.assertEqual(p.resolve_term("VDDQ", "SoC").type, "open")
+        p.clear_term("VDDQ", "DRAM")
+        self.assertEqual(p.resolve_term("VDDQ", "DRAM").type, "open")
+
+    def test_roles(self):
+        p = Project()
+        self.assertEqual(p.role_of("VDDQ"), ROLE_TERM)
+        self.assertEqual(p.role_of("NC1"), ROLE_TERM)
+        self.assertEqual(p.role_of("DQ0"), ROLE_SIGNAL)
+        p.set_role("DQ0", ROLE_TERM)
+        self.assertEqual(p.nets["DQ0"], {"role": ROLE_TERM})
+        p.set_role("DQ0", ROLE_SIGNAL)  # back to the rule: nothing stored
+        self.assertNotIn("DQ0", p.nets)
+        # a terminated rail's side token is not a location
+        p.models.append(type("M", (), {})())
+        p.models[0].ports = [PortMap("DQ0", "SoC"), PortMap("DQ0", "DRAM"), PortMap("VDD", "CORE")]
+        p.sync_locations()
+        self.assertEqual(p.locations, ["SoC", "DRAM"])
+        self.assertEqual(p.all_nets(ROLE_TERM), ["VDD"])
+        self.assertEqual(p.net_locations("DQ0"), ["SoC", "DRAM"])
+
+    def test_directions(self):
+        p = Project()
+        p.locations = ["SoC", "DRAM"]
+        s = default_scenario(p)
+        self.assertTrue(is_untouched_default(p, s))
+        self.assertEqual(p.resolve_direction(s, "DQ0").inp, "SoC")
+        p.set_group_direction(s, "DQ", "DRAM", ["SoC"])
+        p.set_direction(s, "DQ7", "SoC", ["DRAM"])
+        self.assertFalse(is_untouched_default(p, s))
+        self.assertEqual(p.resolve_direction(s, "DQ0").inp, "DRAM")  # group
+        self.assertEqual(p.resolve_direction(s, "DQ7").inp, "SoC")  # net beats group
+        self.assertEqual(p.resolve_direction(s, "CA0").inp, "SoC")  # every-group default
+        p.set_direction(s, "DQ7", "", [], True)
+        self.assertTrue(p.resolve_direction(s, "DQ7").quiet)
+        self.assertEqual(len([d for d in s.directions if d.name == "DQ7"]), 1)
+        self.assertEqual(direction_text(p.resolve_direction(s, "DQ0")), "DRAM → SoC")
+        self.assertEqual([c[0] for c in direction_choices(["SoC", "DRAM"])],
+                         ["SoC → DRAM", "DRAM → SoC", "Quiet"])
+        md = [c[0] for c in direction_choices(["SoC", "D0", "D1"])]
+        self.assertIn("SoC → D0, D1", md)
+        self.assertIn("SoC → D1", md)
+        self.assertEqual(len(md), 3 * 3 + 1)
+
+    def test_preset_replaces_an_untouched_default(self):
+        p = Project()
+        p.locations = ["SoC", "DRAM"]
+        p.scenarios = [default_scenario(p)]
+        apply_lp5x_preset(p, "SoC", "DRAM")
+        self.assertEqual([s.name for s in p.scenarios], ["WRITE", "READ"])
+        p.scenarios.insert(0, default_scenario(p))
+        p.set_direction(p.scenarios[0], "DQ0", "DRAM", ["SoC"])
+        apply_lp5x_preset(p, "SoC", "DRAM")
+        self.assertEqual([s.name for s in p.scenarios], ["DEFAULT", "WRITE", "READ"])
 
 
 class SelectTests(unittest.TestCase):

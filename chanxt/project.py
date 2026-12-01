@@ -1,9 +1,15 @@
 """The project: everything the user sets up, saved and loaded as JSON.
 
 Nothing in here touches S-parameters.  It answers questions like "which net
-and location is port 7 of revA", "which group is DQ12 in", "how is a POWER
-port terminated in the WRITE scenario" and "what is the Nyquist frequency of
-a CA victim".  :mod:`chanxt.analysis` turns those answers into numbers.
+and side is port 7 of revA", "is VDDQ analysed or terminated", "which port of
+DQ3 drives in WRITE" and "what is the Nyquist frequency of a CA victim".
+:mod:`chanxt.analysis` turns those answers into numbers.
+
+Every net has a *role*:
+
+* ``signal`` - analysed.  Its ports stay ports, and each scenario says which
+  of them is IN (driver) and which are OUT (receivers).
+* ``term``   - terminated.  Each of its ports gets a load (short, open, R ...).
 """
 
 from __future__ import annotations
@@ -19,9 +25,17 @@ from .units import name_matcher
 
 FORMAT_VERSION = 1
 
+ROLE_SIGNAL = "signal"
+ROLE_TERM = "term"
+ROLE_LABELS = {ROLE_SIGNAL: "Signal", ROLE_TERM: "Termination"}
+#: groups whose nets start out terminated rather than analysed
+TERM_ROLE_GROUPS = ("POWER", "UNUSED")
+
 #: termination types; "signal" keeps the port, "z0" leaves it at its
 #: reference impedance (i.e. drops it), the rest load it
 TERM_TYPES = ("signal", "z0", "short", "open", "r", "l", "c", "rc_series", "rc_parallel")
+#: what a termination net's port can be set to
+LOAD_TYPES = TERM_TYPES[1:]
 TERM_LABELS = {
     "signal": "Signal (analyse)",
     "z0": "Z0 (reference load)",
@@ -74,7 +88,7 @@ DEFAULT_TAG_RULES: List[Tuple[str, str]] = [
     (r"(?<![A-Z0-9])(DQ([89]|1[0-5])|DMI?1|RDQS1|WCK1)(?![0-9])", "Byte1"),
 ]
 
-#: groups that are terminated rather than analysed in a new project
+#: default loads for termination nets, by group
 DEFAULT_TERMINATIONS = [
     {"scope": "group", "name": "POWER", "loc": "*", "type": "short"},
     {"scope": "group", "name": "UNUSED", "loc": "*", "type": "open"},
@@ -103,7 +117,7 @@ class ModelSpec:
 
 @dataclass
 class TermRule:
-    scope: str = "group"  # "group" | "net" (net names may be globs)
+    scope: str = "group"  # "group" | "net" (exact name) | "glob" (net name pattern)
     name: str = ""
     loc: str = "*"
     type: str = "signal"
@@ -123,7 +137,7 @@ class TermRule:
 
 @dataclass
 class DirRule:
-    scope: str = "group"  # "group" | "net"
+    scope: str = "group"  # "group" ("*" = every group) | "net" (exact) | "glob"
     name: str = ""
     inp: str = ""  # location of the driver
     out: list[str] = field(default_factory=list)  # receiver locations
@@ -134,7 +148,9 @@ class DirRule:
 class Scenario:
     name: str
     directions: list[DirRule] = field(default_factory=list)
-    terminations: list[TermRule] = field(default_factory=list)
+    #: load on a signal net's ports that are neither its IN nor an OUT in this
+    #: scenario - only nets with 3+ ports have such ports (multi-drop)
+    idle: TermRule = field(default_factory=lambda: TermRule(scope="net", type="z0"))
 
 
 @dataclass
@@ -144,7 +160,7 @@ class Project:
     locations: list[str] = field(default_factory=list)
     group_rules: List[Tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_GROUP_RULES))
     tag_rules: List[Tuple[str, str]] = field(default_factory=lambda: list(DEFAULT_TAG_RULES))
-    nets: Dict[str, Dict[str, str]] = field(default_factory=dict)  # manual group/tag
+    nets: Dict[str, Dict[str, str]] = field(default_factory=dict)  # manual group/tag/role
     terminations: list[TermRule] = field(
         default_factory=lambda: [TermRule(**t) for t in DEFAULT_TERMINATIONS]
     )
@@ -197,11 +213,39 @@ class Project:
             return entry["tag"]
         return self.rule_tag(net)
 
-    def all_nets(self) -> list[str]:
+    def rule_role(self, net: str) -> str:
+        return ROLE_TERM if self.group_of(net) in TERM_ROLE_GROUPS else ROLE_SIGNAL
+
+    def role_of(self, net: str) -> str:
+        manual = self.nets.get(net, {}).get("role")
+        return manual if manual in (ROLE_SIGNAL, ROLE_TERM) else self.rule_role(net)
+
+    def set_net_field(self, net: str, key: str, value: str, rule_value: str) -> None:
+        """Store a manual group/tag/role, or drop it when it equals the rule's."""
+        entry = self.nets.setdefault(net, {})
+        if value == rule_value:
+            entry.pop(key, None)
+        else:
+            entry[key] = value
+        if not entry:
+            self.nets.pop(net, None)
+
+    def set_role(self, net: str, role: str) -> None:
+        self.set_net_field(net, "role", role, self.rule_role(net))
+
+    def all_nets(self, role: Optional[str] = None) -> list[str]:
         from .units import natural_key
 
         seen = {p.net for m in self.models for p in m.ports if p.net}
+        if role:
+            seen = {n for n in seen if self.role_of(n) == role}
         return sorted(seen, key=natural_key)
+
+    def net_locations(self, net: str) -> list[str]:
+        """Sides the net has a port at, over every model, in location order."""
+        locs = {p.loc for m in self.models for p in m.ports if p.net == net and p.loc}
+        order = self.locations
+        return sorted(locs, key=lambda x: (order.index(x) if x in order else len(order), x))
 
     def all_groups(self) -> list[str]:
         """Groups in rule order, then any others in use."""
@@ -219,11 +263,15 @@ class Project:
         return sorted({t for t in (self.tag_of(n) for n in self.all_nets()) if t})
 
     def sync_locations(self) -> None:
-        """Keep ``locations`` ordered as the user set it, adding new ones."""
+        """Keep ``locations`` ordered as the user set it, adding new ones.
+
+        Only signal nets count: a side token on a terminated rail (VDD_CORE)
+        is not a location anything is analysed at.
+        """
         used = []
         for m in self.models:
             for p in m.ports:
-                if p.loc and p.loc not in used:
+                if p.loc and p.loc not in used and p.net and self.role_of(p.net) == ROLE_SIGNAL:
                     used.append(p.loc)
         kept = [x for x in self.locations if x in used]
         self.locations = kept + [x for x in used if x not in kept]
@@ -238,29 +286,70 @@ class Project:
 
     # -- terminations / directions ------------------------------------
 
-    def resolve_term(self, net: str, loc: str, scenario: Optional[Scenario] = None) -> TermRule:
-        """Scenario net > scenario group > global net > global group > default."""
+    def resolve_term(self, net: str, loc: str) -> TermRule:
+        """How a port is handled outside any scenario.
+
+        A signal net's port stays a port.  A termination net's port takes the
+        most specific rule: net > net pattern > group, a side beating ``*``;
+        with no rule it is left at its reference impedance (Z0).
+        """
         if not net:
             return TermRule(scope="net", name="", type="z0")
+        if self.role_of(net) == ROLE_SIGNAL:
+            return TermRule(scope="net", name=net, loc=loc or "*", type="signal")
         group = self.group_of(net)
-        layers = ([scenario.terminations] if scenario else []) + [self.terminations]
-        for rules in layers:
-            for scope, key in (("net", net), ("group", group)):
-                hit = _best_rule(rules, scope, key, loc)
-                if hit is not None:
-                    return hit
-        return TermRule(scope="net", name=net, type="signal")
+        for scope, key in (("net", net), ("glob", net), ("group", group)):
+            hit = _best_rule(self.terminations, scope, key, loc)
+            if hit is not None:
+                if hit.type == "signal":  # only signal nets are analysed
+                    return TermRule(scope=hit.scope, name=hit.name, loc=hit.loc, type="z0")
+                return hit
+        return TermRule(scope="net", name=net, loc=loc or "*", type="z0")
 
     def resolve_direction(self, scenario: Scenario, net: str) -> Optional[DirRule]:
+        """Net > net pattern > group > every group (``*``); later rows win."""
         group = self.group_of(net)
-        for scope, key in (("net", net), ("group", group)):
+        for scope, key in (("net", net), ("glob", net), ("group", group), ("all", "*")):
             hit = None
             for rule in scenario.directions:
-                if rule.scope == scope and _name_hit(rule.name, key, scope):
-                    hit = rule  # later rows win
+                rscope = "all" if rule.scope == "group" and rule.name == "*" else rule.scope
+                if rscope == scope and (scope == "all" or _name_hit(rule.name, key, scope)):
+                    hit = rule
             if hit is not None:
                 return hit
         return None
+
+    # -- editing helpers (what the GUI writes) ---------------------------
+
+    def set_direction(self, scenario: Scenario, net: str, inp: str, out: List[str],
+                      quiet: bool = False) -> None:
+        """Give one net its own IN/OUT in ``scenario`` (replacing any it had)."""
+        scenario.directions = [d for d in scenario.directions
+                               if not (d.scope == "net" and d.name == net)]
+        scenario.directions.append(DirRule("net", net, inp, list(out), quiet))
+
+    def set_group_direction(self, scenario: Scenario, group: str, inp: str, out: List[str],
+                            quiet: bool = False) -> None:
+        """Set a whole group, dropping the per-net choices of its nets."""
+        nets = {n for n in self.all_nets() if self.group_of(n) == group}
+        scenario.directions = [
+            d for d in scenario.directions
+            if not ((d.scope == "group" and d.name.lower() == group.lower())
+                    or (d.scope == "net" and d.name in nets))
+        ]
+        scenario.directions.append(DirRule("group", group, inp, list(out), quiet))
+
+    def set_term(self, net: str, loc: str, rule: TermRule) -> None:
+        """Give one port of a termination net its own load (``loc`` "" = every side)."""
+        side = loc or "*"
+        self.terminations = [t for t in self.terminations
+                             if not (t.scope == "net" and t.name == net and (t.loc or "*") == side)]
+        self.terminations.append(TermRule("net", net, side, rule.type, rule.r, rule.l, rule.c))
+
+    def clear_term(self, net: str, loc: str) -> None:
+        side = loc or "*"
+        self.terminations = [t for t in self.terminations
+                             if not (t.scope == "net" and t.name == net and (t.loc or "*") == side)]
 
     def scenario(self, name: str) -> Optional[Scenario]:
         for s in self.scenarios:
@@ -298,7 +387,7 @@ class Project:
                          "out": list(d.out), "quiet": d.quiet}
                         for d in s.directions
                     ],
-                    "terminations": [_term_dict(t) for t in s.terminations],
+                    "idle_term": _term_dict(s.idle),
                 }
                 for s in self.scenarios
             ],
@@ -341,7 +430,8 @@ class Project:
                             quiet=bool(x.get("quiet", False)))
                     for x in s.get("directions", [])
                 ],
-                terminations=[_term_from(t) for t in s.get("terminations", [])],
+                idle=_term_from(s["idle_term"]) if "idle_term" in s
+                else TermRule(scope="net", type="z0"),
             )
             for s in d.get("scenarios", [])
         ]
@@ -373,6 +463,8 @@ class Project:
 def _name_hit(rule_name: str, key: str, scope: str) -> bool:
     if scope == "group":
         return rule_name.lower() == key.lower()
+    if scope == "net":
+        return rule_name == key
     return name_matcher(rule_name)(key) if rule_name else False
 
 
@@ -399,7 +491,7 @@ def _term_dict(t: TermRule) -> dict:
 
 def _term_from(d: dict) -> TermRule:
     t = TermRule(scope=d.get("scope", "group"), name=d.get("name", ""),
-                 loc=d.get("loc", "*") or "*", type=d.get("type", "signal"))
+                 loc=d.get("loc", "*") or "*", type=d.get("type", "z0"))
     if t.type not in TERM_TYPES:
         raise ValueError(f"unknown termination type {t.type!r}")
     for k in ("r", "l", "c"):
@@ -518,6 +610,46 @@ def positional_nets(n: int, layout: str, net_names: list[str]) -> list[str]:
 
 LP5X_CTRL_DRIVEN_WRITE = ("DQ", "DM", "CA", "CS", "CK", "WCK")
 LP5X_MEM_DRIVEN_READ = ("DQ", "DM", "RDQS")
+DEFAULT_SCENARIO = "DEFAULT"
+
+
+def default_scenario(project: Project) -> Scenario:
+    """One scenario: every signal net driven at the first side, received at the rest."""
+    locs = project.locations
+    return Scenario(DEFAULT_SCENARIO, [DirRule("group", "*", locs[0] if locs else "", list(locs[1:]))])
+
+
+def is_untouched_default(project: Project, scenario: Scenario) -> bool:
+    if scenario.name != DEFAULT_SCENARIO or len(scenario.directions) != 1:
+        return False
+    d = scenario.directions[0]
+    return d.scope == "group" and d.name == "*" and scenario.idle.type == "z0"
+
+
+def direction_text(rule: Optional[DirRule]) -> str:
+    if rule is None:
+        return "(not set)"
+    if rule.quiet:
+        return "Quiet"
+    return f"{rule.inp} → {', '.join(rule.out)}" if rule.out else f"{rule.inp} → ?"
+
+
+def direction_choices(locs: List[str]) -> List[Tuple[str, str, List[str], bool]]:
+    """Every sensible (label, IN, OUTs, quiet) for a net with ports at ``locs``.
+
+    Two sides give A → B and B → A.  With more (multi-drop) each side can drive
+    all the others or any single one of them.
+    """
+    out: List[Tuple[str, str, List[str], bool]] = []
+    for inp in locs:
+        others = [x for x in locs if x != inp]
+        if not others:
+            continue
+        out.append((f"{inp} → {', '.join(others)}", inp, others, False))
+        if len(others) > 1:
+            out += [(f"{inp} → {o}", inp, [o], False) for o in others]
+    out.append(("Quiet", "", [], True))
+    return out
 
 
 def apply_lp5x_preset(project: Project, ctrl: str, mem: str, gbps: float = 10.667) -> None:
@@ -543,7 +675,8 @@ def apply_lp5x_preset(project: Project, ctrl: str, mem: str, gbps: float = 10.66
         "WRITE": Scenario("WRITE", rules(LP5X_CTRL_DRIVEN_WRITE)),
         "READ": Scenario("READ", rules(read_ctrl)),
     }
-    kept = [s for s in project.scenarios if s.name not in scen]
+    kept = [s for s in project.scenarios
+            if s.name not in scen and not is_untouched_default(project, s)]
     project.scenarios = kept + [scen["WRITE"], scen["READ"]]
     project.default_gbps = gbps
     project.group_gbps.update({"CA": round(gbps / 4, 4), "CK": round(gbps / 4, 4),

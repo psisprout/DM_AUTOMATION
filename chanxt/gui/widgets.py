@@ -1,11 +1,9 @@
-"""Reusable editors: check lists, rule tables, termination and direction tables."""
+"""Reusable editors: check lists, rule tables, combo helpers."""
 
 from __future__ import annotations
 
 from typing import List, Optional, Sequence
 
-from ..project import TERM_FIELDS, TERM_LABELS, TERM_TYPES, DirRule, TermRule
-from ..units import fmt_si, parse_si
 from .qtcompat import QtCore, QtGui, QtWidgets, Signal
 
 BAD = QtGui.QColor("#fbe0de")
@@ -248,115 +246,6 @@ class RuleTable(EditTable):
             if pattern and name:
                 out.append((pattern, name))
         return out
-
-
-class TermTable(EditTable):
-    """Termination rules: scope, name, location, type and values."""
-
-    def __init__(self, parent=None, hint: str = "") -> None:
-        super().__init__(["Scope", "Group / net (glob)", "Location", "Termination", "R (Ω)", "L (H)", "C (F)"],
-                         parent, hint=hint or "Net beats group; a location beats *; later rows win. "
-                         "Values take SI suffixes: 40, 1p, 2.2n, 1meg.")
-        self.groups: List[str] = []
-        self.locs: List[str] = []
-        for c, w in enumerate((90, 150, 90, 170, 70, 70)):
-            self.table.setColumnWidth(c, w)
-
-    def set_choices(self, groups: List[str], locs: List[str]) -> None:
-        self.groups, self.locs = list(groups), list(locs)
-
-    def add_row(self, values=None) -> None:
-        t: TermRule = values if isinstance(values, TermRule) else TermRule(
-            scope="group", name=self.groups[0] if self.groups else "", type="short")
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        self._cell_combo(r, 0, combo(["group", "net"], t.scope))
-        self._cell_combo(r, 1, combo(self.groups, t.name, editable=True))
-        self._cell_combo(r, 2, combo(["*"] + self.locs, t.loc or "*", editable=True))
-        self._cell_combo(r, 3, combo([TERM_LABELS[k] for k in TERM_TYPES], t.type, data=TERM_TYPES))
-        for c, k in ((4, "r"), (5, "l"), (6, "c")):
-            v = getattr(t, k)
-            self._set_text(r, c, fmt_si(v) if (k in TERM_FIELDS[t.type] or v) else "")
-
-    def row_values(self, r: int) -> TermRule:
-        w = self.table.cellWidget
-        t = TermRule(scope=combo_value(w(r, 0)), name=combo_value(w(r, 1)),
-                     loc=combo_value(w(r, 2)) or "*", type=combo_value(w(r, 3)))
-        for c, k in ((4, "r"), (5, "l"), (6, "c")):
-            text = self._text(r, c)
-            if text:
-                try:
-                    setattr(t, k, parse_si(text))
-                except ValueError:
-                    pass
-        return t
-
-    def rules(self) -> List[TermRule]:
-        """Valid rules; marks cells that are missing a needed value."""
-        out = []
-        self._mute = True
-        for r in range(self.table.rowCount()):
-            t = self.row_values(r)
-            ok = bool(t.name)
-            for c, k in ((4, "r"), (5, "l"), (6, "c")):
-                it = self.table.item(r, c) or QtWidgets.QTableWidgetItem("")
-                if self.table.item(r, c) is None:
-                    self.table.setItem(r, c, it)
-                need = k in TERM_FIELDS[t.type]
-                good = True
-                if need:
-                    try:
-                        good = parse_si(it.text()) > 0
-                    except ValueError:
-                        good = False
-                it.setBackground(BAD if (need and not good) else QtGui.QBrush())
-                ok = ok and good
-            if ok:
-                out.append(t)
-        self._mute = False
-        return out
-
-
-class DirTable(EditTable):
-    """Scenario directions: who drives (IN) and who receives (OUT)."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(["Scope", "Group / net (glob)", "IN (driver)", "OUT (receivers, comma)", "Quiet"],
-                         parent, hint="Net rows override group rows. Quiet nets neither "
-                         "aggress nor get victim curves. Several OUT locations = multi-drop.")
-        self.groups: List[str] = []
-        self.locs: List[str] = []
-        for c, w in enumerate((90, 150, 110, 200)):
-            self.table.setColumnWidth(c, w)
-
-    def set_choices(self, groups: List[str], locs: List[str]) -> None:
-        self.groups, self.locs = list(groups), list(locs)
-
-    def add_row(self, values=None) -> None:
-        d: DirRule = values if isinstance(values, DirRule) else DirRule(
-            "group", self.groups[0] if self.groups else "",
-            self.locs[0] if self.locs else "", self.locs[1:2])
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        self._cell_combo(r, 0, combo(["group", "net"], d.scope))
-        self._cell_combo(r, 1, combo(self.groups, d.name, editable=True))
-        self._cell_combo(r, 2, combo(self.locs, d.inp, editable=True))
-        self._set_text(r, 3, ", ".join(d.out))
-        q = QtWidgets.QTableWidgetItem("")
-        q.setFlags(q.flags() | QtCore.Qt.ItemIsUserCheckable)
-        q.setCheckState(QtCore.Qt.Checked if d.quiet else QtCore.Qt.Unchecked)
-        self.table.setItem(r, 4, q)
-
-    def row_values(self, r: int) -> DirRule:
-        w = self.table.cellWidget
-        outs = [x.strip() for x in self._text(r, 3).replace(";", ",").split(",") if x.strip()]
-        q = self.table.item(r, 4)
-        return DirRule(scope=combo_value(w(r, 0)), name=combo_value(w(r, 1)),
-                       inp=combo_value(w(r, 2)), out=outs,
-                       quiet=bool(q and q.checkState() == QtCore.Qt.Checked))
-
-    def rules(self) -> List[DirRule]:
-        return [d for d in (self.row_values(r) for r in range(self.table.rowCount())) if d.name]
 
 
 def heat_colour(value: float, lo: float, hi: float) -> QtGui.QColor:

@@ -13,10 +13,13 @@ Basic items use the project-wide terminations and look at every signal port:
 * ``PSNEXT``  power sum of NEXT over the aggressors in scope
 * ``PSFEXT``  power sum of FEXT from aggressors driven at ``src``
 
-Scenario items use the scenario's terminations and its IN/OUT roles.  For a
-victim observed at one of its OUT ports, aggressor ``a`` contributes
+Only signal nets are analysed; termination nets' ports are loaded first.
+
+Scenario items use the scenario's IN/OUT choice per signal net.  For a victim
+observed at one of its OUT ports, aggressor ``a`` contributes
 ``S(v_OUT, a_IN)``: NEXT when ``a_IN`` sits at the victim's OUT location,
-FEXT otherwise.
+FEXT otherwise.  A signal net's ports that are neither IN nor OUT (the idle
+drop of a multi-drop bus) take the scenario's idle load.
 
 * ``IL``         IN -> each OUT
 * ``RL``         at IN and at each OUT
@@ -33,7 +36,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from .project import Project, Scenario, TermRule
+from .project import ROLE_SIGNAL, Project, Scenario, TermRule
 from .terminate import load_gamma, reduce_power
 from .touchstone import Network
 from .units import natural_key
@@ -84,6 +87,7 @@ class PortInfo:
     loc: str
     group: str
     tag: str
+    role: str = ROLE_SIGNAL
 
 
 @dataclass
@@ -147,13 +151,18 @@ class Analysis:
             self._sig_cache[spec.alias] = {}
             if progress:
                 progress(f"{spec.alias}: basic metrics")
-            ds = self._dataset(md, None)
+            ds = self._dataset(md, self._base_terms(md))
             self._basic_items(md, ds)
             for scen in proj.scenarios:
                 if progress:
                     progress(f"{spec.alias}: scenario {scen.name}")
-                ds = self._dataset(md, scen)
-                self._scenario_items(md, ds, scen)
+                roles, idle = self._scenario_roles(md, scen)
+                terms = self._base_terms(md)
+                load = scen.idle if scen.idle.type != "signal" else TermRule(type="z0")
+                for idx in idle:
+                    terms[idx] = load
+                ds = self._dataset(md, terms)
+                self._scenario_items(md, ds, scen, roles)
         return self
 
     def _ports(self, spec, net: Network) -> List[PortInfo]:
@@ -161,30 +170,36 @@ class Analysis:
         out, seen, no_loc = [], {}, []
         for i, pm in enumerate(spec.ports):
             net_name, loc = pm.net.strip(), pm.loc.strip()
-            if net_name and not loc:
-                no_loc.append(str(i + 1))
-                net_name = ""
-            if net_name and (net_name, loc) in seen:
-                self.messages.append(
-                    f"{spec.alias}: port {i + 1} repeats {net_name}@{loc} "
-                    f"(already port {seen[(net_name, loc)] + 1}) - left at Z0"
-                )
-                net_name = ""
-            if net_name:
-                seen[(net_name, loc)] = i
+            role = proj.role_of(net_name) if net_name else ""
+            # a signal port needs a side, and one port per side; a terminated
+            # port needs neither
+            if net_name and role == ROLE_SIGNAL:
+                if not loc:
+                    no_loc.append(f"{i + 1} {net_name}")
+                    net_name = ""
+                elif (net_name, loc) in seen:
+                    self.messages.append(
+                        f"{spec.alias}: port {i + 1} repeats {net_name}@{loc} "
+                        f"(already port {seen[(net_name, loc)] + 1}) - left at Z0"
+                    )
+                    net_name = ""
+                else:
+                    seen[(net_name, loc)] = i
             group = proj.group_of(net_name) if net_name else ""
             tag = proj.tag_of(net_name) if net_name else ""
-            out.append(PortInfo(i, net.port_names[i], net_name, loc if net_name else "", group, tag))
+            out.append(PortInfo(i, net.port_names[i], net_name, loc if net_name else "",
+                                group, tag, role if net_name else ""))
         if no_loc:
             self.messages.append(
-                f"{spec.alias}: {len(no_loc)} port(s) have a net but no location and are left "
-                f"at Z0 (ports {_short(no_loc)}) - set locations on tab 1"
+                f"{spec.alias}: {len(no_loc)} signal port(s) have no side and are left at Z0 "
+                f"({_short(no_loc)}) - set sides in Port mapping, or make the net a termination"
             )
         return out
 
-    def _dataset(self, md: ModelData, scen: Optional[Scenario]) -> int:
-        proj = self.project
-        terms = [proj.resolve_term(p.net, p.loc, scen) for p in md.ports]
+    def _base_terms(self, md: ModelData) -> List[TermRule]:
+        return [self.project.resolve_term(p.net, p.loc) for p in md.ports]
+
+    def _dataset(self, md: ModelData, terms: List[TermRule]) -> int:
         sig = tuple(t.signature() for t in terms)
         cache = self._sig_cache[md.alias]
         if sig in cache:
@@ -265,40 +280,51 @@ class Analysis:
 
     # -- scenarios -------------------------------------------------------
 
-    def _scenario_items(self, md: ModelData, ds: int, scen: Scenario) -> None:
+    def _scenario_roles(self, md: ModelData, scen: Scenario):
+        """IN/OUT sides per active signal net, and the idle ports to load."""
         proj = self.project
-        nets = self._signal_nets(md, ds)
-        roles: Dict[str, tuple] = {}
+        ports: Dict[str, Dict[str, int]] = {}
+        for p in md.ports:
+            if p.net and p.role == ROLE_SIGNAL:
+                ports.setdefault(p.net, {})[p.loc] = p.index
+        roles: Dict[str, Tuple[str, List[str]]] = {}
+        idle: List[int] = []
         no_rule, missing = [], []
-        all_nets = sorted({p.net for p in md.ports if p.net}, key=natural_key)
-        for net in all_nets:
+        for net in sorted(ports, key=natural_key):
             rule = proj.resolve_direction(scen, net)
             if rule is None:
-                if net in nets:
-                    no_rule.append(net)
+                no_rule.append(net)
                 continue
             if rule.quiet:
                 continue
-            ports = nets.get(net, {})
-            if rule.inp not in ports:
+            have = ports[net]
+            if rule.inp not in have:
                 missing.append(f"{net}: IN {rule.inp or '?'}")
                 continue
-            outs = [(o, ports[o]) for o in rule.out if o in ports and o != rule.inp]
-            for o in rule.out:
-                if o not in ports:
-                    missing.append(f"{net}: OUT {o}")
-            roles[net] = (rule.inp, ports[rule.inp], outs)
-        md.roles[scen.name] = roles
+            outs = [o for o in rule.out if o in have and o != rule.inp]
+            missing += [f"{net}: OUT {o}" for o in rule.out if o not in have]
+            roles[net] = (rule.inp, outs)
+            idle += [i for loc, i in have.items() if loc != rule.inp and loc not in outs]
         if no_rule:
             self.messages.append(
-                f"{md.alias} / {scen.name}: no direction for {len(no_rule)} signal net(s), "
+                f"{md.alias} / {scen.name}: no IN/OUT for {len(no_rule)} signal net(s), "
                 f"treated as quiet: {_short(no_rule)}"
             )
         if missing:
             self.messages.append(
-                f"{md.alias} / {scen.name}: {len(missing)} IN/OUT port(s) not found as "
-                f"signal ports: {_short(missing)}"
+                f"{md.alias} / {scen.name}: {len(missing)} IN/OUT side(s) this model has no "
+                f"port at: {_short(missing)}"
             )
+        return roles, idle
+
+    def _scenario_items(self, md: ModelData, ds: int, scen: Scenario,
+                        sides: Dict[str, Tuple[str, List[str]]]) -> None:
+        proj = self.project
+        pos = md.datasets[ds].pos
+        roles: Dict[str, tuple] = {}
+        for net, (inp, outs) in sides.items():
+            roles[net] = (inp, pos[(net, inp)], [(o, pos[(net, o)]) for o in outs])
+        md.roles[scen.name] = roles
 
         name = scen.name
         for v, (vin, kin, outs) in roles.items():
