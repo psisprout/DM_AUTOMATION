@@ -405,36 +405,52 @@ def parse_names(names: list[str], regex: str, loc_alias: Dict[str, str]) -> list
 _TOK = r"[^_.:@]+"
 _SEP = r"[_.:@]"
 
-#: where the side token and an optional throw-away token (a pin number such
-#: as A3) sit: tokens taken off the front and off the back of the name
-_LAYOUTS = [  # on a tie the earlier layout wins: a trailing side is the most common
-    ("", ".side"), ("side.", ""),
-    ("side.pin", ""), ("pin.side", ""), ("", ".pin.side"), ("", ".side.pin"),
-    ("side", ".pin"), ("pin", ".side"),
-]
+#: most tokens taken off each end of a name as side / thrown-away tokens
+_MAX_FRONT, _MAX_BACK, _MAX_FIXED = 3, 3, 4
 
 
-def _layout_regex(front: str, back: str) -> str:
+def _layouts():
+    """Every (front, back) role list: one "side", the rest "x" (dropped).
+
+    Simpler layouts first, and a side near the end before one at the front,
+    so that on a tie the more common naming wins.
+    """
+    out = []
+    for nf in range(_MAX_FRONT + 1):
+        for nb in range(_MAX_BACK + 1):
+            if not 1 <= nf + nb <= _MAX_FIXED:
+                continue
+            for i in range(nf + nb):
+                roles = ["x"] * (nf + nb)
+                roles[i] = "side"
+                out.append((roles[:nf], roles[nf:]))
+    out.sort(key=lambda fb: (len(fb[0]) + len(fb[1]), "side" in fb[0], len(fb[0])))
+    return out
+
+
+def _layout_regex(front: List[str], back: List[str]) -> str:
     def part(role: str) -> str:
         return f"(?P<loc>{_TOK})" if role == "side" else _TOK
 
-    head = "".join(part(r) + _SEP for r in front.split(".") if r)
-    tail = "".join(_SEP + part(r) for r in back.split(".") if r)
+    head = "".join(part(r) + _SEP for r in front)
+    tail = "".join(_SEP + part(r) for r in back)
     return f"^{head}(?P<net>.+){tail}$"
 
 
 def auto_regex(names: list[str]) -> Tuple[str, str]:
     """Find where the side sits in these port names; return (description, regex).
 
-    The side token repeats: a handful of values (U1, U1100, SoC ...) each owned
-    by many ports.  A pin token (A3, B7) changes from port to port and is
-    dropped.  Every layout of side + optional pin at the front or back of the
-    name is tried, and the one that pairs the most ports into nets with two or
-    more sides wins; ties go to the simpler layout.
+    A name is read as [fixed tokens] <net> [fixed tokens], where exactly one
+    fixed token is the side and the others are thrown away: pin numbers that
+    change from port to port (N30, 1310) or a tail that never changes (t1).
+    The side token repeats with a handful of values (U1, U1100, bga, die1).
+    Every layout with up to three fixed tokens at each end is tried; the one
+    that pairs the most ports into nets on two or more sides wins, ties going
+    to the layout that drops fewer tokens.
     """
     n = len(names)
     best, best_score = ("<net> only", NAME_RULES["NET"]), None
-    for front, back in _LAYOUTS:
+    for front, back in _layouts():
         regex = _layout_regex(front, back)
         maps = parse_names(names, regex, {})
         sides = {m.loc for m in maps if m.loc}
@@ -448,11 +464,9 @@ def auto_regex(names: list[str]) -> Tuple[str, str]:
         dupes = sum(len(v) - len(set(v)) for v in by_net.values())
         if paired == 0:
             continue
-        used = len([r for r in (front + "." + back).split(".") if r])
-        score = (paired - dupes, -used, -len(sides))
+        score = (paired - dupes, -(len(front) + len(back)), -len(sides))
         if best_score is None or score > best_score:
-            parts = [f"<{r}>" for r in front.split(".") if r] + ["<net>"] + \
-                    [f"<{r}>" for r in back.split(".") if r]
+            parts = [f"<{r}>" for r in front] + ["<net>"] + [f"<{r}>" for r in back]
             best, best_score = ("_".join(parts), regex), score
     return best
 

@@ -227,23 +227,33 @@ class NamingTests(unittest.TestCase):
     def test_side_found_among_pin_tokens(self):
         """A repeated token is the side wherever it sits; a changing pin token is dropped."""
         layouts = {
-            "<side>_<pin>_<net>": [f"U1_A{i}_DQ{i}" for i in range(6)] + ["U1_C1_WCK0_t"]
+            "<side>_<x>_<net>": [f"U1_A{i}_DQ{i}" for i in range(6)] + ["U1_C1_WCK0_t"]
             + [f"U1100_B{i + 3}_DQ{i}" for i in range(6)] + ["U1100_D2_WCK0_t"],
-            "<net>_<side>_<pin>": [f"DQ{i}_U1_A{i}" for i in range(6)]
+            "<net>_<side>_<x>": [f"DQ{i}_U1_A{i}" for i in range(6)]
             + [f"DQ{i}_U1100_B{i}" for i in range(6)],
-            "<pin>_<net>_<side>": [f"A{i}_DQ{i}.U1" for i in range(6)]
+            "<x>_<net>_<side>": [f"A{i}_DQ{i}.U1" for i in range(6)]
             + [f"B{i}_DQ{i}.U1100" for i in range(6)],
             "<net>_<side>": [f"WCK{i}_t_U{s}" for s in (1, 2, 3) for i in range(4)],
+            # side, then a pin, then a tail that never changes
+            "<net>_<side>_<x>_<x>": [f"{n}_bga_{p}_t1" for n, p in
+                                     (("sa0", "n30"), ("sa1", "m2"), ("ck_t", "a7"), ("dq0", "b11"))]
+            + [f"{n}_die1_{p}_t1" for n, p in
+               (("sa0", "1310"), ("sa1", "1402"), ("ck_t", "988"), ("dq0", "77"))],
         }
         for want, names in layouts.items():
             found, regex = auto_regex(names)
             self.assertEqual(found, want)
             maps = parse_names(names, regex, {})
-            self.assertEqual({m.loc for m in maps} - {"U1", "U1100", "U2", "U3"}, set(), want)
-            self.assertTrue(all(m.net.startswith(("DQ", "WCK")) for m in maps), want)
-        maps = parse_names(layouts["<side>_<pin>_<net>"], auto_regex(layouts["<side>_<pin>_<net>"])[1], {})
+            self.assertEqual({m.loc for m in maps} - {"U1", "U1100", "U2", "U3", "bga", "die1"}, set(), want)
+            self.assertTrue(all(m.net.startswith(("DQ", "WCK", "sa", "ck_t", "dq0")) for m in maps), want)
+            self.assertTrue(all(m.loc for m in maps), want)
+        maps = parse_names(layouts["<side>_<x>_<net>"], auto_regex(layouts["<side>_<x>_<net>"])[1], {})
         self.assertEqual((maps[6].net, maps[6].loc), ("WCK0_t", "U1"))
         self.assertEqual(auto_regex([f"P{i}" for i in range(1, 9)])[0], "<net> only")
+        names = layouts["<net>_<side>_<x>_<x>"]
+        maps = parse_names(names, auto_regex(names)[1], {})
+        self.assertEqual([(m.net, m.loc) for m in maps[:3]], [("sa0", "bga"), ("sa1", "bga"), ("ck_t", "bga")])
+        self.assertEqual((maps[4].net, maps[4].loc), ("sa0", "die1"))
 
     def test_positional_helpers(self):
         self.assertEqual(positional_locations(4, "halves", "A", "B"), ["A", "A", "B", "B"])
