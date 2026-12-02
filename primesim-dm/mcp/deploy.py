@@ -5,14 +5,14 @@
 
 The in-house scripts/ folder holds files only, no sub-folders, so the
 primesim_dm package cannot go there as a folder.  This copies the tool
-scripts (mcp/scripts/dm_*.py) and writes each package module next to them
+scripts (mcp/scripts/*.py) and writes each package module next to them
 as a flat file, primesim_dm_<module>.py, with its imports rewritten to
 match: ``from . import deck as deck_mod`` becomes
 ``import primesim_dm_deck as deck_mod``.  The tool scripts find those files
 from Path(__file__).parent.
 
 Existing files are replaced only with --overwrite.  Prints what it wrote,
-and names any older dm_*.py there that no tool uses any more (it does not
+and names any older primesim-dm tool script there that no tool uses any more (it does not
 delete them).  Run it again after changing primesim-dm.
 """
 
@@ -56,7 +56,7 @@ def flatten(text):
 def plan():
     """``[(target name, text)]`` for every file the scripts/ folder gets."""
     files = []
-    for src in sorted((HERE / "scripts").glob("dm_*.py")):
+    for src in sorted((HERE / "scripts").glob("*.py")):
         files.append((src.name, src.read_text(encoding="utf-8")))
     for src in sorted(PACKAGE.glob("*.py")):
         if src.name in SKIP:
@@ -86,13 +86,15 @@ def main(argv=None):
         dst = target / name
         with open(dst, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        if name.startswith("dm_"):
+        if not name.startswith(PREFIX):
             shutil.copymode(HERE / "scripts" / name, dst)
         print(dst)
-    # tool scripts an earlier deploy left that no tool runs any more
+    # tool scripts an earlier deploy left that no tool runs any more: the
+    # old dm_<tool>.py names, and *_dm_* ones dropped since
     names = {name for name, _t in files}
-    stale = sorted(p.name for p in target.glob("dm_*.py")
-                   if p.name not in names)
+    stale = sorted(p.name for p in target.glob("*.py")
+                   if p.name not in names and not p.name.startswith(PREFIX)
+                   and (p.name.startswith("dm_") or "_dm_" in p.name))
     if stale:
         print("no longer used by any tool, safe to delete: %s"
               % ", ".join(stale), file=sys.stderr)

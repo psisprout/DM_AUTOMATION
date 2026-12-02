@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""The deck's connectivity as an HTML viewer, written to --output.
+"""
+make_dm_termination.py - 한쪽만 연결된 노드에 C/R 종단을 달아 .inc 로 저장한다.
 
-Run by the dm_render_graph tool in MCP.py; see --help for the options.  The work is
-done by the primesim_dm_*.py files next to this file in scripts/ (put there
-by mcp/deploy.py), found from Path(__file__).parent, never from the
-working directory.
+사용 예:
+    python make_dm_termination.py --deck /proj/sim/lpddr.sp --output /proj/sim/lpddr_term.inc --json
+    python make_dm_termination.py --help
+
+MCP.py 의 make_dm_termination tool 이 run_script 로 실행한다.  실제 일은 같은 scripts/
+폴더의 primesim_dm_*.py (mcp/deploy.py 가 넣음) 가 하고, 그 파일들은
+Path(__file__).parent 기준으로 찾는다 - 작업 폴더나 환경변수는 쓰지 않는다.
 """
 
 import sys
@@ -24,4 +28,4 @@ else:
     from primesim_dm.tool_cli import main
 
 if __name__ == "__main__":
-    sys.exit(main("dm_render_graph"))
+    sys.exit(main("make_dm_termination"))

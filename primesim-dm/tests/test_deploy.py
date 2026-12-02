@@ -49,7 +49,7 @@ class TestDeployed(unittest.TestCase):
             fh.write(".subckt p a b\n.ends\nXA n1 n2 p\nXB n1 n3 p\n")
         out = subprocess.run(
             [sys.executable,
-             os.path.join(self.scripts, "dm_check_si_fanout.py"),
+             os.path.join(self.scripts, "check_dm_si_fanout.py"),
              "--deck", deck, "--json"],
             cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True)

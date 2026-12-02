@@ -165,7 +165,8 @@ def check_errors(deck_path, opts, limit=50):
 
 
 def make_termination(deck_path, opts, kind="cload", value="1T",
-                     value2="0.001p", keep_net=None, exclude=None, limit=50):
+                     value2="0.001p", keep_net=None, exclude=None, limit=50,
+                     to="0"):
     """Termination lines for the one-sided nets, as text; nothing written.
 
     The nets come back as well, each with the instance and port it hangs
@@ -176,9 +177,10 @@ def make_termination(deck_path, opts, kind="cload", value="1T",
     dk = load(deck_path, opts)
     if dk.missing_includes:
         raise DeckError(
-            "%d include(s) could not be read, so nets that belong to them "
-            "look one-sided; fix the includes before terminating anything"
-            % len(dk.missing_includes))
+            "include %d개를 읽지 못해서 그 안의 소자에 붙은 노드가 한쪽만 연결된 "
+            "것처럼 보입니다. 종단하면 진짜 문제를 덮게 되니 include 경로부터 "
+            "고쳐 주세요: %s" % (len(dk.missing_includes),
+                               ", ".join(dk.missing_includes[:3])))
     checker = check_mod.Checker(dk, keep_nets=_keep(opts, keep_net),
                                 full_paths=True)
     floating = checker.floating_nets()
@@ -187,7 +189,7 @@ def make_termination(deck_path, opts, kind="cload", value="1T",
         floating = [f for f in floating
                     if not any(rx.search(f[0]) for rx in drop)]
     text = check_mod.render_terminations(
-        dk, floating, kind=kind, value=value, value2=value2,
+        dk, floating, kind=kind, value=value, value2=value2, to=to or "0",
         prefix="Cterm_" if kind == "cload" else "Rterm_", source=deck_path,
         sort="instance")
     rows = [{"net": net, "element": el.name,

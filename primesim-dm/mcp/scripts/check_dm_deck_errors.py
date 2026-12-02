@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Include, subckt, port-count and other lint errors (not connectivity).
+"""
+check_dm_deck_errors.py - 덱의 include 누락과 문법·구조 에러를 찾는다 (연결 수 검사 제외).
 
-Run by the dm_check_errors tool in MCP.py; see --help for the options.  The work is
-done by the primesim_dm_*.py files next to this file in scripts/ (put there
-by mcp/deploy.py), found from Path(__file__).parent, never from the
-working directory.
+사용 예:
+    python check_dm_deck_errors.py --deck /proj/sim/lpddr.sp --json
+    python check_dm_deck_errors.py --help
+
+MCP.py 의 check_dm_deck_errors tool 이 run_script 로 실행한다.  실제 일은 같은 scripts/
+폴더의 primesim_dm_*.py (mcp/deploy.py 가 넣음) 가 하고, 그 파일들은
+Path(__file__).parent 기준으로 찾는다 - 작업 폴더나 환경변수는 쓰지 않는다.
 """
 
 import sys
@@ -24,4 +28,4 @@ else:
     from primesim_dm.tool_cli import main
 
 if __name__ == "__main__":
-    sys.exit(main("dm_check_errors"))
+    sys.exit(main("check_dm_deck_errors"))
