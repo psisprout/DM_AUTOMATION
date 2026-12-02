@@ -381,6 +381,8 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(sa.currentText(), "bga")
         self.assertEqual(sb.currentText(), "ball")
         dlg.auto_match()
+        self.assertEqual(dlg.table.item(1, 5).text(), "exact net name")
+        self.assertEqual(dlg.table.item(0, 5).text(), "manual")
         self.assertEqual(sorted(dlg.links), [["pkg", "DQ0_bga", "brd", "DQ0_ball"],
                                              ["pkg", "DQ1_bga", "brd", "DQ1_ball"],
                                              ["pkg", "DQ2_bga", "brd", "DQ2_ball"]])

@@ -57,7 +57,15 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * 검색 + Enter(*Select matches*): 파일 순서. *Add matches*는 지금 고른 것 뒤에 붙입니다.
   * 고른 순서는 `#` 칸에 번호로 보입니다. 양쪽 개수가 같아야 *Add connection*이 켜집니다.
 * *Auto-match*: 양쪽에서 side 토큰을 하나씩 고르면(예: PKG `bga` ↔ 보드 `ball`) **net 이름이 같은 포트**끼리 이어 줍니다.
-  한 net에 같은 side 포트가 여러 개면(VSS 등) 파일 순서대로 짝짓습니다. net 이름이 서로 다르면 손으로 잡으면 됩니다.
+  한 net에 같은 side 포트가 여러 개면(VSS 등) 파일 순서대로 짝짓습니다.
+* *Similar net names too*(기본 켜짐): 철자가 달라도 같은 net이면 이어 줍니다. 이름이 완전히 같은 net을 먼저 잇고, 남은 net끼리 유사도가 높은 순으로 1:1로 짝짓습니다.
+  * 번호(index)와 차동 극성이 같아야 합니다. `swck/swckb` = `wck_t/wck_c` = `wck_p/wck_n` = `pwck/nwck` = `wck0t/wck0c` = `dqs_t0/dqs_c0`
+    (`b`는 짝이 되는 이름이 파일에 있을 때만 극성으로 봅니다. 그래서 `DQ3_A`/`DQ3_B`의 B는 채널로 남습니다. 짝 없는 `_n`은 `reset_n`처럼 active-low로 봅니다.)
+  * 앞에 붙은 짧은 접두어(`s`dq0, `p`wck)와 `lp5x_` 같은 태그는 무시합니다. `lp5x`의 5는 번호로 보지 않습니다. `cha_dq3` ↔ `DQ3_A`처럼 채널 문자도 맞춥니다.
+  * 같은 이름으로 보는 단어: `clk`=`ck`, `rst`=`reset`, `dm`=`dmi`
+  * 뒤가 다른 단어는 다른 net입니다: `dq`≠`dqs`, `ck`≠`cke`, `ca`≠`cab`
+  * 연결 목록의 *Match* 칸에 `exact net name` / `similar 0.86` / `manual`이 표시됩니다. similar는 노란색으로 표시되니 확인하고, 후보가 동점이었던 행은 빨간색이니 꼭 확인하세요.
+  * 틀린 행은 지우고 손으로 잡아 넣으면 됩니다.
 * 연결 목록에서 행을 골라 *Remove selected*(Delete 키)로 빼고, 다시 잡아 넣으면 됩니다. 이미 연결된 포트는 기본으로 목록에서 숨깁니다.
 * *Connect*를 누르면 새 모델이 생기고, 이어지지 않은 포트는 원래 이름 그대로 새 모델의 포트가 됩니다
   (두 파일에 같은 이름이 있으면 `이름~모델` 꼬리가 붙습니다). 그래서 기존 Signal/Termination, IN/OUT 설정이 그대로 적용됩니다.

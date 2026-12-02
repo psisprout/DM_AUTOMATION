@@ -2417,6 +2417,7 @@ class ConnectDialog(QtWidgets.QDialog):
         self.setWindowTitle("Connect models" if spec is None else f"Connections of {spec.alias}")
         self.resize(1300, 860)
         self.links: List[List[str]] = [list(x) for x in spec.links] if spec else []
+        self.notes: Dict[tuple, tuple] = {}  # link -> (auto-match score, tie)
         self.result_spec = None
         lay = QtWidgets.QVBoxLayout(self)
 
@@ -2460,24 +2461,32 @@ class ConnectDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout()
         self.btn_add = QtWidgets.QPushButton("Add connection  (A ↔ B, in pick order)")
         self.btn_auto = QtWidgets.QPushButton("Auto-match: same net, side A ↔ side B")
+        self.check_similar = QtWidgets.QCheckBox("Similar net names too")
+        self.check_similar.setChecked(True)
+        self.check_similar.setToolTip(
+            "Also pair nets spelled differently: swckb0 = lp5x_wck0_n, pwck/nwck = wck_t/wck_c,\n"
+            "dqs_t0 = DQS0_T, clk = ck, cha_dq3 = DQ3_A. Same index and same leg (t/c, p/n, b)\n"
+            "are required. These rows are marked 'similar' - check them.")
         self.check_hide = QtWidgets.QCheckBox("Hide connected ports")
         self.check_hide.setChecked(True)
         self.lbl_pick = hint("")
         row.addWidget(self.btn_add)
         row.addWidget(self.btn_auto)
+        row.addWidget(self.check_similar)
         row.addWidget(self.check_hide)
         row.addWidget(self.lbl_pick, 1)
         lay.addLayout(row)
 
         lay.addWidget(QtWidgets.QLabel("<b>Connections</b>"))
-        self.table = QtWidgets.QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["#", "Model A", "Port A", "Model B", "Port B"])
+        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["#", "Model A", "Port A", "Model B", "Port B",
+                                              "Match"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for c, w in enumerate((40, 120, 240, 120)):
+        for c, w in enumerate((40, 120, 240, 120, 240)):
             self.table.setColumnWidth(c, w)
         lay.addWidget(self.table, 2)
         row = QtWidgets.QHBoxLayout()
@@ -2671,7 +2680,7 @@ class ConnectDialog(QtWidgets.QDialog):
                                + (f", {skipped} skipped (port already connected)" if skipped else ""))
 
     def auto_match(self) -> None:
-        from ..connect import auto_pairs
+        from ..connect import match_pairs
 
         (la, sa), (lb, sb) = self.side
         a, b = la.combo_model.currentText(), lb.combo_model.currentText()
@@ -2681,12 +2690,24 @@ class ConnectDialog(QtWidgets.QDialog):
         free_a, free_b = self._connected(a), self._connected(b)
         rows_a = [r for r in self._port_rows(a) if r[0] not in free_a]
         rows_b = [r for r in self._port_rows(b) if r[0] not in free_b]
-        pairs = auto_pairs(rows_a, sa.currentText(), rows_b, sb.currentText())
-        n = self._add_pairs(a, b, pairs)
+        found = match_pairs(rows_a, sa.currentText(), rows_b, sb.currentText(),
+                            similar=self.check_similar.isChecked())
+        before = len(self.links)
+        self._add_pairs(a, b, [(pa, pb) for pa, pb, _, _ in found])
+        for pa, pb, score, tie in found:
+            self.notes[(a, pa, b, pb)] = (score, tie)
+        added = self.links[before:]
+        sim = sum(1 for x in added if self.notes.get(tuple(x), (1.0, False))[0] < 1.0)
+        ties = sum(1 for x in added if self.notes.get(tuple(x), (1.0, False))[1])
         self._fill_links()
         self._apply_hidden()
-        self.lbl_links.setText(f"auto-match {sa.currentText()} ↔ {sb.currentText()}: "
-                               f"{n} connection(s) added")
+        text = (f"auto-match {sa.currentText()} ↔ {sb.currentText()}: {len(added)} connection(s) "
+                f"added, {len(added) - sim} exact, {sim} similar")
+        if ties:
+            text += f" ({ties} had an equally good alternative - check the red rows)"
+        elif sim:
+            text += " - check the yellow rows"
+        self.lbl_links.setText(text)
 
     def remove_selected(self) -> None:
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
@@ -2707,8 +2728,19 @@ class ConnectDialog(QtWidgets.QDialog):
         t = self.table
         t.setRowCount(len(self.links))
         for r, link in enumerate(self.links):
-            for c, text in enumerate([str(r + 1)] + list(link)):
-                t.setItem(r, c, ro_item(text))
+            note = self.notes.get(tuple(link))
+            if note is None:
+                match, tint = "manual", None
+            elif note[0] >= 1.0:
+                match, tint = "exact net name", None
+            else:
+                match = f"similar {note[0]:.2f}" + ("  · tie, check" if note[1] else "")
+                tint = QtGui.QColor("#f9d6d3") if note[1] else QtGui.QColor("#fbf0c8")
+            for c, text in enumerate([str(r + 1)] + list(link) + [match]):
+                it = ro_item(text)
+                if tint is not None:
+                    it.setBackground(tint)
+                t.setItem(r, c, it)
         self.lbl_links.setText(f"{len(self.links)} connection(s)")
 
     # -- OK -------------------------------------------------------------

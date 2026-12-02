@@ -12,7 +12,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from chanxt.analysis import Analysis  # noqa: E402
-from chanxt.connect import auto_pairs, join, renormalize, resample  # noqa: E402
+from chanxt.connect import auto_pairs, join, match_pairs, net_keys, renormalize, resample  # noqa: E402
 from chanxt.project import Project  # noqa: E402
 from chanxt.touchstone import Network, s_to_z, write_touchstone, y_to_s, z_to_s  # noqa: E402
 from chanxt.workflow import add_combined, add_model, load_networks, users_of  # noqa: E402
@@ -146,6 +146,56 @@ class Math(unittest.TestCase):
         self.assertEqual(auto_pairs(pkg, "bga", brd, "U1"),
                          [("DQ0_bga", "DQ0_U1"), ("DQ1_bga", "DQ1_U1"),
                           ("VSS_bga_1", "VSS_U1_a"), ("VSS_bga_2", "VSS_U1_b")])
+
+
+class SimilarNames(unittest.TestCase):
+    def pairs(self, a, b):
+        pa = [(n, n, "x") for n in a]
+        pb = [(n, n, "y") for n in b]
+        return {x: (y, sc, tie) for x, y, sc, tie in match_pairs(pa, "x", pb, "y")}
+
+    def test_differential_spellings(self):
+        # swck/swckb - wck_t/wck_c - wck_p/wck_n - pwck/nwck are the same pair
+        pkg = ["swck0", "swckb0", "pwck1", "nwck1", "wck2_t", "wck2_c", "sdqs_t0", "sdqs_c0"]
+        brd = ["lp5x_wck0_t", "lp5x_wck0_n", "WCK1_T", "WCK1_C", "wck2_p", "wck2_n",
+               "lp5x_dqs0_t", "lp5x_dqs0_c"]
+        got = self.pairs(pkg, brd)
+        self.assertEqual({k: v[0] for k, v in got.items()}, dict(zip(pkg, brd)))
+        self.assertTrue(all(0.6 < v[1] < 1.0 and not v[2] for v in got.values()))
+        k = net_keys(["swck0", "swckb0"])
+        self.assertEqual((k["swck0"].pol, k["swckb0"].pol, k["swckb0"].index), ("+", "-", 0))
+
+    def test_prefixes_channels_and_synonyms(self):
+        got = self.pairs(["sdq0", "sdq15", "cha_dq3", "chb_dq3", "clk", "clk_b", "sreset_n", "cs0"],
+                         ["lp5x_dq15", "lp5x_dq0", "DQ3_B", "DQ3_A", "ck_t", "ck_c", "lp5x_reset_n",
+                          "cs0_n"])
+        self.assertEqual(got["sdq0"][0], "lp5x_dq0")
+        self.assertEqual(got["sdq15"][0], "lp5x_dq15")
+        self.assertEqual(got["cha_dq3"][0], "DQ3_A")
+        self.assertEqual(got["chb_dq3"][0], "DQ3_B")
+        self.assertEqual(got["clk"][0], "ck_t")
+        self.assertEqual(got["clk_b"][0], "ck_c")
+        self.assertEqual(got["sreset_n"][0], "lp5x_reset_n")  # 5 of lp5x is not an index
+        self.assertEqual(got["cs0"][0], "cs0_n")  # a lone _n is active low, not a leg
+
+    def test_look_alikes_stay_apart(self):
+        got = self.pairs(["dq7", "ck0", "ca1", "dq3", "wck0_t", "dqs1"],
+                         ["dqs7_t", "cke0", "cab1", "dq4", "wck0_c", "dqs1_c"])
+        self.assertEqual(got, {})
+
+    def test_exact_first(self):
+        got = self.pairs(["DQ0", "sdq0"], ["dq0", "lp5x_dq0"])
+        self.assertEqual(got["DQ0"], ("dq0", 1.0, False))
+        self.assertEqual(got["sdq0"][0], "lp5x_dq0")
+        # exact only when asked
+        pa = [("sdq0", "sdq0", "x")]
+        pb = [("lp5x_dq0", "lp5x_dq0", "y")]
+        self.assertEqual(auto_pairs(pa, "x", pb, "y"), [])
+        self.assertEqual(auto_pairs(pa, "x", pb, "y", similar=True), [("sdq0", "lp5x_dq0")])
+
+    def test_ties_are_flagged(self):
+        got = self.pairs(["dq3"], ["DQ3_A", "DQ3_B"])
+        self.assertTrue(got["dq3"][2])
 
 
 class Workflow(unittest.TestCase):
