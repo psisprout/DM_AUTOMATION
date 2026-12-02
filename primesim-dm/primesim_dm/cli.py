@@ -102,19 +102,31 @@ def cmd_terminate(args):
                     if not any(rx.search(f[0]) for rx in drop)]
 
     if args.gui:
-        if not args.output or not args.output.lower().endswith(".html"):
-            return _err("--gui writes a page: give it -o FILE.html")
-        page = termgui_mod.render(termgui_mod.model(
-            dk, floating, source=os.path.abspath(args.deck[0])))
-        parent = os.path.dirname(os.path.abspath(args.output))
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent)
-        with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(page)
-        print("wrote %s (%d open node(s) to pick from)"
-              % (args.output, len(floating)))
-        print("open it in a browser, pick nodes, apply C/R, then save .inc")
-        return 0
+        data = termgui_mod.model(dk, floating,
+                                 source=os.path.abspath(args.deck[0]))
+        if args.gui == "html":
+            if not args.output or not args.output.lower().endswith(".html"):
+                return _err("--gui html writes a page: give it -o FILE.html")
+            parent = os.path.dirname(os.path.abspath(args.output))
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent)
+            with open(args.output, "w", encoding="utf-8",
+                      newline="\n") as fh:
+                fh.write(termgui_mod.render(data))
+            print("wrote %s (%d open node(s) to pick from)"
+                  % (args.output, len(floating)))
+            print("open it in a browser, pick nodes, apply C/R, then save "
+                  ".inc")
+            return 0
+        if args.output and args.output.lower().endswith(".html"):
+            return _err("-o FILE.html is for --gui html; the window saves "
+                        "a .inc")
+        try:
+            from . import termqt
+        except ImportError as exc:
+            return _err("%s" % exc)
+        return termqt.run(data, out_path=(os.path.abspath(args.output)
+                                          if args.output else None))
 
     text = check_mod.render_terminations(
         dk, floating, kind="none" if args.nodes_only else args.type,
@@ -358,10 +370,12 @@ def build_parser():
                         "node came from, in deck order then by port - the "
                         "order you review in. net: one list ordered by net "
                         "name, so a saved file diffs against the next run")
-    s.add_argument("--gui", action="store_true",
-                   help="write a page (-o FILE.html) listing the open nodes "
-                        "under their instances, to pick which to terminate "
-                        "and with what, then save the .inc from it")
+    s.add_argument("--gui", nargs="?", const="qt", choices=("qt", "html"),
+                   help="pick the nodes to terminate by hand: open nodes "
+                        "listed under their instances, C or R and a value "
+                        "per pick. --gui opens a window (needs PyQt5/6 or "
+                        "PySide2/6; -o sets where Save writes the .inc); "
+                        "--gui html writes the same as a page (-o FILE.html)")
     s.add_argument("--nodes-only", action="store_true",
                    help="just list the nodes, generate no elements")
     s.add_argument("--exclude", action="append", metavar="REGEX",

@@ -99,10 +99,11 @@ primesim-dm terminate /proj/sim/lpddr_write.sp --value2 5f -o term.inc
 
 # R 50옴
 primesim-dm terminate /proj/sim/lpddr_write.sp --type rload --value 50 -o term.inc</code></pre>
-<p><strong>골라서 달기 (종단 전용 화면)</strong></p>
-<pre><code>primesim-dm terminate /proj/sim/lpddr_write.sp --gui -o term.html</code></pre>
-<p><code>term.html</code> 을 브라우저로 열면 인스턴스별로 열린 노드가 한 줄씩 나옵니다.</p>
-<ol><li>고르기: 클릭, <strong>Ctrl+클릭</strong>(추가/빼기), <strong>Shift+클릭</strong>(범위), 인스턴스 줄 클릭(그 아래 전부), 검색 후 <code>select found</code></li><li>종류(C / R)와 값을 정하고 <code>apply to selected</code>. 다른 것을 골라 다른 값으로 또 적용 가능</li><li>오른쪽 미리보기를 확인하고 <code>save .inc</code> 또는 <code>copy</code></li></ol>
+<p><strong>골라서 달기 (종단 전용 창)</strong></p>
+<pre><code>primesim-dm terminate /proj/sim/lpddr_write.sp --gui</code></pre>
+<p>창이 뜨면 인스턴스별로 열린 노드가 한 줄씩 나옵니다. (Qt 필요 — 채널 분석 툴과 같은 PyQt5)</p>
+<ol><li>고르기: 클릭, <strong>Ctrl+클릭</strong>(추가/빼기), <strong>Shift+클릭</strong>(범위), 인스턴스 줄(그 아래 전부), 검색(<code>DQ*</code>, <code>re:^ball</code>) 후 <code>Select matches</code></li><li>종류(C / R)와 값을 정하고 <code>Apply to selected</code>. 다른 것을 골라 다른 값으로 또 적용 가능</li><li>오른쪽 미리보기를 확인하고 <code>Save .inc</code> — 덱 옆에 <code>&lt;덱이름&gt;.term.inc</code> 로 저장</li></ol>
+<p>Qt 가 없으면 <code>--gui html -o term.html</code> 로 같은 화면을 HTML 로 만들어 브라우저에서 씁니다.</p>
 <hr>
 <h1 class="part" id="부록">부록</h1>
 <h2 id="a-자주-생기는-상황">A. 자주 생기는 상황</h2>

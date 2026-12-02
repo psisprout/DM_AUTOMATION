@@ -28,7 +28,9 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 254개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 263개 테스트, 전부 통과해야 정상
+                                          # (Qt 가 없으면 창 테스트 7개는 skip,
+                                          #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
 ```
 
@@ -440,7 +442,7 @@ Cterm_7        ball_dq0   0        0.001p   $ XPKG_DQ0 port 1 (deck.sp:9)
 | `--exclude REGEX` | | 이 net은 건드리지 않음 (반복 가능) |
 | `--nodes-only` | | **소자 안 만들고 노드 목록만** 출력 |
 | `--sort instance\|net` | `instance` | 정렬 기준 (아래 참고) |
-| `--gui` | | 파일 대신 **골라서 다는 화면**(`-o term.html`)을 만듦 (아래 참고) |
+| `--gui` | | 파일 대신 **골라서 다는 창**을 띄움 (Qt 필요). `--gui html -o term.html` 은 같은 화면을 HTML 로 (아래 참고) |
 
 ```bash
 # 저항 50옴으로, vss 기준, 테스트핀은 제외
@@ -462,46 +464,56 @@ primesim-dm terminate deck.sp --nodes-only
 
 ### 골라서 달기 — `terminate --gui`
 
-전부 같은 값으로 다는 대신 **골라서, 골라 놓은 것마다 다른 값으로** 달고 싶으면 종단 전용 화면을 씁니다.
+전부 같은 값으로 다는 대신 **골라서, 골라 놓은 것마다 다른 값으로** 달고 싶으면 종단 전용 창을 띄웁니다.
 
 ```bash
-primesim-dm terminate /proj/sim/deck.sp --gui -o term.html
+primesim-dm terminate /proj/sim/deck.sp --gui                  # 창이 뜸
+primesim-dm terminate /proj/sim/deck.sp --gui -o /proj/sim/term.inc   # Save 위치를 미리 지정
 ```
 
-만들어진 `term.html` 을 브라우저로 엽니다 (파일 하나, 네트워크 불필요).
+**Qt 바인딩(PyQt5 / PyQt6 / PySide2 / PySide6) 하나가 필요합니다.** 채널 분석 툴(chanxt)과 같은
+구성이고, 사내 Python 3.8 + PyQt5 5.15 조합으로 테스트했습니다. CLI 의 나머지 기능은 지금처럼 Qt 없이 돕니다.
 
 ```
-┌ terminate · deck.sp ─────────────────────────────────────────────────────────┐
-│ [search: name, or /regex/] [select found] [select all] [clear]   3 selected │
-│ type [C capacitor ▾] value [0.001p] to [0] [apply to selected] [remove]      │
-├───────────────────────────────────────────┬──────────────────────────────────┤
-│ ▾ XIO_DQ0  io  3 open  deck.sp:8   2/3    │ *=== termination for 8 node(s)   │
-│     txd0           port 1        C 0.001p │ *--- XIO_DQ0  (2 node(s)) ---    │
-│     rxd0           port 2               — │ Cterm_1  txd0  0  0.001p  $ ...  │
-│     odt0           port 3        C 0.001p │ Cterm_2  odt0  0  0.001p  $ ...  │
-│ ▾ XIO_DQ1  io  3 open  deck.sp:9   3/3    │ *--- XIO_DQ1  (3 node(s)) ---    │
-│     txd1           port 1            R 50 │ Rterm_1  txd1  0  50      $ ...  │
-│     ...                                   │        [save .inc] [copy]        │
-└───────────────────────────────────────────┴──────────────────────────────────┘
+┌ terminate - deck.sp ──────────────────────────────────────────────────────────────┐
+│ [search: DQ*, re:^XIO ] [Select matches] [Add matches] ☐Show matches only [Select all] [Clear] 2 found │
+│ type [C capacitor ▾] value [0.001p] to [0] [Apply to selected] [Remove]  [Expand all] [Collapse all] │
+├─────────────────────────────────────────────┬─────────────────────────────────────┤
+│ instance / node   port    termination  at   │ 5 of 10 terminated [Save .inc][Save as...][Copy] │
+│ ▾ XIO_DQ0 (io)    3 open  3 / 3   deck.sp:8 │ *--- XIO_DQ0  (3 node(s)) -----      │
+│     txd0          port 1  C 0.001p          │ Cterm_1   txd0   0   0.001p  $ ...   │
+│     rxd0          port 2  C 0.001p          │ Cterm_2   rxd0   0   0.001p  $ ...   │
+│ ▾ XPKG_DQ0 (pkg)  1 open  1 / 1   deck.sp:10│ *--- XPKG_DQ0  (1 node(s)) ----      │
+│     ball_dq0      port 1  R 50              │ Rterm_1   ball_dq0  0  50    $ ...   │
+└─────────────────────────────────────────────┴─────────────────────────────────────┘
 ```
 
-- **왼쪽:** 인스턴스(덱 순서)가 위, 그 아래 열린 노드(포트 순서)가 한 줄씩. `▾` 로 접고 펼칩니다.
-- **고르기**
+- **왼쪽 트리:** 인스턴스(덱 순서)가 위, 그 아래 열린 노드(포트 순서). `▾` 로 접고 펼칩니다.
+- **고르기** (채널 분석 툴과 같은 방식)
 
   | 조작 | 하는 일 |
   |---|---|
-  | 클릭 | 그 노드만 선택 |
-  | Ctrl(⌘)+클릭 | 하나씩 추가 / 빼기 |
-  | Shift+클릭 | 마지막으로 고른 것부터 여기까지 범위 선택 |
-  | 인스턴스 줄 클릭 | 그 인스턴스의 노드 전부 |
-  | 검색 + `select found` (또는 Enter) | 이름이 맞는 노드 전부. `/regex/` 가능. 인스턴스 이름이 맞으면 그 노드 전부 |
-  | `select all` / Ctrl+A, `clear` / Esc | 전부 / 해제 |
+  | 클릭 / **Ctrl+클릭** / **Shift+클릭** | 하나 / 추가·빼기 / 범위 |
+  | 인스턴스 줄 선택 | 그 인스턴스의 노드 전부 |
+  | 검색 + `Select matches` (Enter) | 맞는 노드를 선택. `Add matches` 는 지금 선택에 더함 |
+  | `Show matches only` | 맞는 노드만 보이게 |
+  | `Select all` / `Clear` (Esc) | 전부 / 해제 |
 
-- **달기:** 종류(C / R), 값, 돌아갈 노드를 정하고 `apply to selected` (또는 Enter). 다른 것을 골라 다른 값으로 또 적용할 수 있습니다. 빼려면 `remove` (또는 Delete).
-- **오른쪽:** 만들어질 `.inc` 가 바로 보입니다. `save .inc` 로 내려받거나 `copy`.
+  검색 규칙: `DQ*` 같은 glob(쉼표·공백으로 여러 개, 이름 전체와 비교), `re:<정규식>` 또는 `/<정규식>/`.
+  인스턴스 이름이 맞으면 그 노드 전부가 걸립니다.
+- **달기:** 종류(C / R), 값, 돌아갈 노드를 정하고 `Apply to selected` (값 칸에서 Enter). 다른 것을 골라
+  다른 값으로 또 적용할 수 있습니다. 빼려면 `Remove` (Delete).
+- **오른쪽:** 만들어질 `.inc` 가 바로 보입니다. `Save .inc` (Ctrl+S) 는 `-o` 로 준 곳, 없으면 **덱 옆**
+  `<덱이름>.term.inc` 를 제안합니다. 이미 있는 파일은 묻고 덮어씁니다. `Copy` 는 클립보드로.
 - 기본값은 C `0.001p` (R 로 바꾸면 `1T`). 덱에 이미 있는 이름(`Rterm_1` 등)은 건너뜁니다.
-- 지정한 내용은 이 브라우저에 덱별로 남아서, 창을 닫았다 열어도 이어서 할 수 있습니다.
+- 지정한 내용은 덱별로 기억해서, 창을 닫았다 다시 열어도 이어서 할 수 있습니다.
 - `--keep-net` / `--exclude` 로 뺀 노드는 목록에도 나오지 않습니다.
+
+**Qt 가 없는 곳에서는** 같은 화면을 HTML 로 만들 수 있습니다 (브라우저로 열고, 저장은 다운로드로):
+
+```bash
+primesim-dm terminate /proj/sim/deck.sp --gui html -o term.html
+```
 
 **읽지 못한 include가 있으면 거부합니다.** 그 파일 안의 소자가 빠져서 뜬 것처럼 보이는
 net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다. `--force` 로 넘길 수는 있습니다.
@@ -961,13 +973,15 @@ primesim_dm/
   check.py       구조 검사와 리포트, 터미네이션 생성
   graph.py       연결성 그림 + HTML 뷰어 (라이브러리 없음, file:// 로 열림)
   stages.py      graph --analyze: 큰 블록의 단계, 묶음, 레인 모양
-  termgui.py     terminate --gui: 열린 노드를 골라 종단하는 화면
+  termgui.py     terminate --gui: 열린 노드 목록, .inc 만들기, HTML 화면
+  termqt.py      terminate --gui: Qt 창
+  qtcompat.py    PyQt5/6, PySide2/6 중 설치된 것 사용 (chanxt 와 같음)
   references.py  기준 패턴/옵션 파일 경로 ← 여기만 고치면 됩니다
   cli.py         lint / terminate / graph
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 도구 정의, scripts/ 용 스크립트와 배포 스크립트 → MCP.md
-tests/           unittest (표준 라이브러리), 254개
+tests/           unittest (표준 라이브러리), 263개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
