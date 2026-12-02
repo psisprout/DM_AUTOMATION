@@ -440,6 +440,7 @@ Cterm_7        ball_dq0   0        0.001p   $ XPKG_DQ0 port 1 (deck.sp:9)
 | `--exclude REGEX` | | 이 net은 건드리지 않음 (반복 가능) |
 | `--nodes-only` | | **소자 안 만들고 노드 목록만** 출력 |
 | `--sort instance\|net` | `instance` | 정렬 기준 (아래 참고) |
+| `--gui` | | 파일 대신 **골라서 다는 화면**(`-o term.html`)을 만듦 (아래 참고) |
 
 ```bash
 # 저항 50옴으로, vss 기준, 테스트핀은 제외
@@ -459,23 +460,48 @@ primesim-dm terminate deck.sp --nodes-only
 저장해둔 파일과 다음 번 결과를 **diff** 뜨려면 `--sort net` 을 쓰세요. 덱에 인스턴스 하나를
 끼워 넣으면 `instance` 정렬은 그 아래가 전부 밀리지만, `net` 정렬은 새로 생긴 줄만 늘어납니다.
 
-### 그래프 뷰어에서 골라서 달기 — `terminate…`
+### 골라서 달기 — `terminate --gui`
 
-전부 다는 대신 **골라서** 달고 싶으면 `graph` 로 만든 html 에서 합니다.
+전부 같은 값으로 다는 대신 **골라서, 골라 놓은 것마다 다른 값으로** 달고 싶으면 종단 전용 화면을 씁니다.
 
-1. `[edit layout]` 을 누릅니다.
-2. 종단할 것을 고릅니다.
-   - 클릭 / **Ctrl(⌘)+클릭** / **Shift+드래그**(사각형) 로 net(알약) 이나 인스턴스를 선택
-   - 또는 검색창에 이름(`/regex/` 가능)을 치고 `select found`
-3. `terminate…` 를 누르면 패널이 열립니다.
-   - **net 을 고르면** 그 net 을, **인스턴스를 고르면** 그 인스턴스의 한쪽만 연결된 net 을 넣습니다
-     (`one-sided only` 를 끄면 인스턴스의 모든 net)
-   - 종류(C / R), 값(기본 C `0.001p`, R `1T`), 돌아갈 net(`0`) 을 고르고, 줄마다 체크로 뺄 수 있습니다
-   - 선택을 바꾸면 목록이 바로 따라 바뀝니다
-4. `save .inc` 로 `<덱이름>.term.inc` 를 내려받거나 `copy` 로 복사합니다.
+```bash
+primesim-dm terminate /proj/sim/deck.sp --gui -o term.html
+```
 
-내용은 `terminate` 명령과 같은 형식입니다 (인스턴스별 묶음, 덱 순서 → 포트 순서, 줄마다 출처).
-덱에 이미 있는 `Rterm_`/`Cterm_` 이름은 건너뜁니다.
+만들어진 `term.html` 을 브라우저로 엽니다 (파일 하나, 네트워크 불필요).
+
+```
+┌ terminate · deck.sp ─────────────────────────────────────────────────────────┐
+│ [search: name, or /regex/] [select found] [select all] [clear]   3 selected │
+│ type [C capacitor ▾] value [0.001p] to [0] [apply to selected] [remove]      │
+├───────────────────────────────────────────┬──────────────────────────────────┤
+│ ▾ XIO_DQ0  io  3 open  deck.sp:8   2/3    │ *=== termination for 8 node(s)   │
+│     txd0           port 1        C 0.001p │ *--- XIO_DQ0  (2 node(s)) ---    │
+│     rxd0           port 2               — │ Cterm_1  txd0  0  0.001p  $ ...  │
+│     odt0           port 3        C 0.001p │ Cterm_2  odt0  0  0.001p  $ ...  │
+│ ▾ XIO_DQ1  io  3 open  deck.sp:9   3/3    │ *--- XIO_DQ1  (3 node(s)) ---    │
+│     txd1           port 1            R 50 │ Rterm_1  txd1  0  50      $ ...  │
+│     ...                                   │        [save .inc] [copy]        │
+└───────────────────────────────────────────┴──────────────────────────────────┘
+```
+
+- **왼쪽:** 인스턴스(덱 순서)가 위, 그 아래 열린 노드(포트 순서)가 한 줄씩. `▾` 로 접고 펼칩니다.
+- **고르기**
+
+  | 조작 | 하는 일 |
+  |---|---|
+  | 클릭 | 그 노드만 선택 |
+  | Ctrl(⌘)+클릭 | 하나씩 추가 / 빼기 |
+  | Shift+클릭 | 마지막으로 고른 것부터 여기까지 범위 선택 |
+  | 인스턴스 줄 클릭 | 그 인스턴스의 노드 전부 |
+  | 검색 + `select found` (또는 Enter) | 이름이 맞는 노드 전부. `/regex/` 가능. 인스턴스 이름이 맞으면 그 노드 전부 |
+  | `select all` / Ctrl+A, `clear` / Esc | 전부 / 해제 |
+
+- **달기:** 종류(C / R), 값, 돌아갈 노드를 정하고 `apply to selected` (또는 Enter). 다른 것을 골라 다른 값으로 또 적용할 수 있습니다. 빼려면 `remove` (또는 Delete).
+- **오른쪽:** 만들어질 `.inc` 가 바로 보입니다. `save .inc` 로 내려받거나 `copy`.
+- 기본값은 C `0.001p` (R 로 바꾸면 `1T`). 덱에 이미 있는 이름(`Rterm_1` 등)은 건너뜁니다.
+- 지정한 내용은 이 브라우저에 덱별로 남아서, 창을 닫았다 열어도 이어서 할 수 있습니다.
+- `--keep-net` / `--exclude` 로 뺀 노드는 목록에도 나오지 않습니다.
 
 **읽지 못한 include가 있으면 거부합니다.** 그 파일 안의 소자가 빠져서 뜬 것처럼 보이는
 net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다. `--force` 로 넘길 수는 있습니다.
@@ -935,6 +961,7 @@ primesim_dm/
   check.py       구조 검사와 리포트, 터미네이션 생성
   graph.py       연결성 그림 + HTML 뷰어 (라이브러리 없음, file:// 로 열림)
   stages.py      graph --analyze: 큰 블록의 단계, 묶음, 레인 모양
+  termgui.py     terminate --gui: 열린 노드를 골라 종단하는 화면
   references.py  기준 패턴/옵션 파일 경로 ← 여기만 고치면 됩니다
   cli.py         lint / terminate / graph
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)

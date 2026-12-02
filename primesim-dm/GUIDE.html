@@ -99,9 +99,10 @@ primesim-dm terminate /proj/sim/lpddr_write.sp --value2 5f -o term.inc
 
 # R 50옴
 primesim-dm terminate /proj/sim/lpddr_write.sp --type rload --value 50 -o term.inc</code></pre>
-<p><strong>그래프에서 골라서 달기</strong></p>
-<p>전부가 아니라 일부만 달려면 <code>graph</code> 로 만든 html 에서 합니다.</p>
-<ol><li><code>edit layout</code> → 종단할 net(알약)이나 인스턴스를 클릭, <strong>Ctrl+클릭</strong>, <strong>Shift+드래그</strong>, 또는 검색 후 <code>select found</code></li><li><code>terminate…</code> 를 누르면 패널이 열림<ul><li>net 을 고르면 그 net, 인스턴스를 고르면 그 인스턴스의 한쪽만 연결된 net 이 목록에 들어감</li><li>종류(C / R)와 값을 고르고, 빼고 싶은 줄은 체크 해제</li></ul></li><li><code>save .inc</code> 로 내려받거나 <code>copy</code> 로 복사</li></ol>
+<p><strong>골라서 달기 (종단 전용 화면)</strong></p>
+<pre><code>primesim-dm terminate /proj/sim/lpddr_write.sp --gui -o term.html</code></pre>
+<p><code>term.html</code> 을 브라우저로 열면 인스턴스별로 열린 노드가 한 줄씩 나옵니다.</p>
+<ol><li>고르기: 클릭, <strong>Ctrl+클릭</strong>(추가/빼기), <strong>Shift+클릭</strong>(범위), 인스턴스 줄 클릭(그 아래 전부), 검색 후 <code>select found</code></li><li>종류(C / R)와 값을 정하고 <code>apply to selected</code>. 다른 것을 골라 다른 값으로 또 적용 가능</li><li>오른쪽 미리보기를 확인하고 <code>save .inc</code> 또는 <code>copy</code></li></ol>
 <hr>
 <h1 class="part" id="부록">부록</h1>
 <h2 id="a-자주-생기는-상황">A. 자주 생기는 상황</h2>

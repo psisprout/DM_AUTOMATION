@@ -110,15 +110,17 @@ primesim-dm terminate /proj/sim/lpddr_write.sp --value2 5f -o term.inc
 primesim-dm terminate /proj/sim/lpddr_write.sp --type rload --value 50 -o term.inc
 ```
 
-**그래프에서 골라서 달기**
+**골라서 달기 (종단 전용 화면)**
 
-전부가 아니라 일부만 달려면 `graph` 로 만든 html 에서 합니다.
+```bash
+primesim-dm terminate /proj/sim/lpddr_write.sp --gui -o term.html
+```
 
-1. `edit layout` → 종단할 net(알약)이나 인스턴스를 클릭, **Ctrl+클릭**, **Shift+드래그**, 또는 검색 후 `select found`
-2. `terminate…` 를 누르면 패널이 열림
-   - net 을 고르면 그 net, 인스턴스를 고르면 그 인스턴스의 한쪽만 연결된 net 이 목록에 들어감
-   - 종류(C / R)와 값을 고르고, 빼고 싶은 줄은 체크 해제
-3. `save .inc` 로 내려받거나 `copy` 로 복사
+`term.html` 을 브라우저로 열면 인스턴스별로 열린 노드가 한 줄씩 나옵니다.
+
+1. 고르기: 클릭, **Ctrl+클릭**(추가/빼기), **Shift+클릭**(범위), 인스턴스 줄 클릭(그 아래 전부), 검색 후 `select found`
+2. 종류(C / R)와 값을 정하고 `apply to selected`. 다른 것을 골라 다른 값으로 또 적용 가능
+3. 오른쪽 미리보기를 확인하고 `save .inc` 또는 `copy`
 
 ---
 

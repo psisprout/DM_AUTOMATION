@@ -181,9 +181,6 @@ class Graph(object):
         self.columns = []         # names of the element columns, left to right
         self.unplaced = 0         # boxes no layout file spoke for
         self.geom = {"x": {}, "width": {}}   # per-column x and width
-        # element names a termination must not reuse (lower case), for the
-        # viewer's terminate panel
-        self.taken = []
 
 
 def _rail_filter(patterns):
@@ -247,7 +244,6 @@ def build(deck, rails=DEFAULT_RAILS, group_buses=True, max_elements=DEFAULT_MAX_
                 g.absorbed += 1
                 continue              # folded into its node further down
         box = Box(el)
-        box.seq = len(by_el) + g.absorbed
         by_el[id(el)] = box
         boxes.append(box)
 
@@ -262,24 +258,9 @@ def build(deck, rails=DEFAULT_RAILS, group_buses=True, max_elements=DEFAULT_MAX_
         elif drop is not None and drop(box):
             box.hidden = True
 
-    # where each net hangs: the instance (else whatever element) that comes
-    # first in the deck, and the port - what a termination line names so
-    # it can be judged against that block's pin list
-    seq = dict((id(el), i) for i, el in enumerate(deck.elements))
-
-    def end_of(net, users):
-        users = sorted(users, key=lambda u: (u[0].kind in PASSIVE_KINDS,
-                                             seq.get(id(u[0]), 0), u[1]))
-        el, idx = users[0]
-        return {"net": net, "el": el.name, "port": idx, "where": el.where(),
-                "seq": seq.get(id(el), 0)}
-
-    g.taken = sorted(set(el.name.lower() for el in deck.elements
-                         if re.match(r"^[rc]term_", el.name, re.I)))
-
     # net -> every box that touches it, hidden ones included: the picture is
     # allowed to leave things out, the connectivity behind it is not
-    touch, loads_of, degree_of, ends_of = {}, {}, {}, {}
+    touch, loads_of, degree_of = {}, {}, {}
     for net, users in deck.net_users.items():
         on, loads, seen = [], [], set()
         for el, _idx in users:
@@ -300,7 +281,6 @@ def build(deck, rails=DEFAULT_RAILS, group_buses=True, max_elements=DEFAULT_MAX_
             continue
         touch[net] = on
         loads_of[net] = loads
-        ends_of[net] = end_of(net, users)
         # counted over every element on the net, passives included, so that
         # "one-sided" still means what the checker means by it
         degree_of[net] = len(seen)
@@ -359,7 +339,6 @@ def build(deck, rails=DEFAULT_RAILS, group_buses=True, max_elements=DEFAULT_MAX_
                        degree=degree_of[members[0][0]],
                        hidden_ends=len(on) - len(shown), loads=loads)
         node.all_boxes = on
-        node.ends = [ends_of[n] for n in sorted(nets)]
         nodes.append(node)
 
     for node in nodes:
@@ -919,10 +898,7 @@ def viewer_state(g):
     """
     boxes = []
     for i, box in enumerate(g.boxes + g.gone_boxes):
-        pins = [[n, k] for k, n in enumerate(box.el.nodes)
-                if n not in box.rails]
         boxes.append({"id": "b%d" % i, "name": box.name,
-                      "seq": getattr(box, "seq", i), "pins": pins,
                       "sub": box.sub_label, "hidden": bool(box.hidden),
                       # why it is not drawn: a choice, or the size guard
                       "why": ("cap" if box.dropped else "file"),
@@ -942,13 +918,9 @@ def viewer_state(g):
                      "boxes": [bid[id(b)] for b in
                                getattr(net, "all_boxes", net.boxes)
                                if id(b) in bid],
-                     # every real net behind the node, where it hangs: what
-                     # the terminate panel writes a line for
-                     "ends": list(getattr(net, "ends", [])),
                      "x": round(net.x, 2), "y": round(net.y, 2),
                      "w": round(net.w, 2), "h": round(net.h, 2)})
     return {"columns": list(g.columns), "boxes": boxes, "nets": nets,
-            "taken": list(g.taken),
             "geom": {"colGap": COL_GAP, "rowGap": ROW_GAP, "margin": MARGIN,
                      "emptyW": EMPTY_COL_W, "top": g.geom.get("top", 20)}}
 
@@ -1121,44 +1093,6 @@ input.bad { border-color: #c0392b; }
 #reportbody .line .v { flex: 1; word-break: break-all; }
 #reportbody .bad { padding: 4px 9px; color: #90291d; background: #fdecea; }
 #scene .node.crossed rect { stroke: #8a93a0; stroke-dasharray: 5 3; }
-/* terminate panel: what the selection would terminate, and the .inc for it */
-#termpanel {
-  position: absolute; top: 8px; left: 8px; width: 380px; max-height: 86%;
-  display: none; flex-direction: column; background: #ffffff;
-  border: 1px solid #b6c0cd; border-radius: 6px; overflow: hidden;
-  box-shadow: 0 4px 16px rgba(20,30,45,0.18);
-}
-#termpanel.on { display: flex; }
-#termhead {
-  display: flex; gap: 8px; align-items: center; padding: 6px 9px;
-  border-bottom: 1px solid #e2e7ee; font-weight: 600;
-}
-#termhead button { margin-left: auto; padding: 1px 6px; }
-#termopts { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
-            padding: 7px 9px; border-bottom: 1px solid #e2e7ee; }
-#termopts input[type=text] { width: 70px; }
-#termopts label { display: flex; gap: 4px; align-items: center; }
-#termlist { overflow-y: auto; padding: 4px 0 6px; min-height: 40px; }
-#termlist h4 { margin: 6px 9px 2px; font-size: 11px; color: #5c6b80; }
-#termlist .row { display: flex; gap: 6px; align-items: center;
-                 padding: 1px 9px 1px 14px; }
-#termpanel input[type=checkbox] { width: auto; flex: none; margin: 0; }
-#termlist .row span { flex: none; }
-#termlist .row .port { color: #8794a6; margin-left: auto; font-size: 11px; }
-#termlist .row.off span { opacity: 0.45; text-decoration: line-through; }
-#termlist .none { padding: 6px 10px; color: #8794a6; }
-#termfoot { display: flex; gap: 8px; align-items: center; padding: 7px 9px;
-            border-top: 1px solid #e2e7ee; }
-#termfoot .count { margin-right: auto; color: #5c6b80; }
-#termnote { padding: 0 9px 7px; color: #6d5720; font-size: 11px; }
-@media (prefers-color-scheme: dark) {
-  #termpanel { background: #171d25; border-color: #3d4957; }
-  #termhead, #termopts { border-bottom-color: #2b3541; }
-  #termfoot { border-top-color: #2b3541; }
-  #termlist h4, #termfoot .count { color: #93a3b8; }
-  #termlist .row .port, #termlist .none { color: #7f8fa4; }
-  #termnote { color: #d9bd7a; }
-}
 @media (prefers-color-scheme: dark) {
   #edit.on { background: #24405e; border-color: #5b86bd; }
   #dirty { color: #e0a952; }
@@ -2025,7 +1959,6 @@ EDITOR_JS = r"""
     if (nn) bits.push(nn + ' net(s)');
     selinfo.textContent = bits.length ? bits.join(' + ') + ' selected' : '';
     drawInspector();
-    if (termPanel && termPanel.classList.contains('on')) drawTerm();
   }
 
   function setSel(ids) {
@@ -2489,198 +2422,6 @@ EDITOR_JS = r"""
     select(cur); relayout(); window.__fit();
   };
 
-  // ---- terminate the selection -----------------------------------------
-  // Pick nets (or instances) with click, ctrl/shift-click, a box drag or
-  // "select found", then write a .inc of terminations for them.  The same
-  // lines the terminate command writes: grouped by instance in deck order,
-  // then by port, each saying where it came from so it can be judged.
-  var termPanel = document.getElementById('termpanel');
-  var termList = document.getElementById('termlist');
-  var termKind = document.getElementById('termkind');
-  var termValue = document.getElementById('termvalue');
-  var termTo = document.getElementById('termto');
-  var termOnly = document.getElementById('termonly');
-  var termCount = document.getElementById('termcount');
-  var termOff = {};                     // net name -> unticked
-  var TERM_DEFAULT = { C: '0.001p', R: '1T' };
-
-  function termTargets() {
-    var by = {};
-    function add(end) { if (!by[end.net]) by[end.net] = end; }
-    selNetIds().forEach(function (id) {
-      (byId[id].ends || []).forEach(add);
-    });
-    // an instance brings its own pins, named by its own port numbers
-    var nodeOf = {};
-    D.nets.forEach(function (n) {
-      (n.ends || []).forEach(function (e) { nodeOf[e.net] = n; });
-    });
-    selIds().forEach(function (bid) {
-      var box = byId[bid];
-      (box.pins || []).forEach(function (pin) {
-        var node = nodeOf[pin[0]];
-        if (!node) return;
-        if (termOnly.checked && !node.red) return;
-        add({ net: pin[0], el: box.name, port: pin[1], where: box.where,
-              seq: box.seq });
-      });
-    });
-    var out = Object.keys(by).map(function (k) { return by[k]; });
-    out.sort(function (a, b) {
-      return (a.seq - b.seq) || (a.port - b.port) ||
-             (a.net < b.net ? -1 : a.net > b.net ? 1 : 0);
-    });
-    return out;
-  }
-
-  function pad(text, n) {
-    text = String(text);
-    while (text.length < n) text += ' ';
-    return text;
-  }
-
-  function stamp() {
-    var d = new Date(), z = function (v) { return (v < 10 ? '0' : '') + v; };
-    return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate())
-      + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()) + ':'
-      + z(d.getSeconds());
-  }
-
-  function termText() {
-    var picked = termTargets().filter(function (e) { return !termOff[e.net]; });
-    var letter = termKind.value;
-    var value = termValue.value.trim() || TERM_DEFAULT[letter];
-    var to = termTo.value.trim() || '0';
-    var prefix = letter === 'C' ? 'Cterm_' : 'Rterm_';
-    var taken = {};
-    (D.taken || []).forEach(function (n) { taken[n] = true; });
-    var rule = '*' + new Array(75).join('=');
-    var out = [rule,
-      '* termination for ' + picked.length + ' node(s) picked in the viewer',
-      '* source: ' + (D.name || 'deck'),
-      '* generated by primesim-dm viewer at ' + stamp(),
-      '*',
-      '* REVIEW BEFORE USING. A one-sided net is just as often a',
-      '* connection someone forgot as a pin nobody uses; the port',
-      '* each line came from is noted so you can tell them apart.',
-      rule];
-    if (!picked.length) {
-      out.push('* nothing to terminate');
-      return { text: out.join('\n') + '\n', count: 0 };
-    }
-    var n = 0, group = null;
-    picked.forEach(function (e) {
-      if (e.el !== group) {
-        group = e.el;
-        var mine = picked.filter(function (p) { return p.el === group; });
-        var head = '*--- ' + group + '  (' + mine.length + ' node(s)) ';
-        out.push('*');
-        out.push(head + new Array(Math.max(4, 75 - head.length) + 1).join('-'));
-      }
-      var name;
-      do { n += 1; name = prefix + n; } while (taken[name.toLowerCase()]);
-      taken[name.toLowerCase()] = true;
-      out.push(pad(name, 14) + ' ' + pad(e.net, 28) + ' ' + pad(to, 8) + ' '
-               + pad(value, 8) + ' $ ' + e.el + ' port ' + e.port
-               + ' (' + e.where + ')');
-    });
-    return { text: out.join('\n') + '\n', count: picked.length };
-  }
-
-  function drawTerm() {
-    var targets = termTargets();
-    termList.textContent = '';
-    if (!targets.length) {
-      var none = document.createElement('div');
-      none.className = 'none';
-      none.textContent = (selIds().length || selNetIds().length)
-        ? 'nothing to terminate in this selection'
-          + (termOnly.checked ? ' (no one-sided nets on it)' : '')
-        : 'select nets or instances: click, ctrl/shift-click, '
-          + 'shift-drag, or "select found"';
-      termList.appendChild(none);
-    }
-    var group = null;
-    targets.forEach(function (e) {
-      if (e.el !== group) {
-        group = e.el;
-        var h = document.createElement('h4');
-        h.textContent = group;
-        termList.appendChild(h);
-      }
-      var row = document.createElement('label');
-      row.className = 'row' + (termOff[e.net] ? ' off' : '');
-      var box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = !termOff[e.net];
-      box.onchange = function () {
-        if (box.checked) delete termOff[e.net]; else termOff[e.net] = true;
-        drawTerm();
-      };
-      var name = document.createElement('span');
-      name.textContent = e.net;
-      var port = document.createElement('span');
-      port.className = 'port';
-      port.textContent = 'port ' + e.port;
-      row.appendChild(box); row.appendChild(name); row.appendChild(port);
-      termList.appendChild(row);
-    });
-    var on = targets.filter(function (e) { return !termOff[e.net]; }).length;
-    termCount.textContent = on + ' of ' + targets.length + ' net(s)';
-  }
-
-  document.getElementById('term').onclick = function () {
-    termPanel.classList.toggle('on');
-    if (termPanel && termPanel.classList.contains('on')) drawTerm();
-  };
-  document.getElementById('termclose').onclick = function () {
-    termPanel.classList.remove('on');
-  };
-  termKind.onchange = function () {
-    // a value still at the other kind's default follows the switch; one
-    // somebody typed is theirs to keep
-    var other = termKind.value === 'C' ? 'R' : 'C';
-    if (termValue.value.trim() === TERM_DEFAULT[other] || !termValue.value.trim())
-      termValue.value = TERM_DEFAULT[termKind.value];
-  };
-  termOnly.onchange = drawTerm;
-
-  function termDone(msg) {
-    dirty.textContent = msg;
-    setTimeout(function () { select(cur); }, 1400);
-  }
-
-  document.getElementById('termsave').onclick = function () {
-    var t = termText();
-    if (!t.count) { alert('nothing selected to terminate'); return; }
-    var blob = new Blob([t.text], { type: 'text/plain' });
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (D.name || 'deck') + '.term.inc';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-    termDone('saved ' + t.count + ' termination(s)');
-  };
-
-  document.getElementById('termcopy').onclick = function () {
-    var t = termText();
-    if (!t.count) { alert('nothing selected to terminate'); return; }
-    var done = function () { termDone('copied ' + t.count + ' termination(s)'); };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(t.text).then(done, fallback);
-    } else { fallback(); }
-    function fallback() {
-      var ta = document.createElement('textarea');
-      ta.value = t.text; ta.style.position = 'fixed'; ta.style.top = '40px';
-      ta.style.left = '10px'; ta.style.width = '60%'; ta.style.height = '60%';
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); done(); } catch (err) { /* shown */ }
-      ta.onblur = function () { ta.remove(); };
-    }
-  };
-
-  window.__termText = function () { return termText().text; };
-
   window.__relayout = relayout;
   relayout();
 })();
@@ -2727,7 +2468,6 @@ def render_html(g, title="deck connectivity", header=(), layout=None):
     <button id="siblings" title="select every instance sharing this name stem: XIO_DQ0 picks up XIO_DQ1..7 (double-click a box does the same)">siblings</button>
     <button id="selfound" title="select every instance the find box matches">select found</button>
     <button id="hide" title="take the selected instances out of the picture (not out of the deck)">hide</button>
-    <button id="term" title="terminate the selected nets, or the one-sided nets of the selected instances: pick R or C and a value, then save the .inc">terminate\u2026</button>
     <button id="leafnets" title="hide or show the nets that hang off one selected instance - the red ones stay whatever you do">leaf nets</button>
     <button id="stubs" title="show the nets that were dropped along with a hidden instance">stubs</button>
     <button id="hidden" title="list what is hidden and put back the ones you want">hidden\u2026</button>
@@ -2757,28 +2497,6 @@ def render_html(g, title="deck connectivity", header=(), layout=None):
   <div id="panelbody"></div>
 </div>
 <div id="inspect"><div id="inspecthead"></div><div id="inspectbody"></div></div>
-<div id="termpanel">
-  <div id="termhead"><span>terminate</span><button id="termclose">close</button></div>
-  <div id="termopts">
-    <label>type <select id="termkind">
-      <option value="C">C capacitor</option>
-      <option value="R">R resistor</option>
-    </select></label>
-    <label>value <input id="termvalue" type="text" value="0.001p"></label>
-    <label>to <input id="termto" type="text" value="0"></label>
-    <label title="for a selected instance, take only its nets nothing else touches (the red ones); off: every net on it">
-      <input id="termonly" type="checkbox" checked> one-sided only</label>
-  </div>
-  <div id="termlist"></div>
-  <div id="termfoot">
-    <span class="count" id="termcount"></span>
-    <button id="termsave">save .inc</button>
-    <button id="termcopy">copy</button>
-  </div>
-  <div id="termnote">Review before including: a one-sided net is as often a
-  forgotten wire as an unused pin. Lines are grouped by instance, in deck
-  order then by port.</div>
-</div>
 <div id="report"><div id="reporthead"></div><div id="reportbody"></div></div>
 <div id="hint">wheel: zoom &middot; drag: pan &middot; click: trace a net
 &middot; find: plain text or /regex/ &middot; editing: shift+drag to box-select,
