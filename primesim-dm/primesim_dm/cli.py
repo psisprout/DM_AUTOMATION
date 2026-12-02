@@ -326,22 +326,22 @@ def build_parser():
     s.add_argument("-o", "--output", metavar="FILE",
                    help="write the .inc here instead of stdout")
     s.add_argument("--type", choices=("rload", "cload", "rc"),
-                   default="rload",
+                   default="cload",
                    help="rload: a resistor, cload: a capacitor, rc: both "
-                        "(default rload)")
+                        "(default cload)")
     s.add_argument("--value", default="1T",
                    help="resistance for rload/rc (default 1T)")
-    s.add_argument("--value2", default="1f",
-                   help="capacitance for cload/rc (default 1f)")
+    s.add_argument("--value2", default="0.001p",
+                   help="capacitance for cload/rc (default 0.001p)")
     s.add_argument("--to", default="0",
                    help="net the termination returns to (default 0)")
     s.add_argument("--prefix", default="Rterm_",
                    help="element name prefix (default Rterm_)")
-    s.add_argument("--sort", choices=("net", "instance"), default="net",
-                   help="net: one list ordered by net name (default, so a "
-                        "saved file diffs against the next run). instance: "
-                        "grouped under the instance each node came from, in "
-                        "deck order then by port - the order you review in")
+    s.add_argument("--sort", choices=("net", "instance"), default="instance",
+                   help="instance (default): grouped under the instance each "
+                        "node came from, in deck order then by port - the "
+                        "order you review in. net: one list ordered by net "
+                        "name, so a saved file diffs against the next run")
     s.add_argument("--nodes-only", action="store_true",
                    help="just list the nodes, generate no elements")
     s.add_argument("--exclude", action="append", metavar="REGEX",

@@ -620,6 +620,7 @@ XIO_0  pad0 zz_first aa_second mid0 io
 
     def render(self, **kw):
         dk, c, _f = self.lint(self.DECK)
+        kw.setdefault("kind", "rload")
         return check.render_terminations(dk, c.floating_nets(), **kw)
 
     def nets_in(self, text):
@@ -629,9 +630,19 @@ XIO_0  pad0 zz_first aa_second mid0 io
                 out.append(line.split()[1])
         return out
 
-    def test_by_net_is_still_the_default(self):
-        nets = self.nets_in(self.render())
+    def test_by_instance_is_the_default(self):
+        self.assertEqual(self.render(), self.render(sort="instance"))
+
+    def test_by_net_on_request(self):
+        nets = self.nets_in(self.render(sort="net"))
         self.assertEqual(nets, sorted(nets))
+
+    def test_default_is_a_tiny_capacitor(self):
+        dk, c, _f = self.lint(self.DECK)
+        text = check.render_terminations(dk, c.floating_nets())
+        first = [l for l in text.splitlines() if l.startswith("Cterm_")][0]
+        self.assertEqual(first.split()[1:4], ["zz_late", "0", "0.001p"])
+        self.assertNotIn("Rterm_", text)
 
     def test_by_instance_follows_the_deck_then_the_ports(self):
         text = self.render(sort="instance")

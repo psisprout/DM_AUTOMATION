@@ -134,12 +134,13 @@ def dm_make_termination(
     output_path: Annotated[Optional[str], Field(
         description=OUTPUT_PATH_DESC)] = None,
     kind: Annotated[str, Field(
-        description="종단 소자 종류: rload(저항) 또는 cload(커패시터). "
-                    "사용자가 말하지 않았으면 rload.")] = "rload",
+        description="종단 소자 종류: cload(커패시터) 또는 rload(저항). "
+                    "사용자가 말하지 않았으면 cload.")] = "cload",
     value: Annotated[str, Field(
         description="저항값 (kind=rload 일 때). 예: 50, 1k, 1T")] = "1T",
     value2: Annotated[str, Field(
-        description="커패시터값 (kind=cload 일 때). 예: 5f")] = "1f",
+        description="커패시터값 (kind=cload 일 때). 기본 0.001p (0.001pF). "
+                    "예: 5f")] = "0.001p",
     exclude: Annotated[Optional[list[str]], Field(
         description="종단하지 않을 노드 이름의 정규식 목록. 사용자가 "
                     "말하지 않았으면 비워 둔다.")] = None,

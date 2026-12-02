@@ -823,3 +823,54 @@ class MaxElementsDefaultTest(unittest.TestCase):
                             max_elements=200)
         self.assertEqual(len(g.boxes), 200)
         self.assertEqual(g.dropped, 50)
+
+
+class TerminatePanelTest(unittest.TestCase):
+    """What the viewer's terminate panel is handed: where every net hangs."""
+
+    DECK = ("* t\nRterm_1 x0 0 1k\n"
+            "XA pad a0 b0 vdd sub\nXB pad c0 sub2\nRS b0 d0 10\n")
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def state(self):
+        path = os.path.join(self.dir, "d.sp")
+        with open(path, "w") as fh:
+            fh.write(self.DECK)
+        dk = deck_mod.read([path])
+        return graph_mod.viewer_state(graph_mod.build(dk, keep_hidden=True))
+
+    def test_every_net_says_where_it_hangs(self):
+        st = self.state()
+        ends = dict((e["net"], e) for n in st["nets"] for e in n["ends"])
+        self.assertEqual((ends["a0"]["el"], ends["a0"]["port"]), ("XA", 1))
+        self.assertEqual((ends["c0"]["el"], ends["c0"]["port"]), ("XB", 1))
+        # a net between an instance and a series resistor names the instance
+        self.assertEqual(ends["b0"]["el"], "XA")
+        self.assertLess(ends["a0"]["seq"], ends["c0"]["seq"])
+
+    def test_instances_carry_their_pins_and_deck_order(self):
+        st = self.state()
+        xa = [b for b in st["boxes"] if b["name"] == "XA"][0]
+        self.assertEqual(xa["pins"], [["pad", 0], ["a0", 1], ["b0", 2]])
+        xb = [b for b in st["boxes"] if b["name"] == "XB"][0]
+        self.assertLess(xa["seq"], xb["seq"])
+
+    def test_existing_terminator_names_are_taken(self):
+        self.assertEqual(self.state()["taken"], ["rterm_1"])
+
+    def test_page_has_the_panel(self):
+        path = os.path.join(self.dir, "d.sp")
+        with open(path, "w") as fh:
+            fh.write(self.DECK)
+        page = graph_mod.render_html(graph_mod.build(deck_mod.read([path]),
+                                                     keep_hidden=True))
+        self.assertIn('id="termpanel"', page)
+        self.assertIn('id="term"', page)
+        self.assertIn('value="0.001p"', page)

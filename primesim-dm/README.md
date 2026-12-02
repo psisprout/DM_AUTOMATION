@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 248개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 254개 테스트, 전부 통과해야 정상
 python3 -m primesim_dm lint --help
 ```
 
@@ -413,9 +413,17 @@ primesim-dm terminate deck.sp -o term.inc
 * connection someone forgot as a pin nobody uses; the port
 * each line came from is noted so you can tell them apart.
 *==========================================================================
-Rterm_1   en_rx      0   1T   $ XRX port 4 (deck.sp:5)
-Rterm_2   odt_en     0   1T   $ XIO port 5 (deck.sp:4)
+*
+*--- XIO_DQ0  (3 node(s)) -------------------------------------------------
+Cterm_1        txd0       0        0.001p   $ XIO_DQ0 port 1 (deck.sp:7)
+Cterm_2        rxd0       0        0.001p   $ XIO_DQ0 port 2 (deck.sp:7)
+Cterm_3        odt0       0        0.001p   $ XIO_DQ0 port 3 (deck.sp:7)
+*
+*--- XPKG_DQ0  (1 node(s)) ------------------------------------------------
+Cterm_7        ball_dq0   0        0.001p   $ XPKG_DQ0 port 1 (deck.sp:9)
 ```
+
+**기본은 0.001pF 커패시터를, 인스턴스별로 묶어서** 답니다.
 
 **덱을 고치지 않고 별도 `.inc` 로 뽑습니다.** 한쪽만 붙은 net은 안 쓰는 핀일 수도,
 누가 빠뜨린 결선일 수도 있는데 도구는 그 둘을 구분하지 못합니다. 그래서 줄마다
@@ -424,18 +432,18 @@ Rterm_2   odt_en     0   1T   $ XIO port 5 (deck.sp:4)
 
 | 옵션 | 기본 | 설명 |
 |---|---|---|
-| `--type rload\|cload\|rc` | `rload` | 저항 / 커패시터 / 둘 다 |
+| `--type cload\|rload\|rc` | `cload` | 커패시터 / 저항 / 둘 다 |
+| `--value2` | `0.001p` | 커패시턴스 (0.001pF) |
 | `--value` | `1T` | 저항값 |
-| `--value2` | `1f` | 커패시턴스 |
 | `--to` | `0` | 터미네이션이 돌아갈 net |
-| `--prefix` | `Rterm_` | 소자 이름 접두사 |
+| `--prefix` | `Rterm_` | 소자 이름 접두사 (커패시터는 `Cterm_`) |
 | `--exclude REGEX` | | 이 net은 건드리지 않음 (반복 가능) |
 | `--nodes-only` | | **소자 안 만들고 노드 목록만** 출력 |
-| `--sort net\|instance` | `net` | 정렬 기준 (아래 참고) |
+| `--sort instance\|net` | `instance` | 정렬 기준 (아래 참고) |
 
 ```bash
-# 커패시터로, vss 기준, 테스트핀은 제외
-primesim-dm terminate deck.sp --type cload --value2 5f --to vss --exclude '^tm_'
+# 저항 50옴으로, vss 기준, 테스트핀은 제외
+primesim-dm terminate deck.sp --type rload --value 50 --to vss --exclude '^tm_'
 
 # 일단 목록만 보고 직접 판단
 primesim-dm terminate deck.sp --nodes-only
@@ -443,28 +451,31 @@ primesim-dm terminate deck.sp --nodes-only
 
 생성되는 소자 이름은 덱에 이미 있는 이름과 겹치지 않게 번호를 건너뜁니다.
 
-### `--sort instance` — 인스턴스별로 묶어서
-
-```bash
-primesim-dm terminate deck.sp --sort instance -o term.inc
-```
-
-```
-*--- XIO_DQ0  (3 node(s)) -------------------------------------------------
-Rterm_1  txd0      0  1T   $ XIO_DQ0 port 3 (deck.sp:3)
-Rterm_2  rxd0      0  1T   $ XIO_DQ0 port 4 (deck.sp:3)
-Rterm_3  odt0      0  1T   $ XIO_DQ0 port 5 (deck.sp:3)
-*
-*--- XPKG_DQ0  (1 node(s)) ------------------------------------------------
-Rterm_4  ball_dq0  0  1T   $ XPKG_DQ0 port 1 (deck.sp:4)
-```
+### 정렬 — 기본은 인스턴스별
 
 **인스턴스는 덱에 나온 순서, 그 안에서는 포트 순서**입니다. 검토를 원래 그렇게 하니까요 —
 블록 하나씩, 그 블록의 핀 목록과 대조해서. 인스턴스마다 몇 개인지도 헤더에 찍힙니다.
 
-기본값이 `net` 인 이유는 **저장해둔 파일과 다음 번 결과를 diff** 뜨기 위해서입니다.
-덱에 인스턴스 하나를 끼워 넣으면 `instance` 정렬은 그 아래가 전부 밀리지만, `net`
-정렬은 새로 생긴 줄만 늘어납니다.
+저장해둔 파일과 다음 번 결과를 **diff** 뜨려면 `--sort net` 을 쓰세요. 덱에 인스턴스 하나를
+끼워 넣으면 `instance` 정렬은 그 아래가 전부 밀리지만, `net` 정렬은 새로 생긴 줄만 늘어납니다.
+
+### 그래프 뷰어에서 골라서 달기 — `terminate…`
+
+전부 다는 대신 **골라서** 달고 싶으면 `graph` 로 만든 html 에서 합니다.
+
+1. `[edit layout]` 을 누릅니다.
+2. 종단할 것을 고릅니다.
+   - 클릭 / **Ctrl(⌘)+클릭** / **Shift+드래그**(사각형) 로 net(알약) 이나 인스턴스를 선택
+   - 또는 검색창에 이름(`/regex/` 가능)을 치고 `select found`
+3. `terminate…` 를 누르면 패널이 열립니다.
+   - **net 을 고르면** 그 net 을, **인스턴스를 고르면** 그 인스턴스의 한쪽만 연결된 net 을 넣습니다
+     (`one-sided only` 를 끄면 인스턴스의 모든 net)
+   - 종류(C / R), 값(기본 C `0.001p`, R `1T`), 돌아갈 net(`0`) 을 고르고, 줄마다 체크로 뺄 수 있습니다
+   - 선택을 바꾸면 목록이 바로 따라 바뀝니다
+4. `save .inc` 로 `<덱이름>.term.inc` 를 내려받거나 `copy` 로 복사합니다.
+
+내용은 `terminate` 명령과 같은 형식입니다 (인스턴스별 묶음, 덱 순서 → 포트 순서, 줄마다 출처).
+덱에 이미 있는 `Rterm_`/`Cterm_` 이름은 건너뜁니다.
 
 **읽지 못한 include가 있으면 거부합니다.** 그 파일 안의 소자가 빠져서 뜬 것처럼 보이는
 net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다. `--force` 로 넘길 수는 있습니다.
@@ -929,7 +940,8 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 도구 정의, scripts/ 용 스크립트와 배포 스크립트 → MCP.md
-tests/           unittest (표준 라이브러리), 248개
+tests/           unittest (표준 라이브러리), 254개
+make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
 라이브러리로도 쓸 수 있습니다:

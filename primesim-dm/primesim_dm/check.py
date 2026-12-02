@@ -525,8 +525,9 @@ def summarize(findings):
 TERM_TYPES = ("rload", "cload", "rc", "none")
 
 
-def render_terminations(deck, floating, kind="rload", value="1T", value2="1f",
-                        to="0", prefix="Rterm_", source=None, sort="net"):
+def render_terminations(deck, floating, kind="cload", value="1T",
+                        value2="0.001p", to="0", prefix="Rterm_", source=None,
+                        sort="instance"):
     """A .inc of termination elements for the nets nothing else touches.
 
     Deliberately a separate file rather than an edit to the deck: a net with
@@ -534,10 +535,11 @@ def render_terminations(deck, floating, kind="rload", value="1T", value2="1f",
     uses, and the two look identical from here.  Each line carries the
     instance and port it came from so the difference can be judged.
 
-    ``sort="instance"`` puts the lines under the instance they came from, in
-    deck order and then by port, which is how the judging actually goes: one
-    block at a time, against that block's pin list.  The default stays by net
-    name so an existing file diffs against the next run.
+    The default is a 0.001pF capacitor on each node, under the instance it
+    came from, in deck order and then by port: that is how the judging
+    actually goes, one block at a time, against that block's pin list.
+    ``sort="net"`` orders by net name instead, for a file that should diff
+    cleanly against the next run.
     """
     import datetime
 

@@ -63,9 +63,10 @@ _OPTIONS = {
     "limit": (("--limit",), dict(type=int, default=50,
                                  help="most items to list (default 50)")),
     "output": (("--output",), dict(help="absolute path to write")),
-    "kind": (("--kind",), dict(choices=("rload", "cload"), default="rload")),
+    "kind": (("--kind",), dict(choices=("rload", "cload"), default="cload")),
     "value": (("--value",), dict(default="1T", help="resistor value")),
-    "value2": (("--value2",), dict(default="1f", help="capacitor value")),
+    "value2": (("--value2",), dict(default="0.001p",
+                                   help="capacitor value")),
     "exclude": (("--exclude",), dict(action="append", default=[],
                                      metavar="REGEX",
                                      help="nets not to terminate")),
@@ -77,8 +78,8 @@ def build_parser(script):
     command, own = SCRIPTS[script]
     p = argparse.ArgumentParser(prog=script + ".py")
     p.set_defaults(command=command, output=None, overwrite=False,
-                   expect=2, ignore_passives=False, limit=50, kind="rload",
-                   value="1T", value2="1f", exclude=[])
+                   expect=2, ignore_passives=False, limit=50, kind="cload",
+                   value="1T", value2="0.001p", exclude=[])
     p.add_argument("--deck", required=True, help="absolute path of the deck")
     p.add_argument("--json", action="store_true",
                    help="print the result as one line of JSON, last on stdout")

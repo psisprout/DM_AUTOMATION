@@ -77,43 +77,48 @@ primesim-dm terminate /proj/sim/lpddr_write.sp -o term.inc
 ```
 
 ```spice
-Rterm_1   ball_dq0   0   1T   $ XPKG_DQ0 port 1 (lpddr_write.sp:9)
-Rterm_2   ball_dq1   0   1T   $ XPKG_DQ1 port 1 (lpddr_write.sp:10)
-Rterm_3   odt0       0   1T   $ XIO_DQ0 port 3 (lpddr_write.sp:7)
-Rterm_4   odt1       0   1T   $ XIO_DQ1 port 3 (lpddr_write.sp:8)
-Rterm_5   rxd0       0   1T   $ XIO_DQ0 port 2 (lpddr_write.sp:7)
-Rterm_6   rxd1       0   1T   $ XIO_DQ1 port 2 (lpddr_write.sp:8)
-Rterm_7   txd0       0   1T   $ XIO_DQ0 port 1 (lpddr_write.sp:7)
-Rterm_8   txd1       0   1T   $ XIO_DQ1 port 1 (lpddr_write.sp:8)
+*--- XIO_DQ0  (3 node(s)) ------------------------------
+Cterm_1   txd0       0   0.001p   $ XIO_DQ0 port 1 (lpddr_write.sp:7)
+Cterm_2   rxd0       0   0.001p   $ XIO_DQ0 port 2 (lpddr_write.sp:7)
+Cterm_3   odt0       0   0.001p   $ XIO_DQ0 port 3 (lpddr_write.sp:7)
+*
+*--- XIO_DQ1  (3 node(s)) ------------------------------
+Cterm_4   txd1       0   0.001p   $ XIO_DQ1 port 1 (lpddr_write.sp:8)
+...
+*--- XPKG_DQ0  (1 node(s)) -----------------------------
+Cterm_7   ball_dq0   0   0.001p   $ XPKG_DQ0 port 1 (lpddr_write.sp:9)
 ```
 
-한쪽만 연결된 노드마다 종단 소자를 한 줄씩 만듭니다. 줄 끝에는 그 노드가 어느 인스턴스의 몇 번 포트에서 나왔는지 적혀 있습니다.
+한쪽만 연결된 노드마다 **0.001pF 커패시터**를 한 줄씩 만들고, **인스턴스별로 묶어서**(덱 순서 → 포트 순서) 적습니다.
+줄 끝에는 그 노드가 어느 인스턴스의 몇 번 포트에서 나왔는지 적혀 있습니다.
 **내용을 확인한 뒤** 덱에 `.include 'term.inc'`를 넣으세요.
 
 **R / C 선택과 값**
 
 | 옵션 | 기본 | 설명 |
 |---|---|---|
-| `--type rload` | ✔ | 저항 (`Rterm_`) |
-| `--type cload` | | 커패시터 (`Cterm_`) |
+| `--type cload` | ✔ | 커패시터 (`Cterm_`) |
+| `--type rload` | | 저항 (`Rterm_`) |
+| `--value2` | `0.001p` | 커패시터값 |
 | `--value` | `1T` | 저항값 |
-| `--value2` | `1f` | 커패시터값 |
 
 ```bash
+# C 5f
+primesim-dm terminate /proj/sim/lpddr_write.sp --value2 5f -o term.inc
+
 # R 50옴
 primesim-dm terminate /proj/sim/lpddr_write.sp --type rload --value 50 -o term.inc
-
-# C 5f
-primesim-dm terminate /proj/sim/lpddr_write.sp --type cload --value2 5f -o term.inc
 ```
 
-```spice
-* --type cload --value2 5f
-Cterm_1   ball_dq0   0   5f   $ XPKG_DQ0 port 1 (lpddr_write.sp:9)
-Cterm_2   ball_dq1   0   5f   $ XPKG_DQ1 port 1 (lpddr_write.sp:10)
-Cterm_3   odt0       0   5f   $ XIO_DQ0 port 3 (lpddr_write.sp:7)
-...
-```
+**그래프에서 골라서 달기**
+
+전부가 아니라 일부만 달려면 `graph` 로 만든 html 에서 합니다.
+
+1. `edit layout` → 종단할 net(알약)이나 인스턴스를 클릭, **Ctrl+클릭**, **Shift+드래그**, 또는 검색 후 `select found`
+2. `terminate…` 를 누르면 패널이 열림
+   - net 을 고르면 그 net, 인스턴스를 고르면 그 인스턴스의 한쪽만 연결된 net 이 목록에 들어감
+   - 종류(C / R)와 값을 고르고, 빼고 싶은 줄은 체크 해제
+3. `save .inc` 로 내려받거나 `copy` 로 복사
 
 ---
 
@@ -160,7 +165,7 @@ Cterm_3   odt0       0   5f   $ XIO_DQ0 port 3 (lpddr_write.sp:7)
 |---|---|---|
 | `--nodes-only` | | 노드 목록만 출력 |
 | `--exclude REGEX` | | 종단하지 않을 노드 |
-| `--sort net\|instance` | `net` | 정렬 기준 |
+| `--sort net` | `instance` | net 이름 순으로 (기본은 인스턴스별) |
 | `--force` | | 못 읽은 include가 있어도 생성 |
 
 ## C. 노드를 세는 규칙

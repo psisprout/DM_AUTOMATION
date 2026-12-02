@@ -164,8 +164,8 @@ def check_errors(deck_path, opts, limit=50):
     }
 
 
-def make_termination(deck_path, opts, kind="rload", value="1T", value2="1f",
-                     keep_net=None, exclude=None, limit=50):
+def make_termination(deck_path, opts, kind="cload", value="1T",
+                     value2="0.001p", keep_net=None, exclude=None, limit=50):
     """Termination lines for the one-sided nets, as text; nothing written.
 
     The nets come back as well, each with the instance and port it hangs
@@ -188,7 +188,8 @@ def make_termination(deck_path, opts, kind="rload", value="1T", value2="1f",
                     if not any(rx.search(f[0]) for rx in drop)]
     text = check_mod.render_terminations(
         dk, floating, kind=kind, value=value, value2=value2,
-        prefix="Cterm_" if kind == "cload" else "Rterm_", source=deck_path)
+        prefix="Cterm_" if kind == "cload" else "Rterm_", source=deck_path,
+        sort="instance")
     rows = [{"net": net, "element": el.name,
              "ports": check_mod.ports_of(dk.net_users[net], el),
              "where": el.where(full=True)} for net, el, _idx in floating]
