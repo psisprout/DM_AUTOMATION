@@ -185,6 +185,30 @@ class TestSupplies(Harness):
         self.assertEqual(order(soc), ["x_rdl_ch0", "x_soc_pkg_sig", "x_brd",
                                       "x_mempkg_cha", ranks[0], "x_dram1"])
 
+    def test_supply_the_drivers_share_is_not_signal(self):
+        a = self.analyze("lp5x_write_pi")
+        self.assertEqual(a.stages[0], ["x_drv_ca0", "x_drv_ca1", "x_drv_ca2",
+                                       "x_drv_ca3", "x_drv_cs0", "x_drv_cs1",
+                                       "x_drv_clk0"])
+        self.assertEqual(a.drivers, {1: 7})
+        self.assertEqual(a.branches, {"x_rdl_ch0": ["x_pkgpower"]})
+        path = os.path.join(self.dir, "lp5x_write_pi.sp")
+        text = stages.explain(deck.read([path]), ["^x_drv_clk0$"])
+        self.assertIn("driver supply: 7 drivers share only this", text)
+
+    def test_dies_on_one_bus_keep_their_nets(self):
+        # 1P4P read: each die drives, and the four share every DQ
+        lines = []
+        for k in range(4):
+            lines.append("v_d%d in%d 0 PWL(0 0 1n 1)" % (k, k))
+            lines.append("x_die%d in%d dq0 dq1 dq2 dq3 vccq 0 die" % (k, k))
+        lines.append("x_pkg dq0 dq1 dq2 dq3 b0 b1 b2 b3 pkg")
+        path = os.path.join(self.dir, "p.sp")
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        text = stages.explain(deck.read([path]), ["^x_die0$"])
+        self.assertNotIn("driver supply", text)
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",

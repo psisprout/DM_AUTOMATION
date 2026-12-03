@@ -104,6 +104,41 @@ def _signal_nets(deck, rails):
                 if n not in ground:
                     bias.setdefault(n, []).append(el.name)
 
+    def plain(net):
+        return not (net in ground or net in deck.globals or net in bias
+                    or net in term or is_rail(net))
+
+    # a net several drivers share, when it is all they share, is their
+    # supply: drivers of different lanes have nothing else in common (each
+    # its own stimulus, its own pads), while the dies of a multi-drop bus
+    # share every lane they drive.  The die supply of a deck with the PDN
+    # in it reaches its DC source only through the package power model, so
+    # nothing holds it here
+    stim_nets = set(n for el in deck.elements if is_stimulus(el)
+                    for n in el.nodes if n not in ground)
+    driver_nets = OrderedDict()         # driver block -> its other nets
+    for el in deck.elements:
+        if el.kind in ("X", "B") and stim_nets & set(el.nodes):
+            driver_nets[el.name] = set(n for n in el.nodes
+                                       if plain(n) and n not in stim_nets)
+    shared = OrderedDict()              # net -> the drivers whose supply it is
+    for net, users in deck.net_users.items():
+        if not plain(net) or net in stim_nets:
+            continue
+        drivers = sorted(set(el.name for el, _i in users
+                             if el.name in driver_nets))
+        if len(drivers) < 3:
+            continue
+        seen, alone = set(), True
+        for d in drivers:
+            rest = driver_nets[d] - {net}
+            if seen & rest:
+                alone = False
+                break
+            seen |= rest
+        if alone:
+            shared[net] = drivers
+
     def why_not(net):
         """'' for a signal net, else why it is not counted as one."""
         if net in ground:
@@ -116,6 +151,9 @@ def _signal_nets(deck, rails):
             return "termination supply (only R/C/L on it)"
         if is_rail(net):
             return "rail (by name)"
+        if net in shared:
+            return "driver supply: %d drivers share only this" % len(
+                shared[net])
         return ""
 
     def signal(net):

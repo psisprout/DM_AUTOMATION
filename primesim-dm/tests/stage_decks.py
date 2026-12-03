@@ -237,3 +237,40 @@ def lp5x_4rank_read():
         lines.append("x_tx1_%s dq_in_%s r1_b%d_%s vddq 0 tx_dq"
                      % (s, s, dq.index(s) // 4, s))
     return "\n".join(lines) + "\n"
+
+
+def lp5x_write_pi():
+    """LP5X write with the PDN in the deck (SI + PI).
+
+    The die supply of every driver, padep, reaches the SoC RDL and through
+    it the package power model and the board PDN - no DC source sits on it,
+    only on the VRM end.  The drivers share padep and nothing else: a
+    supply, not a wire between them.
+    """
+    sigs = ["ca%d" % i for i in range(4)] + ["cs0", "cs1"]
+    lines = ["vpadip padip 0 DC 1.1", "vpadeg padeg 0 DC 0"]
+    for s in sigs:
+        lines.append("v_%s in_%s 0 PWL(0 0 1n 1.1)" % (s, s))
+        lines.append("x_drv_%s in_%s die_%s padep padip padeg drv_ca"
+                     % (s, s, s))
+    lines.append("vincntclk a_ck 0 PULSE(0 1.1 0 10p 10p 0.5n 1n)")
+    lines.append("x_drv_clk0 a_ck die_ckn0 die_ckp0 padep padip padeg drv_ck")
+    sigs += ["ckn0", "ckp0"]
+    for name, a, b in (("x_rdl_ch0", "die", "bump"),
+                       ("x_soc_pkg_sig", "bump", "ball"),
+                       ("x_brd", "ball", "mball"),
+                       ("x_mempkg_cha", "mball", "mdie")):
+        ports = []
+        for s in sigs:
+            ports += ["%s_%s" % (a, s), "%s_%s" % (b, s)]
+        if name == "x_rdl_ch0":
+            ports += ["padep"] + ["bumpep%d" % i for i in range(4)]
+        lines.append("%s %s blk_%s" % (name, " ".join(ports), name))
+    lines.append("x_pkgpower %s btmballep bgavddq 0 pkg_pwr"
+                 % " ".join("bumpep%d" % i for i in range(4)))
+    lines.append("c_bga bgavddq 0 10u")
+    lines.append("x_boardpdn btmballep vrm 0 brd_pdn")
+    lines.append("vvrm vrm 0 DC 1.1")
+    for s in sigs:
+        lines.append("x_rcv_%s mdie_%s vddq 0 rcv" % (s, s))
+    return "\n".join(lines) + "\n"
