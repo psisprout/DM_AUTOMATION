@@ -750,7 +750,9 @@ def render_svg(g, title="deck connectivity", header=(), embed_header=True,
     if g.boxes or g.nets:
         if layout is not None:
             _layer_from_layout(g, layout)
-            layers = _order(g, passes=4, pinned=[id(b) for b in g.boxes])
+            layers = _order(g, passes=4, pinned=(
+                [id(b) for b in g.boxes]
+                if getattr(layout, "pin_rows", True) else ()))
         else:
             _layer(g)
             layers = _order(g, passes=4)

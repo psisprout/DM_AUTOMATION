@@ -65,6 +65,7 @@ class Analysis(object):
         self.elements = 0
         self.bias_nets = 0      # nets held by a DC source, not signal
         self.stimuli = 0        # sources with a waveform (PWL, PULSE ...)
+        self.place = {}         # element name -> column (stage, or a half)
 
     def as_dict(self):
         return {"elements": self.elements, "hub_threshold": self.threshold,
@@ -590,7 +591,76 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
                 named.setdefault(at, []).extend(blocks or members[:1])
     a.drivers = dict(drivers)
     a.driver_names = named
+
+    # -- where each element goes in a picture: a stage on a whole number,
+    # what hangs between two stages on the half in between
+    place = {}
+    for i, st in enumerate(a.stages, 1):
+        for h in st:
+            place[h] = float(i)
+    for p, kids in a.branches.items():
+        for h in kids:
+            if p in place:
+                place[h] = place[p] + 0.5
+    for entry in shapes.values():
+        reach = [r + shift for r in entry["reach"]]
+        for members in entry["members"]:
+            if entry.get("promoted"):
+                at = [place[m] for m in members if m in place]
+                if not at:
+                    continue
+                side = -0.5 if at[0] == 1 else 0.5
+                for m in members:
+                    place.setdefault(m, at[0] + side)
+                continue
+            if not reach:
+                continue
+            if len(reach) > 1:
+                at = reach[0] + 0.5
+            else:
+                at = reach[0] + (-0.5 if entry["drives"] else 0.5)
+            for m in members:
+                place.setdefault(m, at)
+    a.place = place
     return a
+
+
+def to_layout(deck, a):
+    """A graph Layout with a column per stage, and one between two stages
+    for what hangs there.  Elements the analysis left out (a DC source, the
+    PDN off the chain) go beside what they connect to; rows are left for the
+    drawing to order."""
+    from . import graph as g
+    pos = dict(a.place)
+    ground = {"0", "gnd", "gnd!"}
+    for _round in range(3):
+        for el in deck.elements:
+            if el.name in pos:
+                continue
+            near = sorted(pos[other.name]
+                          for n in el.nodes if n not in ground
+                          and n not in deck.globals
+                          for other, _i in deck.net_users.get(n, ())
+                          if other.name in pos)
+            if near:
+                pos[el.name] = near[len(near) // 2]
+    slots = sorted(set(pos.values()))
+    names = []
+    for x in slots:
+        if x == int(x) and 1 <= x <= len(a.stages):
+            label = _names(a.stages[int(x) - 1])
+            if len(label) > 40:
+                label = label[:37] + "..."
+            names.append("%d  %s" % (int(x), label))
+        else:
+            names.append("")
+    col = dict((x, i) for i, x in enumerate(slots))
+    order = dict((el.name, i) for i, el in enumerate(deck.elements))
+    elements = dict((name, {"column": col[x], "row": order.get(name, 0)})
+                    for name, x in pos.items())
+    layout = g.Layout(names, elements)
+    layout.pin_rows = False
+    return layout
 
 
 def _names(names):

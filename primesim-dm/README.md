@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 281개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 282개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -935,6 +935,21 @@ x_io_dq0  (io_rcv)  deck.sp:1
   port 3   pad_vccq     bias: DC source vpad_ip       x_io_dq1, x_io_dq2, ... +4
 ```
 
+### `--stages` — 단계 순서로 그리기 (시험 중)
+
+```bash
+primesim-dm graph /proj/sim/lpddr_write.sp --stages -o graph.html
+```
+
+`--analyze` 결과 그대로 컬럼을 잡아 그립니다. 손으로 옮기지 않아도 드라이버 쪽부터 단계 순서로 놓입니다.
+
+- 단계마다 컬럼 하나. 컬럼 제목은 `2  x_rdl_ch0` 처럼 단계 번호와 블록 이름
+- 두 단계 사이에 걸린 것(직렬 R, 자극원, branch 로 빠진 PDN 등)은 그 사이 컬럼
+- 분석에서 빠진 소자(DC 소스, 신호 net 이 없는 PDN)는 연결된 소자 옆 컬럼
+- 컬럼 안의 위아래 순서는 선이 덜 꼬이게 자동으로 정함
+- `--tx`, `--hub`, `--not-hub` 가 그대로 적용됨. `--layout FILE` 을 주면 그 파일이 우선
+- 마음에 들면 `--save-layout layout.json` 으로 저장해서 손으로 다듬어 쓸 수 있음
+
 ### 덱이 클 때
 
 기본으로 **연결이 많은 순으로 400개**까지만 그리고, 몇 개를 뺐는지 헤더에 적습니다
@@ -1009,7 +1024,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 281개
+tests/           unittest (표준 라이브러리), 282개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

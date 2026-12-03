@@ -224,6 +224,27 @@ class TestSupplies(Harness):
         text = stages.explain(deck.read([path]), ["^x_memiopdn_die2$"])
         self.assertIn("supply: port 0 of x_memiopdn_die1", text)
 
+    def test_stage_layout_draws_left_to_right(self):
+        from primesim_dm import graph as graph_mod
+        path = os.path.join(self.dir, "w.sp")
+        with open(path, "w") as fh:
+            fh.write(stage_decks.lp5x_write_pi())
+        dk = deck.read([path])
+        layout = stages.to_layout(dk, stages.analyze(dk))
+        g = graph_mod.build(dk)
+        svg = graph_mod.render_svg(g, layout=layout)
+        col = dict((b.name, b.layer // 2) for b in g.boxes)
+        chain = ["x_drv_ca0", "x_rdl_ch0", "x_soc_pkg_sig", "x_brd",
+                 "x_mempkg_cha", "x_rcv_ca0"]
+        self.assertEqual([col[n] for n in chain], sorted(col[n] for n in chain))
+        self.assertEqual(len(set(col[n] for n in chain)), len(chain))
+        # the stimulus sits in front of its driver, the PDN beside the RDL
+        self.assertLess(col["v_ca0"], col["x_drv_ca0"])
+        self.assertTrue(col["x_rdl_ch0"] < col["x_pkgpower"]
+                        < col["x_soc_pkg_sig"])
+        self.assertNotIn("unplaced", g.columns)
+        self.assertIn("2  x_rdl_ch0", svg)
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",
