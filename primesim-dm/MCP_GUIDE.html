@@ -55,40 +55,28 @@ margin-bottom:8px;border-bottom:1px solid var(--line)}}
 </head>
 <body>
 <div class="wrap">
-<nav><a class="l2" href="#1-처음-설치">1. 처음 설치</a><a class="l2" href="#2-업데이트">2. 업데이트</a><a class="l2" href="#3-알아-둘-것">3. 알아 둘 것</a><a class="l1" href="#부록">부록</a><a class="l2" href="#a-사이트-공통-옵션">A. 사이트 공통 옵션</a><a class="l2" href="#b-터미널에서-단독-확인">B. 터미널에서 단독 확인</a></nav>
+<nav><a class="l2" href="#1-설치">1. 설치</a><a class="l2" href="#2-업데이트">2. 업데이트</a><a class="l2" href="#3-사용">3. 사용</a><a class="l1" href="#부록">부록</a></nav>
 <main>
 <h1>primesim-dm MCP 가이드</h1>
-<p>사내 AI agent(codemate / opencode)에서 primesim-dm을 tool로 쓰는 방법입니다. 덱은 수정하지 않습니다.</p>
-<div class="tbl"><table><thead><tr><th>tool</th><th>하는 일</th><th>이렇게 부탁하면 됨</th></tr></thead><tbody><tr><td><code>check_dm_si_fanout</code></td><td>소자 수가 2개가 아닌 노드 찾기</td><td>&quot;이 덱 SI 노드 수 검사해 줘&quot;</td></tr><tr><td><code>check_dm_deck_errors</code></td><td>include 누락, 없는 subckt, 포트 수 불일치 등</td><td>&quot;이 덱 에러 확인해 줘&quot;</td></tr><tr><td><code>draw_dm_deck_graph</code></td><td>연결 그림 <code>.html</code> 저장 (단계 순서로 배치)</td><td>&quot;이 덱 그래프 그려 줘&quot;</td></tr><tr><td><code>make_dm_termination</code></td><td>열린 노드 전부에 종단 <code>.inc</code> 저장 (기본 C 0.001p)</td><td>&quot;이 덱 터미네이션 파일 만들어 줘&quot;</td></tr></tbody></table></div>
-<p>덱과 저장 경로는 <strong>절대 경로</strong>로 알려 주세요. 빠지면 agent가 되묻습니다.</p>
+<p>사내 AI agent에서 primesim-dm을 쓰게 하는 방법입니다.</p>
+<div class="tbl"><table><thead><tr><th>tool</th><th>하는 일</th></tr></thead><tbody><tr><td><code>check_dm_si_fanout</code></td><td>소자 수가 2개가 아닌 노드 찾기</td></tr><tr><td><code>check_dm_deck_errors</code></td><td>include 누락 등 문법 에러 확인</td></tr><tr><td><code>draw_dm_deck_graph</code></td><td>연결 그림 <code>.html</code> 저장</td></tr><tr><td><code>make_dm_termination</code></td><td>종단 <code>.inc</code> 저장 (C 0.001p)</td></tr></tbody></table></div>
 <hr>
-<h2 id="1-처음-설치">1. 처음 설치</h2>
-<p><strong>1) scripts 넣기</strong></p>
+<h2 id="1-설치">1. 설치</h2>
 <pre><code>cd /proj/tools/primesim-dm
 python3 mcp/deploy.py &lt;MCP.py 폴더&gt;/scripts</code></pre>
-<p><strong>2) MCP.py에 tool 붙여 넣기</strong></p>
-<p><code>mcp/MCP_tools.py</code> 내용을 공용 <code>MCP.py</code>의 <strong>&quot;TOOL 정의&quot; 구역</strong>에 붙여 넣습니다. 다른 곳은 건드리지 않습니다.</p>
-<p><strong>3) MCP 서버 재시작</strong></p>
+<p><code>mcp/MCP_tools.py</code> 내용을 <code>MCP.py</code>의 <strong>&quot;TOOL 정의&quot; 구역</strong>에 붙여 넣고 MCP 서버를 재시작합니다.</p>
 <h2 id="2-업데이트">2. 업데이트</h2>
 <pre><code>cd /proj/tools/primesim-dm
 git pull
 python3 mcp/deploy.py &lt;MCP.py 폴더&gt;/scripts --overwrite</code></pre>
-<ul><li><strong>scripts만 바뀐 경우</strong>: 위 명령이면 끝. 재시작도 필요 없음</li><li><strong><code>MCP_tools.py</code>가 바뀐 경우</strong>: MCP.py의 해당 부분을 다시 붙여 넣고 서버 재시작</li></ul>
-<h2 id="3-알아-둘-것">3. 알아 둘 것</h2>
-<div class="tbl"><table><thead><tr><th>상황</th><th>동작</th></tr></thead><tbody><tr><td>같은 이름 파일이 이미 있음</td><td>덮어쓰지 않고 되물음. &quot;덮어써도 돼&quot;라고 하면 덮어씀</td></tr><tr><td>큰 덱이라 오래 걸림</td><td>스크립트 자체 시간 제한 없음. 중간에 끊기면 MCP.py <code>run_script</code> 시간 제한을 늘려야 함</td></tr><tr><td>덱 여러 개를 한 번에</td><td>창 없이 파일만 만듦. GUI는 뜨지 않음</td></tr><tr><td>노드마다 골라서 다른 값으로 종단</td><td>tool이 아니라 직접 실행: <code>primesim-dm terminate /abs/deck.sp --gui</code></td></tr><tr><td>그래프 시작 쪽이 반대</td><td>직접 실행: <code>primesim-dm graph /abs/deck.sp --tx &#x27;^x_drv_&#x27; -o graph.html</code></td></tr></tbody></table></div>
+<p>재시작은 필요 없습니다. (<code>MCP_tools.py</code>가 바뀐 경우만 다시 붙여 넣고 재시작)</p>
+<h2 id="3-사용">3. 사용</h2>
+<p>agent에게 덱 <strong>절대 경로</strong>와 함께 부탁합니다.</p>
+<pre class="out"><code>/proj/sim/lpddr.sp 에러 확인해 줘
+/proj/sim/lpddr.sp 그래프 그려서 /proj/out/graph.html 로 저장해 줘</code></pre>
 <hr>
 <h1 class="part" id="부록">부록</h1>
-<h2 id="a-사이트-공통-옵션">A. 사이트 공통 옵션</h2>
-<p>모든 tool에 같은 옵션을 주려면 <code>MCP.py</code>에 붙여 넣은 <code>DM_SITE_ARGS</code>의 주석을 풉니다.</p>
-<pre><code>DM_SITE_ARGS = [
-    &quot;--search-dir&quot;, &quot;/proj/models&quot;,     # include를 찾을 폴더
-    &quot;--skip&quot;, &quot;/pdk/&quot;,                  # 아예 읽지 않을 파일
-]</code></pre>
-<h2 id="b-터미널에서-단독-확인">B. 터미널에서 단독 확인</h2>
-<pre><code>cd &lt;MCP.py 폴더&gt;/scripts
-python3 check_dm_deck_errors.py --deck /proj/sim/lpddr.sp --json | tail -1</code></pre>
-<p>마지막 줄에 <code>&quot;status&quot;: &quot;ok&quot;</code>가 나오면 정상입니다. 실패하면 <code>&quot;status&quot;: &quot;error&quot;</code>와 이유가 나옵니다.</p>
-<p>자세한 규약과 연결 테스트는 primesim-dm 폴더의 <code>MCP.md</code>에 있습니다.</p>
+<div class="tbl"><table><thead><tr><th>상황</th><th>해결</th></tr></thead><tbody><tr><td>중간에 끊김 (큰 덱)</td><td><code>MCP.py</code>의 <code>run_script</code> 시간 제한을 늘림</td></tr><tr><td>노드마다 골라서 종단</td><td>직접 실행: <code>primesim-dm terminate /abs/deck.sp --gui</code></td></tr><tr><td>동작 확인</td><td><code>cd &lt;MCP.py 폴더&gt;/scripts</code> 후 <code>python3 check_dm_deck_errors.py --deck /abs/deck.sp --json</code></td></tr></tbody></table></div>
 </main>
 </div>
 </body>
