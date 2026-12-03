@@ -180,3 +180,11 @@ def nand_read_pdn_open_pads():
 def nand_read_pdn_pwl():
     """nand_read_pdn with the NAND drivers and their PWL at the top."""
     return nand_read_pdn(pwl_at_memory=True)
+
+
+def lpddr_with_clock():
+    """lpddr_split plus a clock lane into the same RDL, driven by a model
+    of its own - like CK beside the CA drivers."""
+    text = lpddr_split().replace("X_RDL_TX ", "X_RDL_TX ck_s0 ck_s1 ", 1)
+    return text + ("V_ck in_ck 0 pulse\n"
+                   "XTX_ck in_ck ck_s0 vdd 0 io_ck\n")

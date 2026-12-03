@@ -140,6 +140,11 @@ def _elements(deck, signal):
     return out
 
 
+def _models(kinds):
+    """The subckt models in a lane's make-up, without the bare R/C/V/..."""
+    return set(k for k in kinds if len(k) > 1)
+
+
 def _lower_quartile(values):
     values = sorted(values)
     return values[len(values) // 4] if values else 0
@@ -411,13 +416,17 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
             where = "after %d" % reach[0]
         shape = " + ".join("%s%s" % (name, " x%d" % k if k > 1 else "")
                            for name, k in sorted(entry["kinds"].items()))
-        # a lone lane beside a crowd sitting in the same place is the one
-        # wired differently - the crowd counted before any of it became a
-        # stage, or the odd one out would lose what it differs from
+        # a lone lane beside a crowd sitting in the same place, built from
+        # the same model, is the one wired differently - the crowd counted
+        # before any of it became a stage, or the odd one out would lose
+        # what it differs from.  A lone lane of another model altogether
+        # (the clock driver beside the CA drivers) is just another model
         place = (entry["reach"], entry["drives"])
-        odd = len(entry["members"]) == 1 and any(
+        mine = _models(entry["kinds"])
+        odd = len(entry["members"]) == 1 and bool(mine) and any(
             len(other["members"]) >= 3
             and (other["reach"], other["drives"]) == place
+            and mine & _models(other["kinds"])
             for other in shapes.values() if other is not entry)
         rows.append({"shape": shape, "count": len(entry["members"]),
                      "where": where, "example": entry["members"][0][0],

@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 273개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 274개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -1003,7 +1003,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 273개
+tests/           unittest (표준 라이브러리), 274개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

@@ -67,6 +67,10 @@ class TestStages(Harness):
         # and the receivers that are alike still make the last stage
         self.assertEqual(len(a.stages[-1]), 21)
 
+    def test_another_model_is_not_flagged(self):
+        a = self.analyze("lpddr_with_clock")
+        self.assertFalse(any(r["odd"] for r in a.lanes), a.lanes)
+
     def test_fan_out_at_the_end_is_stacked(self):
         a = self.analyze("nand_1p4p")
         self.assertEqual(a.stages[-1],
