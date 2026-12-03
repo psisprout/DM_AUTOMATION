@@ -56,6 +56,7 @@ class Analysis(object):
         self.unstaged = []      # hubs no path reaches from the start
         self.branches = {}      # stage hub -> [dead-end hubs hanging off it]
         self.lane_stages = []   # stage numbers made of repeated lanes (IO)
+        self.drivers = {}       # stage number -> stimulus lanes driving there
         self.groups = []        # [{"piece", "stage", "lanes", "label"}]
         self.lanes = []         # [{"shape", "count", "where", "example",
                                 #   "odd"}]
@@ -74,6 +75,7 @@ class Analysis(object):
                 "branches": dict((k, list(v))
                                  for k, v in self.branches.items()),
                 "lane_stages": list(self.lane_stages),
+                "drivers": dict(self.drivers),
                 "groups": [dict(g) for g in self.groups],
                 "lane_shapes": [dict(l) for l in self.lanes]}
 
@@ -295,6 +297,29 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
                     nxt.append(other)
         frontier = nxt
 
+    def kind_of(h):
+        el = by_name.get(h)
+        return (el.subckt if el is not None and el.kind == "X" else None) \
+            or h
+
+    # blocks alike on one multi-drop net are one stage: the ranks of a
+    # memory share the CA bus, so walked from the memory end the other ranks
+    # look one hop beyond the first.  Only a net three or more blocks share
+    # counts - two identical blocks in series share a net with nobody else
+    def alike_hubs(x, y):
+        return kind_of(x) == kind_of(y) or len(els[x]) == len(els[y])
+
+    for n, users in net_els.items():
+        on = [h for h in users if h in stage]
+        if len(on) < 3:
+            continue
+        for h in on:
+            peers = [x for x in on if x != h and alike_hubs(h, x)]
+            if peers:
+                low = min(stage[x] for x in peers + [h])
+                for x in peers + [h]:
+                    stage[x] = low
+
     # a dead end whose siblings carry on is a branch, not a stage: the die
     # on a rank of a fly-by hangs off the rank while the bus goes on to the
     # next one.  Dead ends whose siblings are all dead ends too (the dies of
@@ -302,17 +327,21 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
     def dead_end(h):
         return h not in start and len(adj[h]) == 1
 
-    def kind_of(h):
-        el = by_name.get(h)
-        return (el.subckt if el is not None and el.kind == "X" else None) \
-            or h
+    def alike(x, y):
+        # the same model, or as many signal pins: one rank's RDL and the
+        # next one's, not a die beside the next board segment
+        return alike_hubs(x, y)
 
     for h in list(stage):
         p = parent.get(h)
         if p is None or not dead_end(h):
             continue
         siblings = [c for c in adj[p] if parent.get(c) == p and c != h]
-        if any(not dead_end(c) for c in siblings):
+        going_on = [c for c in siblings if not dead_end(c)]
+        # a dead end like the sibling that goes on is that sibling's peer -
+        # the ranks of a read, where only rank 1 has the driver behind it -
+        # and stays on the stage with it; one unlike it hangs off the chain
+        if going_on and not any(alike(h, c) for c in going_on):
             a.branches.setdefault(p, []).append(h)
     # the last rank's die has nothing after it to carry on to, but it is the
     # same kind of thing as the dies already found hanging off the others
@@ -342,15 +371,19 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
     split = max(a.stages, key=len) if a.stages else []
     if len(split) > 1:
         idx = a.stages.index(split)
-        before = set()
+        before, after = set(), set()
         for h, n in stage_no.items():
             if n is not None and n < idx + 1:
                 before |= els[h]
+            elif n is not None and n > idx + 1:
+                after |= els[h]
         for piece in split:
             nets = sorted(els[piece])
             # lanes, not pins: a piece a signal passes through has an in
-            # and an out net for it; count the side facing the driver
-            lanes = len([n for n in nets if n in before]) or len(nets)
+            # and an out net for it; count the side facing the driver, or
+            # the far side for a piece only the next stage reaches
+            lanes = (len([n for n in nets if n in before])
+                     or len([n for n in nets if n in after]) or len(nets))
             a.groups.append({"piece": piece, "stage": idx + 1,
                              "lanes": lanes, "label": _label(nets)})
 
@@ -433,6 +466,26 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
                      "odd": odd})
     rows.sort(key=lambda r: (-r["count"], r["where"], r["shape"]))
     a.lanes = rows
+
+    # where the stimulus is: one end, or both (a read: the controller sends
+    # CA/CK, the memory sends DQ) - the stage order is the same either way
+    drivers = Counter()
+    for entry in shapes.values():
+        stim = sum(1 for members in entry["members"]
+                   if any(is_stimulus(by_name[m]) for m in members))
+        if not stim:
+            continue
+        if entry.get("promoted"):
+            at = 1 if entry["reach"] and entry["reach"][0] == 1 and front \
+                and set(m for ms in entry["members"] for m in ms
+                        if by_name[m].kind in ("X", "B")) <= set(a.stages[0]) \
+                else len(a.stages)
+        elif entry["reach"]:
+            at = entry["reach"][0] + shift
+        else:
+            continue
+        drivers[at] += stim
+    a.drivers = dict(drivers)
     return a
 
 
@@ -497,6 +550,10 @@ def render(a, title=""):
     if a.bias_nets:
         out.append("bias     : %d net(s) held by a DC source (supply, tied-off "
                    "pin), not counted as signal" % a.bias_nets)
+    if a.drivers:
+        out.append("drivers  : " + ", ".join(
+            "%d at stage %d" % (n, st) for st, n in sorted(a.drivers.items()))
+            + ("  <- both ends drive" if len(a.drivers) > 1 else ""))
     why = {"sources": "the end the PWL/PULSE/... sources are on",
            "deck order": "no PWL/PULSE/... source at the top level: the "
                          "end written first; --tx sets it",

@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 274개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 275개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -897,7 +897,9 @@ lanes    : what hangs between and around the hubs
 | IO 단계 | 비트마다 부른 IO 처럼 **같은 모양으로 반복되는 블록**이 사슬 맨 앞/맨 뒤 블록에만 붙어 있으면 그 묶음이 한 단계 (`repeated lane block(s)`) |
 | 쪼개진 블록 | 같은 단계에 놓인 블록들 (보드가 byte0/byte1/CA 로 나뉜 경우) — `stacked` |
 | 1P4P | 끝에서 여러 die 로 갈라지면 마지막 단계에 쌓임 |
-| fly-by / multi-rank | 사슬 중간에서 막다른 die 는 그 rank 의 `branch` |
+| multi-rank (병렬) | 한 net 을 3개 이상 블록이 같이 쓰면(multi-drop) 그중 **같은 종류**(같은 subckt 또는 같은 신호 핀 수)는 한 단계에 쌓임. READ 에서 rank1 에만 TX 가 붙어도 rank1~4 RDL 은 한 단계, TX 는 그 다음 단계 |
+| fly-by | 사슬 중간에서 막다른 die 처럼 **다른 종류**의 막다른 블록은 그 rank 의 `branch` |
+| 양방향 | 양쪽 끝에 모두 PWL 이 있으면 (READ: 컨트롤러는 CA/CK, 메모리는 DQ) 헤더에 `drivers : 13 at stage 1, 8 at stage 7  <- both ends drive`. PWL 이 많은 쪽이 1단계, 순서는 방향과 상관없이 같음 |
 | 레인 모양 | 블록을 떼어 낸 나머지 조각을 구성으로 묶음. 혼자만 다른 레인은 `differs` 표시 |
 
 신호로 보지 않는 net (전원망이 신호 사슬에 끼어들지 않게):
@@ -1003,7 +1005,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 274개
+tests/           unittest (표준 라이브러리), 275개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

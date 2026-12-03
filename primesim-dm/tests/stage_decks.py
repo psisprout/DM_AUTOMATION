@@ -188,3 +188,52 @@ def lpddr_with_clock():
     text = lpddr_split().replace("X_RDL_TX ", "X_RDL_TX ck_s0 ck_s1 ", 1)
     return text + ("V_ck in_ck 0 pulse\n"
                    "XTX_ck in_ck ck_s0 vdd 0 io_ck\n")
+
+
+def lp5x_4rank_read():
+    """LP5X 4-rank read: the controller drives CA, the memory drives DQ.
+
+    Controller drivers (PWL) - SoC RDL - SoC package - board - memory
+    package, which fans out to four ranks of two byte RDLs each.  Only
+    rank 1 has the DRAM driver model behind it (and its PWL); ranks 2-4
+    are loads, capped.
+    """
+    ca = ["ca%d" % i for i in range(4)]
+    dq = ["dq%d" % i for i in range(8)]
+    sigs = ca + dq
+    lines = []
+    for s in ca:
+        lines.append("v_ca_%s in_%s 0 PWL(0 0 1n 1.1)" % (s, s))
+        lines.append("x_drv_%s in_%s die_%s vdd 0 drv_ca" % (s, s, s))
+    for s in dq:
+        lines.append("x_rcv_%s die_%s vdd 0 rcv_dq" % (s, s))
+    for name, a, b in (("x_rdl_ch0", "die", "bump"),
+                       ("x_soc_pkg_sig", "bump", "ball"),
+                       ("x_brd", "ball", "mball"),
+                       ("x_mempkg_cha", "mball", "mdie")):
+        ports = []
+        for s in sigs:
+            ports += ["%s_%s" % (a, s), "%s_%s" % (b, s)]
+        lines.append("%s %s blk_%s" % (name, " ".join(ports), name))
+    # the memory package fans out to the ranks, a byte RDL per rank and byte
+    for r in range(1, 5):
+        for b in range(2):
+            ports = []
+            for s in ca + dq[b * 4:(b + 1) * 4]:
+                ports += ["mdie_%s" % s, "r%d_b%d_%s" % (r, b, s)]
+            lines.append("x_rdl_rank%d_byte%d %s rdl_byte" % (r, b,
+                                                             " ".join(ports)))
+            if r > 1:
+                for s in ca + dq[b * 4:(b + 1) * 4]:
+                    lines.append("c_r%d_b%d_%s r%d_b%d_%s 0 1p"
+                                 % (r, b, s, r, b, s))
+    # rank 1: the DRAM model that drives DQ in a read
+    ports = []
+    for b in range(2):
+        ports += ["r1_b%d_%s" % (b, s) for s in ca + dq[b * 4:(b + 1) * 4]]
+    lines.append("x_dram1 %s vddq 0 dram_o" % " ".join(ports))
+    for s in dq:
+        lines.append("v_dq_%s dq_in_%s 0 PWL(0 0 1n 0.5)" % (s, s))
+        lines.append("x_tx1_%s dq_in_%s r1_b%d_%s vddq 0 tx_dq"
+                     % (s, s, dq.index(s) // 4, s))
+    return "\n".join(lines) + "\n"

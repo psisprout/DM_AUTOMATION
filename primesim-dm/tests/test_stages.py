@@ -154,6 +154,22 @@ class TestSupplies(Harness):
         self.assertIn("no instance matches",
                       stages.explain(deck.read([path]), ["^nope$"]))
 
+    def test_ranks_of_a_read_stack_whichever_end_starts(self):
+        ranks = ["x_rdl_rank%d_byte%d" % (r, b)
+                 for r in range(1, 5) for b in range(2)]
+        mem = self.analyze("lp5x_4rank_read")             # memory end leads
+        soc = self.analyze("lp5x_4rank_read", tx=["^x_drv_"])
+        for a in (mem, soc):
+            hubs = self.hubs_only(a)
+            self.assertIn(ranks, hubs)
+            self.assertEqual(a.branches, {})
+            self.assertEqual(len(a.drivers), 2)          # both ends drive
+            self.assertTrue(all(g["lanes"] == 8 for g in a.groups), a.groups)
+        order = lambda a: [st[0] for st in self.hubs_only(a)]
+        self.assertEqual(order(mem), list(reversed(order(soc))))
+        self.assertEqual(order(soc), ["x_rdl_ch0", "x_soc_pkg_sig", "x_brd",
+                                      "x_mempkg_cha", ranks[0], "x_dram1"])
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",
