@@ -27,8 +27,9 @@ Follows the in-house guide (MCP_tool_addition.md), section 2:
 * every path in the result is absolute, and a relative user path is refused
 * ``--output`` is written only into a folder that exists, and over an
   existing file only with ``--overwrite``; the deck is never written
-* a run stops itself after ``--timeout`` seconds (default 55, inside the
-  60 ``run_script`` allows) and says so instead of being killed silently
+* no time limit of its own: the MCP server's run_script decides how long a
+  tool may take.  ``--timeout SEC`` still stops a run and says so, for
+  whoever wants one
 * results stay small: lists are cut at ``--limit`` (default 20) with the
   rest counted
 
@@ -92,8 +93,9 @@ def build_parser(script):
     p.add_argument("--deck", required=True, help="absolute path of the deck")
     p.add_argument("--json", action="store_true",
                    help="print the result as one line of JSON, last on stdout")
-    p.add_argument("--timeout", type=int, default=55, metavar="SEC",
-                   help="give up after SEC seconds (default 55)")
+    p.add_argument("--timeout", type=int, default=0, metavar="SEC",
+                   help="give up after SEC seconds (default 0: no limit - "
+                        "the MCP server's own limit applies)")
     # site options: where the models live, which trees to keep out
     p.add_argument("--search-dir", action="append", default=[])
     p.add_argument("--opaque", action="append", default=[], metavar="REGEX")

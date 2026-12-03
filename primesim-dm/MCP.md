@@ -48,7 +48,7 @@ python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py 폴더>/scripts --overwrit
 | 종료 코드 | 성공 0, 실패 2 |
 | 결과의 경로는 절대경로 | `deck`, `output`, `where`(`절대경로:줄`), `missing_includes[].from` |
 | 덮어쓰기 기본 금지 | `--overwrite` 있을 때만. 저장 폴더가 없으면 만들지 않고 되물음 |
-| 60초 이내 | `--timeout` 기본 55초. 넘으면 스스로 멈추고 JSON 으로 이유를 답함 |
+| 실행 시간 | 스크립트 자체 제한 없음 (MCP 서버 `run_script` 의 제한을 따름). 큰 덱이 오래 걸리면 서버 쪽 시간 제한을 늘리세요. `--timeout SEC` 를 주면 그 시간에 스스로 멈추고 JSON 으로 이유를 답함 |
 | 상대경로 금지 / 자기 리소스는 `Path(__file__).parent` | 상대경로 덱·저장경로는 거부. 검사 코드는 `Path(__file__).parent` 의 `primesim_dm_*.py` |
 | 한글 깨짐 (LANG=C) | stdout/stderr 를 UTF-8 로 맞춤 |
 | 결과를 크게 만들지 않기 | 목록은 기본 20개(`limit`), 나머지는 `not_shown` 개수만. 결과는 대략 2~3천 자 |
@@ -129,7 +129,7 @@ tool 4개가 목록에 보이는지, 경로가 빠지거나 상대경로면 `[�
 
 스크립트 — `scripts/` 안 · 이름 중복 없음 · argparse 만 · `--json` 마지막 줄 JSON 한 줄 ·
 `status`/`summary`/`created`/`modified` · 절대경로 · `needs_user_input` 구분, 종료 코드 2 · stderr 로그 ·
-덮어쓰기 기본 금지 · 60초 이내 · 단독 테스트: **저장소 테스트(`tests/test_tool_cli.py`, `tests/test_deploy.py`)로 확인**
+덮어쓰기 기본 금지 · 실행 시간은 서버 제한을 따름(스크립트 자체 제한 없음) · 단독 테스트: **저장소 테스트(`tests/test_tool_cli.py`, `tests/test_deploy.py`)로 확인**
 
 tool 함수 — `@mcp.tool()` · `동사_대상` 이름 · 모든 파라미터 `Field(description=...)` · 필수 값 `None` + 검사 ·
 docstring 6개 부분 · `"--json"` · 파일 tool 은 `watch_dirs` · 오류는 `require_user_path`(`ToolError`) · `print()` 없음 ·

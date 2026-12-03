@@ -175,6 +175,12 @@ class TestScript(unittest.TestCase):
         self.assertFalse(r["needs_user_input"])
         self.assertIn("1초", r["error"])
 
+    def test_no_time_limit_by_default(self):
+        args = tool_cli.build_parser("check_dm_deck_errors").parse_args(
+            ["--deck", self.deck])
+        self.assertEqual(args.timeout, 0)
+
+
 
 if __name__ == "__main__":
     unittest.main()
