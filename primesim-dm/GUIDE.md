@@ -61,11 +61,7 @@ primesim-dm graph /proj/sim/lpddr_write.sp -o graph.html
 | 노드·박스 클릭 | 연결된 것만 강조 (`Esc`로 해제) |
 | 검색창 | 이름으로 찾기. `/^XIO_DQ[0-3]$/`처럼 감싸면 정규식 |
 
-**단계 순서로 그리기 (시험 중)**: `--stages`를 붙이면 드라이버 쪽부터 큰 블록 순서대로 컬럼을 잡아 줍니다.
-
-```bash
-primesim-dm graph /proj/sim/lpddr_write.sp --stages -o graph.html
-```
+컬럼은 드라이버 쪽부터 큰 블록 순서대로 자동으로 잡힙니다. 컬럼 제목 `2  x_rdl_ch0`이 단계 번호입니다. 시작 쪽이 반대면 `--tx '^x_drv_'`, 예전 배치는 `--old-layout`.
 
 **선택 기능**은 `edit layout`을 누르면 나옵니다.
 
@@ -165,7 +161,8 @@ Qt 가 없으면 `--gui html -o term.html` 로 같은 화면을 HTML 로 만들�
 | `--hide` / `--only REGEX` | 인스턴스 숨기기 / 이것만 그리기 |
 | `--hide-net REGEX` | 노드 숨기기 |
 | `--rail REGEX` | 선 대신 글자로 표시할 전원 추가 |
-| `--stages` | 단계 순서로 컬럼 배치 (`--tx REGEX`로 시작 쪽 지정) |
+| `--tx REGEX` | 단계 배치의 시작 쪽 (드라이버 블록) |
+| `--old-layout` | 예전 배치 (연결 많은 소자부터 층층이) |
 | `--save-layout F` / `--layout F` | 컬럼 배치 저장 / 불러오기 (부록 E) |
 | `--max-elements N` | 연결이 많은 순으로 N개만 그림 |
 | `-o x.svg` / `-o x.dot` | 정적 그림 / graphviz용 |

@@ -245,6 +245,22 @@ class TestSupplies(Harness):
         self.assertNotIn("unplaced", g.columns)
         self.assertIn("2  x_rdl_ch0", svg)
 
+    def test_graph_lays_out_by_stage_unless_asked_not_to(self):
+        import contextlib, io
+        from primesim_dm import cli
+        path = os.path.join(self.dir, "w.sp")
+        with open(path, "w") as fh:
+            fh.write(stage_decks.lp5x_write_pi())
+        for extra, expect in (([], True), (["--old-layout"], False)):
+            out = os.path.join(self.dir, "g.svg")
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                self.assertEqual(cli.main(["graph", path, "-o", out] + extra),
+                                 0)
+            with open(out) as fh:
+                svg = fh.read()
+            self.assertEqual("2  x_rdl_ch0" in svg, expect)
+            self.assertEqual("columns by stage" in buf.getvalue(), expect)
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",

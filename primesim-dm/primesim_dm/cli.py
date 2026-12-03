@@ -191,12 +191,15 @@ def cmd_graph(args):
     elif args.layout:
         print("%s does not exist yet - drawing the automatic layout. "
               "Arrange it in the viewer and save it there." % args.layout)
-    elif args.stages:
+    if layout is None and not args.old_layout:
+        # columns by the stage analysis; a deck it finds no chain in (no
+        # big blocks) keeps the plain layering
         rails_a = () if args.no_rails else (
             list(graph_mod.DEFAULT_RAILS) + (args.rail or []))
         a = stages_mod.analyze(dk, rails=rails_a, hub=args.hub or [],
                                not_hub=args.not_hub or [], tx=args.tx or [])
-        layout = stages_mod.to_layout(dk, a)
+        if a.place:
+            layout = stages_mod.to_layout(dk, a)
 
     rails = () if args.no_rails else (
         list(graph_mod.DEFAULT_RAILS) + (args.rail or []))
@@ -217,8 +220,8 @@ def cmd_graph(args):
     if layout is not None and args.layout and os.path.isfile(args.layout):
         header.append("columns from %s" % os.path.basename(args.layout))
     elif layout is not None:
-        header.append("columns from the stage analysis (--stages; "
-                      "--analyze prints it)")
+        header.append("columns by stage from the driver end (--analyze "
+                      "prints them; --old-layout for the plain layering)")
     floating = [n for n in g.nets if n.floating]
     if floating:
         header.append("%d one-sided net node(s), drawn in red"
@@ -448,10 +451,13 @@ def build_parser():
                         "order from the driver end), the groups and the lane "
                         "shapes the deck is made of")
     s.add_argument("--stages", action="store_true",
-                   help="lay the columns out by the stage analysis: a column "
-                        "per stage from the driver end, what hangs between "
-                        "two stages in between (--hub, --not-hub, --tx steer "
-                        "it; --layout FILE wins over it)")
+                   help=argparse.SUPPRESS)      # the default now; kept so
+    #                                             old command lines still run
+    s.add_argument("--old-layout", action="store_true",
+                   help="lay the columns out the old way (layered from the "
+                        "busiest element) instead of by stage from the "
+                        "driver end. By stage, --hub, --not-hub and --tx "
+                        "steer it, and --layout FILE wins over both")
     s.add_argument("--hub", action="append", metavar="REGEX",
                    help="--analyze: count matching instances as big blocks "
                         "(instance or subckt name, repeatable)")
