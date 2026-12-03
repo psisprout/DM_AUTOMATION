@@ -71,6 +71,21 @@ class TestStages(Harness):
         a = self.analyze("lpddr_with_clock")
         self.assertFalse(any(r["odd"] for r in a.lanes), a.lanes)
 
+    def test_lone_clock_driver_joins_the_first_stage(self):
+        a = self.analyze("lpddr_with_clock")
+        self.assertIn("XTX_ck", a.stages[0])
+        self.assertEqual(a.drivers, {1: 23})              # one end only
+        self.assertNotIn("both ends", stages.render(a))
+
+    def test_few_drivers_are_named(self):
+        text = stages.render(self.analyze("lp5x_4rank_read"))
+        line = [l for l in text.splitlines() if l.startswith("drivers")][0]
+        self.assertNotIn("(", line)                       # 8 and 4: counts only
+        a = self.analyze("lp5x_4rank_read")
+        a.drivers = {1: 8, 7: 1}
+        a.driver_names = {1: [], 7: ["x_tx1_dq0"]}
+        self.assertIn("1 at stage 7 (x_tx1_dq0)", stages.render(a))
+
     def test_fan_out_at_the_end_is_stacked(self):
         a = self.analyze("nand_1p4p")
         self.assertEqual(a.stages[-1],

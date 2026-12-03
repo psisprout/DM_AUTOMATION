@@ -57,6 +57,7 @@ class Analysis(object):
         self.branches = {}      # stage hub -> [dead-end hubs hanging off it]
         self.lane_stages = []   # stage numbers made of repeated lanes (IO)
         self.drivers = {}       # stage number -> stimulus lanes driving there
+        self.driver_names = {}  # stage number -> the instances of those lanes
         self.groups = []        # [{"piece", "stage", "lanes", "label"}]
         self.lanes = []         # [{"shape", "count", "where", "example",
                                 #   "odd"}]
@@ -381,9 +382,11 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
             nets = sorted(els[piece])
             # lanes, not pins: a piece a signal passes through has an in
             # and an out net for it; count the side facing the driver, or
-            # the far side for a piece only the next stage reaches
+            # the far side for a piece only the next stage reaches; the
+            # first stage has nothing in front, so all its nets count
             lanes = (len([n for n in nets if n in before])
-                     or len([n for n in nets if n in after]) or len(nets))
+                     or (idx and len([n for n in nets if n in after]))
+                     or len(nets))
             a.groups.append({"piece": piece, "stage": idx + 1,
                              "lanes": lanes, "label": _label(nets)})
 
@@ -422,6 +425,22 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
         else:
             continue
         side.extend(m for bl in blocks for m in bl)
+        entry["promoted"] = True
+    # a lone driver beside them (the clock next to the CA drivers, its own
+    # model so not one of the crowd) starts the chain from the same column
+    for entry in shapes.values():
+        blocks = [m for members in entry["members"] for m in members
+                  if by_name[m].kind in ("X", "B")]
+        if entry.get("promoted") or len(entry["members"]) != 1 or \
+                not blocks or len(entry["reach"]) != 1:
+            continue
+        at = entry["reach"][0]
+        if front and at == 1 and entry["drives"]:
+            front.extend(blocks)
+        elif back and at == n and entry["drives"]:
+            back.extend(blocks)
+        else:
+            continue
         entry["promoted"] = True
     order = dict((el.name, i) for i, el in enumerate(deck.elements))
     if front:
@@ -469,7 +488,7 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
 
     # where the stimulus is: one end, or both (a read: the controller sends
     # CA/CK, the memory sends DQ) - the stage order is the same either way
-    drivers = Counter()
+    drivers, named = Counter(), {}
     for entry in shapes.values():
         stim = sum(1 for members in entry["members"]
                    if any(is_stimulus(by_name[m]) for m in members))
@@ -485,7 +504,12 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
         else:
             continue
         drivers[at] += stim
+        for members in entry["members"]:
+            if any(is_stimulus(by_name[m]) for m in members):
+                blocks = [m for m in members if by_name[m].kind in ("X", "B")]
+                named.setdefault(at, []).extend(blocks or members[:1])
     a.drivers = dict(drivers)
+    a.driver_names = named
     return a
 
 
@@ -552,7 +576,9 @@ def render(a, title=""):
                    "pin), not counted as signal" % a.bias_nets)
     if a.drivers:
         out.append("drivers  : " + ", ".join(
-            "%d at stage %d" % (n, st) for st, n in sorted(a.drivers.items()))
+            "%d at stage %d%s" % (n, st, " (%s)" % _names(a.driver_names[st])
+                if n <= 3 and a.driver_names.get(st) else "")
+            for st, n in sorted(a.drivers.items()))
             + ("  <- both ends drive" if len(a.drivers) > 1 else ""))
     why = {"sources": "the end the PWL/PULSE/... sources are on",
            "deck order": "no PWL/PULSE/... source at the top level: the "
