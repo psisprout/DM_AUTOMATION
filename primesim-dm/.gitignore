@@ -9,3 +9,4 @@ examples/out/
 __pycache__/
 *.pyc
 !GUIDE.html
+!MCP_GUIDE.html

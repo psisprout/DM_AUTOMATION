@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>primesim-dm MCP 가이드</title>
+<style>
+:root{--bg:#fbfbfa;--fg:#1f2328;--muted:#5f6670;--line:#e3e4e2;--card:#fff;
+--code:#f1f1ef;--accent:#2f6fb3;--out:#f6f7f9;--outfg:#2b3138}
+@media (prefers-color-scheme:dark){:root{--bg:#17191c;--fg:#e6e7e9;
+--muted:#9aa1aa;--line:#2c3036;--card:#1e2125;--code:#2a2e34;
+--accent:#7fb2ea;--out:#121417;--outfg:#d3d7dc}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65
+-apple-system,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",
+sans-serif}
+.wrap{display:grid;grid-template-columns:220px minmax(0,780px);gap:48px;
+max-width:1100px;margin:0 auto;padding:40px 24px 80px}
+nav{position:sticky;top:24px;align-self:start;font-size:13px;
+border-left:1px solid var(--line);padding-left:14px}
+nav a{display:block;color:var(--muted);text-decoration:none;padding:3px 0}
+nav a:hover{color:var(--accent)}
+nav a.l1{font-weight:600;color:var(--fg);margin-top:12px}
+main{min-width:0}
+h1{font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
+h1.part{font-size:22px;margin-top:56px;padding-top:24px;
+border-top:1px solid var(--line)}
+h2{font-size:20px;margin:40px 0 12px}
+h3{font-size:16px;margin:28px 0 8px}
+h1,h2,h3{scroll-margin-top:16px}
+p{margin:10px 0}
+hr{border:0;border-top:1px solid var(--line);margin:36px 0}
+a{color:var(--accent)}
+code{font:13px/1.5 ui-monospace,"SF Mono",Consolas,"D2Coding",monospace;
+background:var(--code);padding:1px 5px;border-radius:4px}
+pre{background:var(--code);border-radius:8px;padding:12px 14px;
+overflow-x:auto;margin:12px 0}
+pre code{background:none;padding:0;font-size:13px}
+pre.out{background:var(--out);color:var(--outfg);border:1px solid var(--line)}
+.tbl{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;background:var(--card);
+border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:14px}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);
+vertical-align:top}
+th{font-weight:600;background:var(--code)}
+tr:last-child td{border-bottom:0}
+ul,ol{padding-left:22px;margin:10px 0}
+li{margin:4px 0}
+@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:0;
+padding:24px 16px 60px}nav{position:static;border:0;padding:0 0 16px;
+margin-bottom:8px;border-bottom:1px solid var(--line)}}
+@media print{nav{display:none}.wrap{display:block}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav><a class="l2" href="#1-처음-설치">1. 처음 설치</a><a class="l2" href="#2-업데이트">2. 업데이트</a><a class="l2" href="#3-알아-둘-것">3. 알아 둘 것</a><a class="l1" href="#부록">부록</a><a class="l2" href="#a-사이트-공통-옵션">A. 사이트 공통 옵션</a><a class="l2" href="#b-터미널에서-단독-확인">B. 터미널에서 단독 확인</a></nav>
+<main>
+<h1>primesim-dm MCP 가이드</h1>
+<p>사내 AI agent(codemate / opencode)에서 primesim-dm을 tool로 쓰는 방법입니다. 덱은 수정하지 않습니다.</p>
+<div class="tbl"><table><thead><tr><th>tool</th><th>하는 일</th><th>이렇게 부탁하면 됨</th></tr></thead><tbody><tr><td><code>check_dm_si_fanout</code></td><td>소자 수가 2개가 아닌 노드 찾기</td><td>&quot;이 덱 SI 노드 수 검사해 줘&quot;</td></tr><tr><td><code>check_dm_deck_errors</code></td><td>include 누락, 없는 subckt, 포트 수 불일치 등</td><td>&quot;이 덱 에러 확인해 줘&quot;</td></tr><tr><td><code>draw_dm_deck_graph</code></td><td>연결 그림 <code>.html</code> 저장 (단계 순서로 배치)</td><td>&quot;이 덱 그래프 그려 줘&quot;</td></tr><tr><td><code>make_dm_termination</code></td><td>열린 노드 전부에 종단 <code>.inc</code> 저장 (기본 C 0.001p)</td><td>&quot;이 덱 터미네이션 파일 만들어 줘&quot;</td></tr></tbody></table></div>
+<p>덱과 저장 경로는 <strong>절대 경로</strong>로 알려 주세요. 빠지면 agent가 되묻습니다.</p>
+<hr>
+<h2 id="1-처음-설치">1. 처음 설치</h2>
+<p><strong>1) scripts 넣기</strong></p>
+<pre><code>cd /proj/tools/primesim-dm
+python3 mcp/deploy.py &lt;MCP.py 폴더&gt;/scripts</code></pre>
+<p><strong>2) MCP.py에 tool 붙여 넣기</strong></p>
+<p><code>mcp/MCP_tools.py</code> 내용을 공용 <code>MCP.py</code>의 <strong>&quot;TOOL 정의&quot; 구역</strong>에 붙여 넣습니다. 다른 곳은 건드리지 않습니다.</p>
+<p><strong>3) MCP 서버 재시작</strong></p>
+<h2 id="2-업데이트">2. 업데이트</h2>
+<pre><code>cd /proj/tools/primesim-dm
+git pull
+python3 mcp/deploy.py &lt;MCP.py 폴더&gt;/scripts --overwrite</code></pre>
+<ul><li><strong>scripts만 바뀐 경우</strong>: 위 명령이면 끝. 재시작도 필요 없음</li><li><strong><code>MCP_tools.py</code>가 바뀐 경우</strong>: MCP.py의 해당 부분을 다시 붙여 넣고 서버 재시작</li></ul>
+<h2 id="3-알아-둘-것">3. 알아 둘 것</h2>
+<div class="tbl"><table><thead><tr><th>상황</th><th>동작</th></tr></thead><tbody><tr><td>같은 이름 파일이 이미 있음</td><td>덮어쓰지 않고 되물음. &quot;덮어써도 돼&quot;라고 하면 덮어씀</td></tr><tr><td>큰 덱이라 오래 걸림</td><td>스크립트 자체 시간 제한 없음. 중간에 끊기면 MCP.py <code>run_script</code> 시간 제한을 늘려야 함</td></tr><tr><td>덱 여러 개를 한 번에</td><td>창 없이 파일만 만듦. GUI는 뜨지 않음</td></tr><tr><td>노드마다 골라서 다른 값으로 종단</td><td>tool이 아니라 직접 실행: <code>primesim-dm terminate /abs/deck.sp --gui</code></td></tr><tr><td>그래프 시작 쪽이 반대</td><td>직접 실행: <code>primesim-dm graph /abs/deck.sp --tx &#x27;^x_drv_&#x27; -o graph.html</code></td></tr></tbody></table></div>
+<hr>
+<h1 class="part" id="부록">부록</h1>
+<h2 id="a-사이트-공통-옵션">A. 사이트 공통 옵션</h2>
+<p>모든 tool에 같은 옵션을 주려면 <code>MCP.py</code>에 붙여 넣은 <code>DM_SITE_ARGS</code>의 주석을 풉니다.</p>
+<pre><code>DM_SITE_ARGS = [
+    &quot;--search-dir&quot;, &quot;/proj/models&quot;,     # include를 찾을 폴더
+    &quot;--skip&quot;, &quot;/pdk/&quot;,                  # 아예 읽지 않을 파일
+]</code></pre>
+<h2 id="b-터미널에서-단독-확인">B. 터미널에서 단독 확인</h2>
+<pre><code>cd &lt;MCP.py 폴더&gt;/scripts
+python3 check_dm_deck_errors.py --deck /proj/sim/lpddr.sp --json | tail -1</code></pre>
+<p>마지막 줄에 <code>&quot;status&quot;: &quot;ok&quot;</code>가 나오면 정상입니다. 실패하면 <code>&quot;status&quot;: &quot;error&quot;</code>와 이유가 나옵니다.</p>
+<p>자세한 규약과 연결 테스트는 primesim-dm 폴더의 <code>MCP.md</code>에 있습니다.</p>
+</main>
+</div>
+</body>
+</html>

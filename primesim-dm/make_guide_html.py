@@ -2,6 +2,7 @@
 """Rebuild GUIDE.html from GUIDE.md: one page that opens offline.
 
     python3 make_guide_html.py            # GUIDE.md -> GUIDE.html, next to it
+    python3 make_guide_html.py MCP_GUIDE.md   # -> MCP_GUIDE.html
 
 Run it after every change to GUIDE.md, so the two never disagree.  Handles
 the Markdown the guide uses and nothing more: headings, paragraphs, pipe
@@ -201,8 +202,9 @@ def convert(text):
 
 
 def main(argv=None):
-    src = HERE / "GUIDE.md"
-    dst = HERE / "GUIDE.html"
+    argv = sys.argv[1:] if argv is None else argv
+    src = Path(argv[0]).resolve() if argv else HERE / "GUIDE.md"
+    dst = src.with_suffix(".html")
     with open(dst, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(convert(src.read_text(encoding="utf-8")))
     print(dst)
