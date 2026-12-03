@@ -338,6 +338,16 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
         if score:
             best = max(score.values())
             start = [h for h in hubs if score[h] == best]
+            # as many at both ends (a read with as many lanes driven from
+            # each side): starting from both folds the chain in the middle.
+            # Keep the one written first, and the tied ones only a hop
+            # through a shared neighbour away (the pieces of a split end)
+            if len(start) > 1:
+                first = start[0]
+                start = [first] + [h for h in start[1:]
+                                   if h not in adj[first]
+                                   and adj[h] & adj[first]
+                                   and not _chain_between(adj, first, h)]
             a.direction = "sources"
         else:
             # no stimulus to go by: the end the deck is written from
@@ -661,6 +671,14 @@ def to_layout(deck, a):
     layout = g.Layout(names, elements)
     layout.pin_rows = False
     return layout
+
+
+def _chain_between(adj, x, y):
+    """True when x and y are the two ends of a chain: the hubs on the
+    shortest path between them lead on nowhere else, so y is not a piece
+    beside x but the far end."""
+    common = adj[x] & adj[y]
+    return all(len(adj[c]) <= 2 for c in common)
 
 
 def _names(names):

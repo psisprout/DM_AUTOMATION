@@ -319,3 +319,22 @@ def nand_1p2p_read_pdn():
                         d))
         lines += ["cvq%d_%d vq%d_%d 0 1n" % (d, k, d, k) for k in range(4)]
     return "\n".join(lines) + "\n"
+
+
+def both_ends_tie(middle=1):
+    """As many PWL drivers at each end of a chain of hubs."""
+    sig = ["s%d" % i for i in range(4)]
+    j = lambda pre: " ".join(pre + s for s in sig)
+    lines = []
+    for s in sig:
+        lines.append("va_%s ia_%s 0 PWL(0 0 1n 1)" % (s, s))
+        lines.append("xa_%s ia_%s n0_%s 0 drv" % (s, s, s))
+        lines.append("vb_%s ib_%s 0 PWL(0 0 1n 1)" % (s, s))
+        lines.append("xb_%s ib_%s n%d_%s 0 drv" % (s, s, middle + 1, s))
+    for k in range(middle + 1):
+        lines.append("x_hub%d %s %s blk" % (k, j("n%d_" % k), j("n%d_" % (k + 1))))
+    return "\n".join(lines) + "\n"
+
+
+def both_ends_tie_3():
+    return both_ends_tie(middle=2)

@@ -261,6 +261,15 @@ class TestSupplies(Harness):
             self.assertEqual("2  x_rdl_ch0" in svg, expect)
             self.assertEqual("columns by stage" in buf.getvalue(), expect)
 
+    def test_as_many_drivers_at_both_ends_does_not_fold(self):
+        for name, hubs in (("both_ends_tie", 2), ("both_ends_tie_3", 3)):
+            a = self.analyze(name)
+            self.assertEqual(self.hubs_only(a),
+                             [["x_hub%d" % k] for k in range(hubs)])
+            self.assertTrue(all(n.startswith("xa_") for n in a.stages[0]))
+            self.assertTrue(all(n.startswith("xb_") for n in a.stages[-1]))
+            self.assertEqual(len(a.drivers), 2)
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",
