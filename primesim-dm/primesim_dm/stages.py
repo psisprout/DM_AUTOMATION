@@ -139,6 +139,26 @@ def _signal_nets(deck, rails):
         if alone:
             shared[net] = drivers
 
+    # a port that is the driver supply on one instance of a model is a
+    # supply on every instance of it: the IO PDN of the idle die of a 1P2P
+    # read has no driver on it to tell, the one of the active die does
+    supply_ports = OrderedDict()        # (model, port) -> instance it is seen on
+    for el in deck.elements:
+        if el.kind == "X" and el.subckt:
+            for i, n in enumerate(el.nodes):
+                if n in shared:
+                    supply_ports.setdefault((el.subckt.lower(), i), el.name)
+    like = OrderedDict()                # net -> (instance, port) it mirrors
+    if supply_ports:
+        for el in deck.elements:
+            if el.kind != "X" or not el.subckt:
+                continue
+            for i, n in enumerate(el.nodes):
+                seen = supply_ports.get((el.subckt.lower(), i))
+                if seen and plain(n) and n not in shared \
+                        and n not in stim_nets:
+                    like.setdefault(n, (seen, i))
+
     def why_not(net):
         """'' for a signal net, else why it is not counted as one."""
         if net in ground:
@@ -154,6 +174,9 @@ def _signal_nets(deck, rails):
         if net in shared:
             return "driver supply: %d drivers share only this" % len(
                 shared[net])
+        if net in like:
+            return "supply: port %d of %s is the driver supply" % (
+                like[net][1], like[net][0])
         return ""
 
     def signal(net):

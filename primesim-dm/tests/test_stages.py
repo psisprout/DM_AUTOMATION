@@ -217,6 +217,13 @@ class TestSupplies(Harness):
             self.assertIn(["x_brd_model"], hubs)
             self.assertEqual(a.branches, {})
 
+    def test_idle_die_pdn_is_a_supply_like_the_active_one(self):
+        a = self.analyze("nand_1p2p_read_pdn")
+        self.assertIn(["x_mempkg_rcv1", "x_mempkg_rcv2"], self.hubs_only(a))
+        path = os.path.join(self.dir, "nand_1p2p_read_pdn.sp")
+        text = stages.explain(deck.read([path]), ["^x_memiopdn_die2$"])
+        self.assertIn("supply: port 0 of x_memiopdn_die1", text)
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",

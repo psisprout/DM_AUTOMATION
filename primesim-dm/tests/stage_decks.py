@@ -297,3 +297,25 @@ def nand_1p2p_read():
     lines += ["x_soc_%s soc_%s vccq 0 soc_rx" % (s, s) for s in sigs]
     lines.append("vccq vccq 0 DC 1.2")
     return "\n".join(lines) + "\n"
+
+
+def nand_1p2p_read_pdn():
+    """nand_1p2p_read with the IO PDN of each die and the IO driving.
+
+    Die 1's IO drivers share their supply, which the die 1 PDN model also
+    sits on; die 2 is idle, so nothing on its PDN's die side says supply -
+    but it is the same model, on the same port.
+    """
+    sigs = ["dq%d" % i for i in range(8)] + ["dqsn0", "dqsp0"]
+    lines = [l for l in nand_1p2p_read().splitlines()
+             if not l.startswith("x_io_")]
+    for s in sigs:
+        lines.append("v_%s in_%s 0 PWL(0 0 1n 1.2)" % (s, s))
+        lines.append("x_io_%s in_%s rcv1pad_%s padvq_die1 0 io_drv"
+                     % (s, s, s))
+    for d in (1, 2):
+        lines.append("x_memiopdn_die%d padvq_die%d %s pkgvcc%d 0 io_pdn"
+                     % (d, d, " ".join("vq%d_%d" % (d, k) for k in range(4)),
+                        d))
+        lines += ["cvq%d_%d vq%d_%d 0 1n" % (d, k, d, k) for k in range(4)]
+    return "\n".join(lines) + "\n"

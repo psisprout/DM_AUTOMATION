@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 280개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 281개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -901,6 +901,7 @@ lanes    : what hangs between and around the hubs
 | 1P2P (패키지 모델 2개가 같은 ball) | multi-drop 에서 **bus 가 계속 이어지는 블록**(보드 모델처럼 뒤로 블록이 더 많은 쪽)은 묶지 않음. 핀 수가 같아도 보드는 따로, die1/die2 패키지 모델만 한 단계 |
 | fly-by | 사슬 중간에서 막다른 die 처럼 **다른 종류**의 막다른 블록은 그 rank 의 `branch` |
 | SI+PI (PDN 포함) | 드라이버 3개 이상이 같이 쓰는 net 인데 그 드라이버들끼리 **그 net 말고는 공유하는 게 없으면** 드라이버 전원(`padep` 등)으로 보고 신호에서 뺌. DC 소스가 VRM 쪽에만 있어도 됨. `--explain` 에는 `driver supply: N drivers share only this`. 1P4P 처럼 die 들이 DQ 를 같이 쓰는 경우는 공유 net 이 여럿이라 그대로 신호 |
+| 쉬는 die 의 PDN | 어떤 모델(subckt)의 N번 포트가 한 인스턴스에서 드라이버 전원이면, 같은 모델의 다른 인스턴스 N번 포트도 전원. 1P2P READ 에서 die1 PDN 은 드라이버 전원에 붙어 빠지는데 die2 PDN 은 드라이버가 없어 신호로 잡히던 것을 맞춤. `--explain`: `supply: port 0 of x_memiopdn_die1 is the driver supply` |
 | 혼자인 드라이버 | 반복 lane 이 1단계로 올라가면, 같은 블록에 붙은 혼자인 드라이버(CA 옆의 CK 처럼 모델이 다른 것)도 1단계에 같이 들어감. 드라이버가 3개 이하인 단계는 `drivers` 줄에 이름도 나옴: `1 at stage 6 (x_tx1_dmi0)` |
 | 양방향 | 양쪽 끝에 모두 PWL 이 있으면 (READ: 컨트롤러는 CA/CK, 메모리는 DQ) 헤더에 `drivers : 13 at stage 1, 8 at stage 7  <- both ends drive`. PWL 이 많은 쪽이 1단계, 순서는 방향과 상관없이 같음 |
 | 레인 모양 | 블록을 떼어 낸 나머지 조각을 구성으로 묶음. 혼자만 다른 레인은 `differs` 표시 |
@@ -1008,7 +1009,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 280개
+tests/           unittest (표준 라이브러리), 281개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
