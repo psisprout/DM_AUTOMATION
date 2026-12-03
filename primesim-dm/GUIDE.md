@@ -119,7 +119,7 @@ primesim-dm terminate /proj/sim/lpddr_write.sp --gui
 창이 뜨면 인스턴스별로 열린 노드가 한 줄씩 나옵니다. (Qt 필요 — 채널 분석 툴과 같은 PyQt5)
 
 1. 고르기: 클릭, **Ctrl+클릭**(추가/빼기), **Shift+클릭**(범위), 인스턴스 줄(그 아래 전부), 검색(`DQ*`, `re:^ball`) 후 `Select matches`
-2. 종류(C / R)와 값을 정하고 `Apply to selected`. 다른 것을 골라 다른 값으로 또 적용 가능
+2. 종류(C / R / V 전압원)와 값을 정하고 `Apply to selected`. 다른 것을 골라 다른 값으로 또 적용 가능
 3. 오른쪽 미리보기를 확인하고 `Save .inc` — 덱 옆에 `<덱이름>.term.inc` 로 저장
 
 Qt 가 없으면 `--gui html -o term.html` 로 같은 화면을 HTML 로 만들어 브라우저에서 씁니다.
