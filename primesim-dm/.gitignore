@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 !GUIDE.html
 !MCP_GUIDE.html
+!SCRIPTS_GUIDE.html
