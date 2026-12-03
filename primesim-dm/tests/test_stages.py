@@ -25,13 +25,13 @@ class Harness(unittest.TestCase):
             fh.write(getattr(stage_decks, name)())
         return stages.analyze(deck.read([path]), **kw)
 
-
-class TestStages(Harness):
     def hubs_only(self, a):
         """The stages that are big blocks, without the IO lane stages."""
         return [st for i, st in enumerate(a.stages, 1)
                 if i not in a.lane_stages]
 
+
+class TestStages(Harness):
     def test_split_block_is_one_stage(self):
         a = self.analyze("lpddr_split")
         self.assertEqual(self.hubs_only(a),
