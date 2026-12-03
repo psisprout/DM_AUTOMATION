@@ -120,3 +120,63 @@ def flyby_4rank():
         lines.append("XTX_%s in_%s %s_s0 vdd 0 io_tx" % (s, s, s))
         lines.append("R_%s %s_s%d vtt 40" % (s, s, len(chain)))
     return "\n".join(lines) + "\n"
+
+
+def nand_read_pdn(pwl_at_memory=False, pad_power_held=True):
+    """NAND 1P1P read with PDN models, shaped like a real deck.
+
+    Signal chain: per-bit IO (x_io_*) - SoC RDL - SoC package - board -
+    memory package (the NAND driver is inside it in a read).  Beside it the
+    power: a PDN model for the IO pads and one for the memory package, DC
+    sources on the RDL bumps, the board planes (PMIC) and the IO control
+    pins.  No PWL at the top unless ``pwl_at_memory``.
+    """
+    sigs = ["dq%d" % i for i in range(8)] + ["dqs0"]
+    lines = []
+    for s in sigs:
+        # IO: pad, core out, control pin, pad supply
+        lines.append("x_io_%s die_%s out_%s cnt_%s pad_vccq io_rcv"
+                     % (s, s, s, s))
+        lines.append("vin_cnt_%s cnt_%s 0 DC 0" % (s, s))
+    lines.append("x_io_pdn pad_vccq bump_vccq0 io_pdn")
+    if pad_power_held:
+        lines.append("vpad_ip pad_vccq 0 DC 1.2")
+    rdl = []
+    for s in sigs:
+        rdl += ["die_%s" % s, "bump_%s" % s]
+    rdl += ["bump_vccq%d" % k for k in range(3)]
+    lines.append("x_socrdl %s soc_rdl" % " ".join(rdl))
+    for k in range(3):
+        lines.append("vbump_e%d bump_vccq%d 0 DC 1.2" % (k, k))
+    pkg = []
+    for s in sigs:
+        pkg += ["bump_%s" % s, "ball_%s" % s]
+    lines.append("x_soc_pkg_signal %s soc_pkg" % " ".join(pkg))
+    brd = []
+    for s in sigs:
+        brd += ["ball_%s" % s, "mball_%s" % s]
+    brd += ["brd_vcc%d" % k for k in range(4)]
+    lines.append("x_brd_model %s brd" % " ".join(brd))
+    for k in range(4):
+        lines.append("v_pmic_e%d brd_vcc%d 0 DC 3.3" % (k, k))
+    mem = []
+    for s in sigs:
+        mem += ["mball_%s" % s, "mdie_%s" % s]
+    lines.append("x_mempkg_sig %s mem_vccq mem_sig" % " ".join(mem))
+    lines.append("x_mempkg_pdn brd_vcc0 brd_vcc1 brd_vcc2 brd_vcc3 mem_vccq "
+                 "mem_pdn")
+    if pwl_at_memory:
+        for s in sigs:
+            lines.append("x_drv_%s nd_%s mdie_%s nand_drv" % (s, s, s))
+            lines.append("vstim_%s nd_%s 0 PWL(0 0 1n 1.2)" % (s, s))
+    return "\n".join(lines) + "\n"
+
+
+def nand_read_pdn_open_pads():
+    """nand_read_pdn whose IO pad supply has no DC source on it."""
+    return nand_read_pdn(pad_power_held=False)
+
+
+def nand_read_pdn_pwl():
+    """nand_read_pdn with the NAND drivers and their PWL at the top."""
+    return nand_read_pdn(pwl_at_memory=True)

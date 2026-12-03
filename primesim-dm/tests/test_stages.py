@@ -27,29 +27,45 @@ class Harness(unittest.TestCase):
 
 
 class TestStages(Harness):
+    def hubs_only(self, a):
+        """The stages that are big blocks, without the IO lane stages."""
+        return [st for i, st in enumerate(a.stages, 1)
+                if i not in a.lane_stages]
+
     def test_split_block_is_one_stage(self):
         a = self.analyze("lpddr_split")
-        self.assertEqual(a.stages, [["X_RDL_TX"], ["X_PKG_TX"],
-                                    ["X_BRD_G0", "X_BRD_G1", "X_BRD_G2"],
-                                    ["X_PKG_RX"], ["X_RDL_RX"]])
+        self.assertEqual(self.hubs_only(a),
+                         [["X_RDL_TX"], ["X_PKG_TX"],
+                          ["X_BRD_G0", "X_BRD_G1", "X_BRD_G2"],
+                          ["X_PKG_RX"], ["X_RDL_RX"]])
         self.assertEqual(a.direction, "sources")
-        self.assertEqual([(g["piece"], g["lanes"], g["label"])
+        self.assertEqual([(g["piece"], g["stage"], g["lanes"], g["label"])
                           for g in a.groups],
-                         [("X_BRD_G0", 8, "dq"), ("X_BRD_G1", 8, "dq"),
-                          ("X_BRD_G2", 6, "ca")])
+                         [("X_BRD_G0", 4, 8, "dq"), ("X_BRD_G1", 4, 8, "dq"),
+                          ("X_BRD_G2", 4, 6, "ca")])
+
+    def test_bitwise_io_at_both_ends_are_stages(self):
+        a = self.analyze("lpddr_split")
+        self.assertEqual(a.lane_stages, [1, 7])
+        self.assertEqual(len(a.stages[0]), 22)
+        self.assertTrue(all(n.startswith("XTX_") for n in a.stages[0]))
+        self.assertTrue(all(n.startswith("XRX_") for n in a.stages[-1]))
+        self.assertEqual(a.lanes, [])
 
     def test_merged_channel(self):
         a = self.analyze("lpddr_merged")
-        self.assertEqual(a.stages, [["X_CH"]])
-        where = dict((r["example"], r["where"]) for r in a.lanes)
-        self.assertEqual(where["V_dq0"], "before 1")
-        self.assertEqual(where["XRX_dq0"], "after 1")
+        self.assertEqual(self.hubs_only(a), [["X_CH"]])
+        # one block: the drivers in front of it, the receivers behind
+        self.assertIn("XTX_dq0", a.stages[0])
+        self.assertIn("XRX_dq0", a.stages[-1])
 
     def test_one_lane_wired_differently(self):
         a = self.analyze("lpddr_odd_lane")
         odd = [r for r in a.lanes if r["odd"]]
         self.assertEqual(len(odd), 1)
         self.assertEqual(odd[0]["example"], "R_dq3")
+        # and the receivers that are alike still make the last stage
+        self.assertEqual(len(a.stages[-1]), 21)
 
     def test_fan_out_at_the_end_is_stacked(self):
         a = self.analyze("nand_1p4p")
@@ -59,7 +75,7 @@ class TestStages(Harness):
 
     def test_dies_off_a_flyby_are_branches(self):
         a = self.analyze("flyby_4rank")
-        self.assertEqual([s[0] for s in a.stages],
+        self.assertEqual([s[0] for s in self.hubs_only(a)],
                          ["X_PKG", "X_SEG0", "X_RANK0", "X_SEG1", "X_RANK1",
                           "X_SEG2", "X_RANK2", "X_SEG3", "X_RANK3"])
         self.assertEqual(a.branches, {"X_RANK%d" % r: ["X_DIE_R%d" % r]
@@ -69,16 +85,16 @@ class TestStages(Harness):
 
     def test_wide_interposer(self):
         a = self.analyze("hbm")
-        self.assertEqual(a.stages, [["X_INTERPOSER"], ["X_BASE"]])
-        self.assertEqual(a.lanes[0]["count"], 64)
+        self.assertEqual(self.hubs_only(a), [["X_INTERPOSER"], ["X_BASE"]])
+        self.assertEqual(len(a.stages[0]), 64)
 
     def test_no_source_falls_back_and_tx_overrides(self):
         a = self.analyze("no_sources")
         self.assertEqual(a.direction, "deck order")
         a = self.analyze("no_sources", tx=["^XTX_"])
         self.assertEqual(a.direction, "--tx")
-        where = dict((r["example"], r["where"]) for r in a.lanes)
-        self.assertEqual(where["XTX_dq0"], "before 1")
+        self.assertIn("XTX_dq0", a.stages[0])
+        self.assertIn("XRX_dq0", a.stages[-1])
 
     def test_hub_overrides(self):
         a = self.analyze("flyby_4rank", not_hub=["dram_die"])
@@ -90,8 +106,47 @@ class TestStages(Harness):
         text = stages.render(self.analyze("flyby_4rank"))
         self.assertIn("(+ branch X_DIE_R0)", text)
         text = stages.render(self.analyze("lpddr_odd_lane"))
-        self.assertIn("3 pieces, stacked", text)
+        self.assertIn("X_BRD_G[0:2]  <- 3 pieces, stacked", text)
+        self.assertIn("XRX_dq[0:2,4:15]", text)       # dq3 is the odd one
         self.assertIn("differs from the others", text)
+
+
+class TestSupplies(Harness):
+    """DC sources hold supplies and bias; only waveforms start a signal."""
+
+    def test_nand_read_with_pdn(self):
+        a = self.analyze("nand_read_pdn")
+        self.assertEqual(a.stages,
+                         [["x_io_dq%d" % i for i in range(8)] + ["x_io_dqs0"],
+                          ["x_socrdl"], ["x_soc_pkg_signal"], ["x_brd_model"],
+                          ["x_mempkg_sig"]])
+        self.assertEqual(a.direction, "deck order")
+        self.assertEqual(a.stimuli, 0)
+        self.assertGreater(a.bias_nets, 0)
+        # the PDN models are off the signal chain
+        self.assertNotIn("x_io_pdn", [h for st in a.stages for h in st])
+        self.assertNotIn("x_mempkg_pdn", [h for st in a.stages for h in st])
+
+    def test_pwl_sets_the_driver_end(self):
+        a = self.analyze("nand_read_pdn_pwl")
+        self.assertEqual(a.direction, "sources")
+        self.assertEqual(a.stimuli, 9)
+        self.assertIn("x_drv_dq0", a.stages[0])
+        self.assertIn("x_io_dq0", a.stages[-1])
+
+    def test_waveforms(self):
+        lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
+                 "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",
+                 "V6 f 0 PAT (1 0 0 1p 1p 1n b0101)", "V7 g 0 DC 0 AC 1",
+                 "I1 h 0 PWL(0 0 1n 1m)", "I2 i 0 1m"]
+        path = os.path.join(self.dir, "w.sp")
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        found = dict((el.name, stages.is_stimulus(el))
+                     for el in deck.read([path]).elements)
+        self.assertEqual(found, {"V1": True, "V2": False, "V3": False,
+                                 "V4": True, "V5": True, "V6": True,
+                                 "V7": False, "I1": True, "I2": False})
 
 
 if __name__ == "__main__":

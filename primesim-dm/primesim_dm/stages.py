@@ -36,6 +36,17 @@ from . import graph as graph_mod
 PASSIVE_KINDS = ("R", "C", "L")
 SOURCE_KINDS = ("V", "I")
 
+# A source with one of these is a stimulus - it drives a signal in time.
+# Anything else (DC, a plain value, DC with AC) holds a supply or a bias.
+WAVEFORMS = re.compile(r"^(pwl|pwlfile|pulse|sin|exp|sffm|am|pat|vec)\b",
+                       re.I)
+
+
+def is_stimulus(el):
+    """A V or I source with a waveform in time: where a signal starts."""
+    return el.kind in SOURCE_KINDS and any(WAVEFORMS.match(t)
+                                           for t in el.tail)
+
 
 class Analysis(object):
     def __init__(self):
@@ -44,20 +55,25 @@ class Analysis(object):
         self.direction = ""     # why the first stage is the driver end
         self.unstaged = []      # hubs no path reaches from the start
         self.branches = {}      # stage hub -> [dead-end hubs hanging off it]
+        self.lane_stages = []   # stage numbers made of repeated lanes (IO)
         self.groups = []        # [{"piece", "stage", "lanes", "label"}]
         self.lanes = []         # [{"shape", "count", "where", "example",
                                 #   "odd"}]
         self.threshold = 0      # signal pins a hub has at least
         self.elements = 0
+        self.bias_nets = 0      # nets held by a DC source, not signal
+        self.stimuli = 0        # sources with a waveform (PWL, PULSE ...)
 
     def as_dict(self):
         return {"elements": self.elements, "hub_threshold": self.threshold,
+                "bias_nets": self.bias_nets, "stimuli": self.stimuli,
                 "hubs": list(self.hubs),
                 "stages": [list(s) for s in self.stages],
                 "direction": self.direction,
                 "unstaged": list(self.unstaged),
                 "branches": dict((k, list(v))
                                  for k, v in self.branches.items()),
+                "lane_stages": list(self.lane_stages),
                 "groups": [dict(g) for g in self.groups],
                 "lane_shapes": [dict(l) for l in self.lanes]}
 
@@ -75,9 +91,18 @@ def _signal_nets(deck, rails):
                 all(k in PASSIVE_KINDS for k in kinds):
             term.add(net)
 
+    # a net a DC source holds is a supply or a bias - a power port held by a
+    # V, a control pin tied off - not a wire a signal travels: counting it
+    # joins every block that shares the supply into the signal chain
+    bias = set()
+    for el in deck.elements:
+        if el.kind in SOURCE_KINDS and not is_stimulus(el):
+            bias.update(n for n in el.nodes if n not in ground)
+
     def signal(net):
         return not (net in ground or net in deck.globals or net in term
-                    or is_rail(net))
+                    or net in bias or is_rail(net))
+    signal.bias = bias
     return signal
 
 
@@ -137,6 +162,8 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
     els = _elements(deck, signal)
     by_name = dict((el.name, el) for el in deck.elements)
     a.elements = len(els)
+    a.bias_nets = len(signal.bias)
+    a.stimuli = sum(1 for el in deck.elements if is_stimulus(el))
     if not els:
         return a
 
@@ -204,7 +231,7 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
                     adj[x].add(y)
 
     def drives(part):
-        return any(by_name[m].kind in SOURCE_KINDS or by_name[m].kind == "B"
+        return any(is_stimulus(by_name[m]) or by_name[m].kind == "B"
                    or _matches(tx, m, by_name[m]) for m in part["members"])
 
     # -- the driver end
@@ -219,7 +246,7 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
     elif hubs:
         score = Counter()
         for part in parts:
-            if any(by_name[m].kind in SOURCE_KINDS for m in part["members"]):
+            if any(is_stimulus(by_name[m]) for m in part["members"]):
                 for h in part["hubs"]:
                     score[h] += 1
         if score:
@@ -306,44 +333,99 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
             a.groups.append({"piece": piece, "stage": idx + 1,
                              "lanes": lanes, "label": _label(nets)})
 
-    # -- lane shapes, and where each sits: before the first stage it
-    # touches (it drives), after the last one, or between two
+    # -- lane shapes: what each small part is made of, which stages it
+    # touches, and whether it drives
     shapes = OrderedDict()
     for part in parts:
         kinds = Counter()
         for m in part["members"]:
             el = by_name[m]
             kinds[(el.subckt if el.kind == "X" else None) or el.kind] += 1
-        reach = sorted(set(stage_no[h] for h in part["hubs"]
-                           if stage_no.get(h) is not None))
+        reach = tuple(sorted(set(stage_no[h] for h in part["hubs"]
+                                 if stage_no.get(h) is not None)))
+        key = (tuple(sorted(kinds.items())), reach, drives(part))
+        entry = shapes.setdefault(key, {"members": [], "kinds": kinds,
+                                        "reach": reach, "drives": key[2]})
+        entry["members"].append(part["members"])
+
+    # -- a repeated lane at either end of the chain is a stage of its own:
+    # the IO called out bit by bit, eight or nine of the same block, hung
+    # off the first or the last hub and nothing else.  Too small to be a
+    # hub, but it is the column the chain starts or ends in
+    n = len(a.stages)
+    front, back = [], []
+    for entry in shapes.values():
+        blocks = [[m for m in members if by_name[m].kind in ("X", "B")]
+                  for members in entry["members"]]
+        if len(entry["members"]) < 2 or not all(blocks) or \
+                len(entry["reach"]) != 1:
+            continue
+        at = entry["reach"][0]
+        if at == 1 and (at != n or entry["drives"]):
+            side = front
+        elif at == n:
+            side = back
+        else:
+            continue
+        side.extend(m for bl in blocks for m in bl)
+        entry["promoted"] = True
+    order = dict((el.name, i) for i, el in enumerate(deck.elements))
+    if front:
+        a.stages.insert(0, sorted(front, key=order.get))
+        a.lane_stages.append(1)
+        for g in a.groups:
+            g["stage"] += 1
+    if back:
+        a.stages.append(sorted(back, key=order.get))
+        a.lane_stages.append(len(a.stages))
+    shift = 1 if front else 0
+
+    rows = []
+    for entry in shapes.values():
+        if entry.get("promoted"):
+            continue
+        reach = [r + shift for r in entry["reach"]]
         if not reach:
             where = "no hub"
         elif len(reach) > 1:
             where = "between %d-%d" % (reach[0], reach[-1])
-        elif drives(part):
+        elif entry["drives"]:
             where = "before %d" % reach[0]
         else:
             where = "after %d" % reach[0]
-        key = (tuple(sorted(kinds.items())), where)
-        entry = shapes.setdefault(key, {"members": [], "kinds": kinds,
-                                        "where": where})
-        entry["members"].append(part["members"])
-    rows = []
-    for entry in shapes.values():
-        shape = " + ".join("%s%s" % (name, " x%d" % n if n > 1 else "")
-                           for name, n in sorted(entry["kinds"].items()))
+        shape = " + ".join("%s%s" % (name, " x%d" % k if k > 1 else "")
+                           for name, k in sorted(entry["kinds"].items()))
+        # a lone lane beside a crowd sitting in the same place is the one
+        # wired differently - the crowd counted before any of it became a
+        # stage, or the odd one out would lose what it differs from
+        place = (entry["reach"], entry["drives"])
+        odd = len(entry["members"]) == 1 and any(
+            len(other["members"]) >= 3
+            and (other["reach"], other["drives"]) == place
+            for other in shapes.values() if other is not entry)
         rows.append({"shape": shape, "count": len(entry["members"]),
-                     "where": entry["where"],
-                     "example": entry["members"][0][0], "odd": False})
-    # a lone lane beside a crowd sitting in the same place is the one wired
-    # differently
-    crowd = Counter(r["where"] for r in rows if r["count"] >= 3)
-    for r in rows:
-        if r["count"] == 1 and crowd[r["where"]]:
-            r["odd"] = True
+                     "where": where, "example": entry["members"][0][0],
+                     "odd": odd})
     rows.sort(key=lambda r: (-r["count"], r["where"], r["shape"]))
     a.lanes = rows
     return a
+
+
+def _names(names):
+    """Instance names, with runs that differ only by index folded:
+    x_io_dq0 .. x_io_dq7, x_io_dqs0 -> x_io_dq[0:7], x_io_dqs0."""
+    runs = OrderedDict()
+    for name in names:
+        stem, idx = graph_mod._stem(name)
+        runs.setdefault(stem, []).append((idx, name))
+    out = []
+    for stem, members in runs.items():
+        idxs = [i for i, _n in members if i is not None]
+        if len(idxs) > 1 and len(idxs) == len(members):
+            out.append("%s[%s]" % (stem, graph_mod._ranges(idxs)))
+        else:
+            out.extend(n for _i, n in members)
+    return ", ".join(out)
 
 
 def render(a, title=""):
@@ -357,17 +439,23 @@ def render(a, title=""):
         out.append("hubs     : none - a small deck; the automatic layout "
                    "needs no stages")
         return "\n".join(out) + "\n"
-    why = {"sources": "the end the stimulus sources are on",
-           "deck order": "no stimulus source: the end written first",
+    if a.bias_nets:
+        out.append("bias     : %d net(s) held by a DC source (supply, tied-off "
+                   "pin), not counted as signal" % a.bias_nets)
+    why = {"sources": "the end the PWL/PULSE/... sources are on",
+           "deck order": "no PWL/PULSE/... source at the top level: the "
+                         "end written first; --tx sets it",
            "--tx": "given by --tx"}.get(a.direction, a.direction)
     out.append("stages   : %d, from the driver end (%s)"
                % (len(a.stages), why))
     for i, hubs in enumerate(a.stages, 1):
         note = "  <- %d pieces, stacked" % len(hubs) if len(hubs) > 1 else ""
+        if i in a.lane_stages:
+            note = "  <- %d repeated lane block(s), stacked" % len(hubs)
         kids = [k for h in hubs for k in a.branches.get(h, [])]
         if kids:
             note += "  (+ branch %s)" % ", ".join(kids)
-        out.append("  %d  %s%s" % (i, ", ".join(hubs), note))
+        out.append("  %d  %s%s" % (i, _names(hubs), note))
     if a.unstaged:
         out.append("  ?  %s  <- no path from the driver end"
                    % ", ".join(a.unstaged))

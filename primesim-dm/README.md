@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 268개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 272개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -871,20 +871,20 @@ primesim-dm graph /proj/sim/lpddr_write.sp --analyze
 ```
 
 ```
-stages   : 5, from the driver end (the end the stimulus sources are on)
-  1  X_RDL_TX
-  2  X_PKG_TX
-  3  X_BRD_G0, X_BRD_G1, X_BRD_G2  <- 3 pieces, stacked
-  4  X_PKG_RX
-  5  X_RDL_RX
-groups   : by the pieces of stage 3
+stages   : 7, from the driver end (the end the PWL/PULSE/... sources are on)
+  1  XTX_dq[0:15], XTX_ca[0:5]  <- 22 repeated lane block(s), stacked
+  2  X_RDL_TX
+  3  X_PKG_TX
+  4  X_BRD_G[0:2]  <- 3 pieces, stacked
+  5  X_PKG_RX
+  6  X_RDL_RX
+  7  XRX_dq[0:2,4:15], XRX_ca[0:5]  <- 21 repeated lane block(s), stacked
+groups   : by the pieces of stage 4
   X_BRD_G0                   8 lane(s)  dq
   X_BRD_G1                   8 lane(s)  dq
   X_BRD_G2                   6 lane(s)  ca
 lanes    : what hangs between and around the hubs
-  x22   V + io_tx                            before 1      e.g. V_dq0
-  x21   io_rx                                after 5       e.g. XRX_dq0
-  x1    R + io_rx                            after 5       e.g. R_dq3  <- differs from the others here
+  x1    R + io_rx                            after 6       e.g. R_dq3  <- differs from the others here
 ```
 
 **이름은 보지 않고 연결만 봅니다.** 인터페이스(LPDDR / NAND / HBM)나 블록 이름이 달라도 같은 방식으로 동작합니다.
@@ -892,13 +892,22 @@ lanes    : what hangs between and around the hubs
 | 찾는 것 | 방법 |
 |---|---|
 | 큰 블록(hub) | 신호 핀이 작은 소자들보다 훨씬 많은 소자 (하위 25% 소자 핀 수의 2배 이상, 최소 4) |
-| 단계 | 자극원(V/I)이 붙은 쪽 블록부터 블록끼리 몇 번 건너가는지 |
+| 단계 | 자극원이 붙은 쪽 블록부터 블록끼리 몇 번 건너가는지 |
+| 자극원 | **시간 파형이 있는** V/I 만: `PWL`, `PULSE`, `SIN`, `EXP`, `SFFM`, `AM`, `PAT`. DC V/I 는 자극원이 아님 |
+| IO 단계 | 비트마다 부른 IO 처럼 **같은 모양으로 반복되는 블록**이 사슬 맨 앞/맨 뒤 블록에만 붙어 있으면 그 묶음이 한 단계 (`repeated lane block(s)`) |
 | 쪼개진 블록 | 같은 단계에 놓인 블록들 (보드가 byte0/byte1/CA 로 나뉜 경우) — `stacked` |
 | 1P4P | 끝에서 여러 die 로 갈라지면 마지막 단계에 쌓임 |
 | fly-by / multi-rank | 사슬 중간에서 막다른 die 는 그 rank 의 `branch` |
 | 레인 모양 | 블록을 떼어 낸 나머지 조각을 구성으로 묶음. 혼자만 다른 레인은 `differs` 표시 |
 
-R/C/L 만 3개 이상 물린 net(VTT 등 종단 전원)은 신호로 보지 않습니다.
+신호로 보지 않는 net (전원망이 신호 사슬에 끼어들지 않게):
+- **DC V/I 가 붙은 net** — 전원, PDN, 신호 모델 power port 의 V termination, 묶어 둔 control 핀.
+  그 net 만 빠지고 블록 자체는 남습니다. 헤더 `bias : N net(s)` 가 그 수입니다.
+- R/C/L 만 3개 이상 물린 net (VTT 등 종단 전원)
+
+덱 맨 위에 PWL 같은 자극원이 없으면 (READ 에서 드라이버가 메모리 패키지 안에 있는 경우 등)
+**덱에 먼저 적힌 끝**을 1단계로 잡습니다. 방향을 바꾸려면 `--tx` 로 지정하세요.
+단계의 순서는 방향과 상관없이 같고, 앞뒤만 뒤집힙니다.
 
 틀리게 짚었으면 고칠 수 있습니다:
 
@@ -982,7 +991,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 268개
+tests/           unittest (표준 라이브러리), 272개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
