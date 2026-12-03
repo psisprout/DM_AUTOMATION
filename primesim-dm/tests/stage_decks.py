@@ -274,3 +274,26 @@ def lp5x_write_pi():
     for s in sigs:
         lines.append("x_rcv_%s mdie_%s vddq 0 rcv" % (s, s))
     return "\n".join(lines) + "\n"
+
+
+def nand_1p2p_read():
+    """NAND 1P2P read: two package models on the same balls.
+
+    The board model and the package models of die 1 and die 2 all sit on
+    the ball nets; die 1's package goes on to its IO, die 2's ends in caps.
+    The board has as many pins as a package model, but it is the trunk.
+    """
+    sigs = ["dq%d" % i for i in range(8)] + ["dqsn0", "dqsp0"]
+    j = lambda pre: " ".join(pre + s for s in sigs)
+    lines = ["x_io_%s rcv1pad_%s vccq 0 io_rcv" % (s, s) for s in sigs]
+    lines.append("x_mempkg_rcv1 %s %s mempkg_rcv" % (j("rcv1ball_"),
+                                                     j("rcv1pad_")))
+    lines.append("x_mempkg_rcv2 %s %s mempkg_rcv" % (j("rcv1ball_"),
+                                                     j("rcv2pad_")))
+    lines += ["crcv2pad_%s rcv2pad_%s 0 1p" % (s, s) for s in sigs]
+    lines.append("x_brd_model %s %s brd" % (j("rcv1ball_"), j("bga_")))
+    lines.append("x_pkg_sig %s %s pkg" % (j("bga_"), j("bump_")))
+    lines.append("x_socrdl %s %s rdl" % (j("bump_"), j("soc_")))
+    lines += ["x_soc_%s soc_%s vccq 0 soc_rx" % (s, s) for s in sigs]
+    lines.append("vccq vccq 0 DC 1.2")
+    return "\n".join(lines) + "\n"

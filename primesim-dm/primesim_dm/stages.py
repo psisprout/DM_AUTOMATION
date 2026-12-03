@@ -348,10 +348,29 @@ def analyze(deck, rails=graph_mod.DEFAULT_RAILS, hub=(), not_hub=(), tx=()):
     def alike_hubs(x, y):
         return kind_of(x) == kind_of(y) or len(els[x]) == len(els[y])
 
+    def beyond(h, on):
+        """How many hubs lie past h, away from the net the hubs ``on``
+        share: the trunk of a bus leads on, the drops end soon."""
+        seen, todo = set([h]), [h]
+        while todo:
+            x = todo.pop()
+            for y in adj[x]:
+                if y not in seen and y not in on:
+                    seen.add(y)
+                    todo.append(y)
+        return len(seen) - 1
+
     for n, users in net_els.items():
         on = [h for h in users if h in stage]
         if len(on) < 3:
             continue
+        # the block the bus runs on through is not one of its drops, even
+        # when it has as many pins as they do (the board beside two NAND
+        # package models)
+        far = dict((h, beyond(h, set(on))) for h in on)
+        top = max(far.values())
+        if top and [far[h] for h in on].count(top) == 1:
+            on = [h for h in on if far[h] != top]
         for h in on:
             peers = [x for x in on if x != h and alike_hubs(h, x)]
             if peers:

@@ -209,6 +209,14 @@ class TestSupplies(Harness):
         text = stages.explain(deck.read([path]), ["^x_die0$"])
         self.assertNotIn("driver supply", text)
 
+    def test_packages_on_one_ball_stack_and_the_board_does_not(self):
+        for tx in (["^x_io_"], ["^x_soc_"]):
+            a = self.analyze("nand_1p2p_read", tx=tx)
+            hubs = self.hubs_only(a)
+            self.assertIn(["x_mempkg_rcv1", "x_mempkg_rcv2"], hubs)
+            self.assertIn(["x_brd_model"], hubs)
+            self.assertEqual(a.branches, {})
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",
