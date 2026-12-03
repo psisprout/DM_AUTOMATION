@@ -152,9 +152,12 @@ def _analyze(dk, args):
     """graph --analyze: the stages the picture would be laid out by."""
     rails = () if args.no_rails else (
         list(graph_mod.DEFAULT_RAILS) + (args.rail or []))
-    a = stages_mod.analyze(dk, rails=rails, hub=args.hub or [],
-                           not_hub=args.not_hub or [], tx=args.tx or [])
-    text = stages_mod.render(a, title=os.path.basename(args.deck[0]))
+    if args.explain:
+        text = stages_mod.explain(dk, args.explain, rails=rails)
+    else:
+        a = stages_mod.analyze(dk, rails=rails, hub=args.hub or [],
+                               not_hub=args.not_hub or [], tx=args.tx or [])
+        text = stages_mod.render(a, title=os.path.basename(args.deck[0]))
     if args.output:
         with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
@@ -441,6 +444,11 @@ def build_parser():
     s.add_argument("--not-hub", action="append", metavar="REGEX",
                    help="--analyze: never count matching instances as big "
                         "blocks (repeatable)")
+    s.add_argument("--explain", action="append", metavar="REGEX",
+                   help="--analyze: instead of the stages, list each port "
+                        "of the matching instances - its net, whether that "
+                        "net counts as signal and why not, and what else is "
+                        "on it (repeatable)")
     s.add_argument("--tx", action="append", metavar="REGEX",
                    help="--analyze: the driver end - a block, or a driver "
                         "hanging off one (repeatable)")

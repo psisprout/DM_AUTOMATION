@@ -134,6 +134,22 @@ class TestSupplies(Harness):
         self.assertIn("x_drv_dq0", a.stages[0])
         self.assertIn("x_io_dq0", a.stages[-1])
 
+    def test_explain_says_why_a_net_is_not_signal(self):
+        path = os.path.join(self.dir, "n.sp")
+        with open(path, "w") as fh:
+            fh.write(stage_decks.nand_read_pdn())
+        text = stages.explain(deck.read([path]), ["^x_io_dq0$"])
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("x_io_dq0  (io_rcv)"))
+        self.assertIn("die_dq0", lines[1])
+        self.assertIn("signal", lines[1])
+        self.assertIn("x_socrdl", lines[1])
+        self.assertIn("bias: DC source vin_cnt_dq0", lines[3])
+        self.assertIn("bias: DC source vpad_ip", lines[4])
+        self.assertIn("+4", lines[4])                 # long lists are cut
+        self.assertIn("no instance matches",
+                      stages.explain(deck.read([path]), ["^nope$"]))
+
     def test_waveforms(self):
         lines = ["V1 a 0 PWL(0 0 1n 1.2)", "V2 b 0 DC 1.2", "V3 c 0 1.1",
                  "V4 d 0 pwl file='x.pwl'", "V5 e 0 PULSE 0 1 0 1p",

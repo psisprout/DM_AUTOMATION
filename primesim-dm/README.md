@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 272개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 273개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -916,6 +916,18 @@ lanes    : what hangs between and around the hubs
 | `--hub REGEX` | 이 인스턴스(이름 또는 subckt)를 큰 블록으로 |
 | `--not-hub REGEX` | 큰 블록에서 제외 |
 | `--tx REGEX` | 드라이버 쪽 끝 (블록, 또는 거기 붙은 드라이버). 자극원이 없는 덱에서 방향을 정할 때 |
+| `--explain REGEX` | 단계 대신, 맞는 인스턴스의 **포트마다 net, 그 net 이 신호로 세어지는지(아니면 왜: DC 소스 / rail / 종단 전원), 그 net 에 또 무엇이 붙었는지**를 보여 줌. 두 블록이 왜 이웃으로(또는 아니게) 나왔는지 볼 때 |
+
+```bash
+primesim-dm graph deck.sp --analyze --explain '^x_io_dq0$'
+```
+```
+x_io_dq0  (io_rcv)  deck.sp:1
+  port 0   die_dq0      signal                        x_socrdl
+  port 1   out_dq0      signal                        (nothing else)
+  port 2   cnt_dq0      bias: DC source vin_cnt_dq0   vin_cnt_dq0
+  port 3   pad_vccq     bias: DC source vpad_ip       x_io_dq1, x_io_dq2, ... +4
+```
 
 ### 덱이 클 때
 
@@ -991,7 +1003,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 272개
+tests/           unittest (표준 라이브러리), 273개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

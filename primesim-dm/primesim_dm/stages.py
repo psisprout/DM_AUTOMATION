@@ -94,15 +94,31 @@ def _signal_nets(deck, rails):
     # a net a DC source holds is a supply or a bias - a power port held by a
     # V, a control pin tied off - not a wire a signal travels: counting it
     # joins every block that shares the supply into the signal chain
-    bias = set()
+    bias = OrderedDict()                # net -> the DC sources on it
     for el in deck.elements:
         if el.kind in SOURCE_KINDS and not is_stimulus(el):
-            bias.update(n for n in el.nodes if n not in ground)
+            for n in el.nodes:
+                if n not in ground:
+                    bias.setdefault(n, []).append(el.name)
+
+    def why_not(net):
+        """'' for a signal net, else why it is not counted as one."""
+        if net in ground:
+            return "ground"
+        if net in deck.globals:
+            return "global"
+        if net in bias:
+            return "bias: DC source %s" % ", ".join(bias[net][:3])
+        if net in term:
+            return "termination supply (only R/C/L on it)"
+        if is_rail(net):
+            return "rail (by name)"
+        return ""
 
     def signal(net):
-        return not (net in ground or net in deck.globals or net in term
-                    or net in bias or is_rail(net))
+        return not why_not(net)
     signal.bias = bias
+    signal.why_not = why_not
     return signal
 
 
@@ -426,6 +442,36 @@ def _names(names):
         else:
             out.extend(n for _i, n in members)
     return ", ".join(out)
+
+
+def explain(deck, patterns, rails=graph_mod.DEFAULT_RAILS, limit=6):
+    """Each port of the matching instances: its net, whether that net
+    counts as signal (and if not, why), and what else sits on it.
+
+    For finding out why two blocks came out neighbours, or not: a stage is
+    only as right as the nets the blocks share.
+    """
+    signal = _signal_nets(deck, rails)
+    out = []
+    for el in deck.elements:
+        if not _matches(patterns, el.name, el):
+            continue
+        sub = el.subckt if el.kind == "X" else el.kind
+        out.append("%s  (%s)  %s" % (el.name, sub, el.where()))
+        for i, net in enumerate(el.nodes):
+            others = []
+            for other, _idx in deck.net_users.get(net, []):
+                if other is not el and other.name not in others:
+                    others.append(other.name)
+            more = len(others) - limit
+            shown = ", ".join(others[:limit]) + (", +%d" % more
+                                                 if more > 0 else "")
+            why = signal.why_not(net) or "signal"
+            out.append("  port %-3d %-24s %-34s %s"
+                       % (i, net, why, shown or "(nothing else)"))
+    if not out:
+        return "no instance matches %s\n" % ", ".join(patterns)
+    return "\n".join(out) + "\n"
 
 
 def render(a, title=""):
