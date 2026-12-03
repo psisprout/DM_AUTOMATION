@@ -45,7 +45,7 @@ class TestTermGui(unittest.TestCase):
     def test_taken_names_and_defaults(self):
         m = self.model()
         self.assertIn("rterm_1", m["taken"])
-        self.assertEqual(m["defaults"], {"C": "0.001p", "R": "1T"})
+        self.assertEqual(m["defaults"], {"C": "0.001p", "R": "1T", "V": "0"})
         self.assertEqual(m["deck"], self.deck)
 
     def test_page_is_whole_and_safe(self):
@@ -91,6 +91,18 @@ class TestTermGui(unittest.TestCase):
         self.assertIn("$ XIO_1 port 1 (d.sp:3)", lines[0])
         self.assertIn("*--- XIO_1  (2 node(s))", text)
         self.assertEqual(termgui.inc_text(m, {})[1], 0)
+
+    def test_voltage_source(self):
+        m = self.model()
+        idx = dict((inst["name"], i) for i, inst in enumerate(m["instances"]))
+        terms = {(idx["XIO_0"], "mid0"): {"kind": "V", "value": "0.6",
+                                          "to": "0"},
+                 (idx["XIO_0"], "zz_first"): {"kind": "V", "value": "0",
+                                              "to": "0"}}
+        text, count = termgui.inc_text(m, terms)
+        lines = [l.split()[:4] for l in text.splitlines() if l[:1] == "V"]
+        self.assertEqual(lines, [["Vterm_1", "zz_first", "0", "0"],
+                                 ["Vterm_2", "mid0", "0", "0.6"]])
 
     def test_search_rules_match_the_channel_tool(self):
         m, _ = termgui.name_matcher("DQ1*")

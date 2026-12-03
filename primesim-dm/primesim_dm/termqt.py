@@ -21,8 +21,7 @@ import sys
 from . import termgui
 from .qtcompat import QtCore, QtGui, QtWidgets, exec_
 
-C_COLOUR = "#1f7a4d"
-R_COLOUR = "#9a4a12"
+COLOURS = {"C": "#1f7a4d", "R": "#9a4a12", "V": "#5b3fa0"}
 NODE = 1        # item data: a node, (instance index, net)
 INST = 2        # item data: an instance, its index
 
@@ -124,8 +123,8 @@ class TermWindow(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("type"))
         self.kind = QtWidgets.QComboBox()
-        self.kind.addItem("C capacitor", "C")
-        self.kind.addItem("R resistor", "R")
+        for key, label in termgui.KINDS:
+            self.kind.addItem(label, key)
         self.kind.currentIndexChanged.connect(self._on_kind)
         row.addWidget(self.kind)
         row.addWidget(QtWidgets.QLabel("value"))
@@ -323,12 +322,11 @@ class TermWindow(QtWidgets.QMainWindow):
 
     # ---- assigning --------------------------------------------------------
     def _on_kind(self, _index=None):
-        # a value still at the other kind's default follows the switch; one
+        # a value still at another kind's default follows the switch; one
         # somebody typed is theirs to keep
         kind = self.kind.currentData()
-        other = "R" if kind == "C" else "C"
         text = self.value.text().strip()
-        if not text or text == self.data["defaults"][other]:
+        if not text or text in self.data["defaults"].values():
             self.value.setText(self.data["defaults"][kind])
 
     def apply(self):
@@ -365,7 +363,7 @@ class TermWindow(QtWidgets.QMainWindow):
                     text += " → %s" % t["to"]
                 item.setText(2, text)
                 item.setForeground(2, QtGui.QBrush(QtGui.QColor(
-                    C_COLOUR if t["kind"] == "C" else R_COLOUR)))
+                    COLOURS[t["kind"]])))
             else:
                 item.setText(2, "—")
                 item.setForeground(2, QtGui.QBrush())
@@ -405,7 +403,7 @@ class TermWindow(QtWidgets.QMainWindow):
                      for i, inst in enumerate(self.data["instances"]))
         for name, net, kind, value, to in rows:
             key = (index.get(name), net)
-            if key in self.items and kind in ("C", "R"):
+            if key in self.items and kind in self.data["defaults"]:
                 self.terms[key] = {"kind": kind, "value": value, "to": to}
 
     # ---- saving -----------------------------------------------------------

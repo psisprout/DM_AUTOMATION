@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 266개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 268개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -501,11 +501,12 @@ primesim-dm terminate /proj/sim/deck.sp --gui -o /proj/sim/term.inc   # Save 위
 
   검색 규칙: `DQ*` 같은 glob(쉼표·공백으로 여러 개, 이름 전체와 비교), `re:<정규식>` 또는 `/<정규식>/`.
   인스턴스 이름이 맞으면 그 노드 전부가 걸립니다.
-- **달기:** 종류(C / R), 값, 돌아갈 노드를 정하고 `Apply to selected` (값 칸에서 Enter). 다른 것을 골라
+- **달기:** 종류(C 커패시터 / R 저항 / V 전압원), 값, 돌아갈 노드를 정하고 `Apply to selected` (값 칸에서 Enter). 다른 것을 골라
   다른 값으로 또 적용할 수 있습니다. 빼려면 `Remove` (Delete).
 - **오른쪽:** 만들어질 `.inc` 가 바로 보입니다. `Save .inc` (Ctrl+S) 는 `-o` 로 준 곳, 없으면 **덱 옆**
   `<덱이름>.term.inc` 를 제안합니다. 이미 있는 파일은 묻고 덮어씁니다. `Copy` 는 클립보드로.
-- 기본값은 C `0.001p` (R 로 바꾸면 `1T`). 덱에 이미 있는 이름(`Rterm_1` 등)은 건너뜁니다.
+- 기본값은 C `0.001p`, R `1T`, V `0` (종류를 바꾸면 값이 따라 바뀌고, 직접 친 값은 유지).
+  이름은 `Cterm_` / `Rterm_` / `Vterm_` 로 따로 번호를 매기고, 덱에 이미 있는 이름(`Rterm_1` 등)은 건너뜁니다.
 - 지정한 내용은 덱별로 기억해서, 창을 닫았다 다시 열어도 이어서 할 수 있습니다.
 - `--keep-net` / `--exclude` 로 뺀 노드는 목록에도 나오지 않습니다.
 
@@ -981,7 +982,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 266개
+tests/           unittest (표준 라이브러리), 268개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

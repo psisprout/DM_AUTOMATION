@@ -142,6 +142,23 @@ class TestTermWindow(unittest.TestCase):
                                 ["Rterm_2", "ball_dq1", "0", "50"]])
         self.assertIn("Rterm_1", w.preview.toPlainText())
 
+    def test_voltage_source(self):
+        w = self.window()
+        w.kind.setCurrentIndex([w.kind.itemData(i) for i in
+                                range(w.kind.count())].index("V"))
+        self.assertEqual(w.value.text(), "0")       # followed the switch
+        w.value.setText("0.6")
+        w.items[(0, "odt0")].setSelected(True)
+        w.apply()
+        self.assertEqual(w.items[(0, "odt0")].text(2), "V 0.6")
+        self.assertIn("Vterm_1", w.preview.toPlainText())
+        # typed by hand: switching kind keeps it
+        w.kind.setCurrentIndex(0)
+        self.assertEqual(w.value.text(), "0.6")
+        w.close()
+        again = self.window()
+        self.assertEqual(again.items[(0, "odt0")].text(2), "V 0.6")
+
     def test_work_comes_back_when_reopened(self):
         w = self.window()
         w.items[(1, "odt1")].setSelected(True)

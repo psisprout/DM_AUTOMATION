@@ -26,7 +26,10 @@ import json
 import os
 import re
 
-DEFAULTS = {"C": "0.001p", "R": "1T"}
+# what each kind of termination is and its value when none is typed: a
+# capacitor and a resistor load the node, a voltage source holds it
+KINDS = (("C", "C capacitor"), ("R", "R resistor"), ("V", "V voltage source"))
+DEFAULTS = {"C": "0.001p", "R": "1T", "V": "0"}
 
 
 def model(deck, floating, source=""):
@@ -84,11 +87,11 @@ def name_matcher(pattern):
 def inc_text(data, terms, stamp="", how="picked by hand"):
     """The .inc for the nodes given a termination.
 
-    ``terms`` maps ``(instance index, net)`` to ``{"kind": "C"|"R",
+    ``terms`` maps ``(instance index, net)`` to ``{"kind": "C"|"R"|"V",
     "value": ..., "to": ...}``.  The same lines ``terminate`` writes:
     grouped under each instance in deck order, then by port, each saying
-    where it came from; names skip what the deck already uses, R and C
-    counted apart.  Returns ``(text, count)``.
+    where it came from; names skip what the deck already uses, each kind
+    (Cterm_, Rterm_, Vterm_) counted apart.  Returns ``(text, count)``.
     """
     rule = "*" + "=" * 74
     picked = []
@@ -111,7 +114,7 @@ def inc_text(data, terms, stamp="", how="picked by hand"):
         out.append("* nothing terminated yet")
         return "\n".join(out) + "\n", 0
     taken = set(data["taken"])
-    nxt = {"C": 0, "R": 0}
+    nxt = dict((k, 0) for k, _label in KINDS)
     group = None
     for i, inst, node, t in picked:
         if i != group:
@@ -148,14 +151,15 @@ CSS = r"""
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --fg: #1b2431; --muted: #5c6b80;
   --line: #dde3ea; --hover: #eef3f9; --sel: #dcebff; --selbar: #2f6fb5;
-  --hit: #fff3c4; --c: #1f7a4d; --r: #9a4a12; --inst: #f0f3f7;
+  --hit: #fff3c4; --c: #1f7a4d; --r: #9a4a12; --v: #5b3fa0; --inst: #f0f3f7;
   --code: #f3f5f8;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #12161c; --panel: #171d25; --fg: #e2e8f0; --muted: #93a3b8;
     --line: #2b3541; --hover: #1e2732; --sel: #24405e; --selbar: #8fb4d9;
-    --hit: #4a3f16; --c: #6fd39f; --r: #f0a46a; --inst: #1b222c;
+    --hit: #4a3f16; --c: #6fd39f; --r: #f0a46a; --v: #b9a2f0;
+    --inst: #1b222c;
     --code: #10151b;
   }
 }
@@ -209,6 +213,7 @@ main { flex: 1; display: flex; min-height: 0;
   monospace; font-size: 12px; min-width: 120px; text-align: right; }
 .row .term.C { color: var(--c); }
 .row .term.R { color: var(--r); }
+.row .term.V { color: var(--v); }
 .row .term.none { color: var(--muted); }
 .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--selbar); }
 .row.hit .net, .row.inst.hit .name { background: var(--hit);
@@ -251,6 +256,7 @@ PAGE = """<!DOCTYPE html>
   <label>type <select id="kind">
     <option value="C">C capacitor</option>
     <option value="R">R resistor</option>
+    <option value="V">V voltage source</option>
   </select></label>
   <label>value <input id="value" type="text"></label>
   <label>to <input id="to" type="text" value="0"></label>
@@ -524,11 +530,12 @@ JS = r"""
   // ---- assigning --------------------------------------------------------
   value.value = T.defaults.C;
   kind.onchange = function () {
-    // a value still at the other kind's default follows the switch; one
+    // a value still at another kind's default follows the switch; one
     // somebody typed is theirs to keep
-    var other = kind.value === 'C' ? 'R' : 'C';
-    if (!value.value.trim() || value.value.trim() === T.defaults[other])
-      value.value = T.defaults[kind.value];
+    var v = value.value.trim();
+    var isDefault = !v || Object.keys(T.defaults).some(function (k) {
+      return T.defaults[k] === v; });
+    if (isDefault) value.value = T.defaults[kind.value];
   };
 
   function apply() {
@@ -591,7 +598,7 @@ JS = r"""
       out.push('* nothing terminated yet');
       return { text: out.join('\n') + '\n', count: 0 };
     }
-    var taken = {}, next = { C: 0, R: 0 }, group = null;
+    var taken = {}, next = { C: 0, R: 0, V: 0 }, group = null;
     T.taken.forEach(function (n) { taken[n] = true; });
     picked.forEach(function (n) {
       var inst = insts[n.inst], t = terms[n.id];
