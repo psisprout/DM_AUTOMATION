@@ -293,6 +293,42 @@ class TestView(unittest.TestCase):
         self.assertIn('"lane":"ca0"', page)
         self.assertNotIn("http", page)
 
+    def test_vtf(self):
+        f = [1e6, 1e9]
+        thru = [[[0j, 1 + 0j], [1 + 0j, 0j]] for _ in f]
+        pmap = [{"port": 1, "lane": "a", "role": "IN"},
+                {"port": 2, "lane": "a", "role": "OUT"}]
+
+        def run(ron, **kw):
+            rows, _s = fdview_mod.metrics(f, thru, pmap)
+            fdview_mod.vtf(f, thru, 50.0, pmap, rows, ron, **kw)
+            return rows[0]["vtf"]
+        # an ideal line, open at the far end: the full source voltage
+        self.assertAlmostEqual(run(50)[0], 0.0, places=6)
+        # matched: half, or 0 dB counted against Vs / 2
+        self.assertAlmostEqual(run(50, odt=50)[0], -6.0206, places=3)
+        self.assertAlmostEqual(run(50, odt=50, ref="2vs")[0], 0.0, places=6)
+        # a lossless line at DC is a divider: 100 / (25 + 100)
+        self.assertAlmostEqual(run(25, odt=100)[0], 20 * __import__(
+            "math").log10(0.8), places=6)
+        # the die C pulls the far end down at high frequency
+        v = run(50, odt=50, cdie=10e-12)
+        self.assertLess(v[1], v[0] - 3)
+
+    def test_vtf_crosstalk(self):
+        # lane b's IN couples 0.1 into lane a's OUT
+        m = [[0j] * 4 for _ in range(4)]
+        m[1][0] = m[0][1] = m[3][2] = m[2][3] = 1 + 0j
+        m[1][2] = m[2][1] = 0.1 + 0j
+        pmap = [{"port": 1, "lane": "a", "role": "IN"},
+                {"port": 2, "lane": "a", "role": "OUT"},
+                {"port": 3, "lane": "b", "role": "IN"},
+                {"port": 4, "lane": "b", "role": "OUT"}]
+        rows, _s = fdview_mod.metrics([1e9], [m], pmap)
+        fdview_mod.vtf([1e9], [m], 50.0, pmap, rows, 50, odt=50)
+        self.assertLess(rows[0]["vtfx"][0], rows[0]["vtf"][0] - 15)
+        self.assertGreater(rows[0]["vtfx"][0], -60)
+
     def test_two_port_column_order(self):
         m = [[0.1, 0.2], [0.5, 0.3]]                      # S21 = 0.5
         path = self.snp("t.s2p", 2, [(1, [[complex(v) for v in r]
@@ -377,6 +413,31 @@ class TestCli(Base):
         self.assertTrue(os.path.isfile(page))
         self.assertIn("ca0", out)
         self.assertIn("-3.10", out)                       # IL of 0.7
+
+    def test_fdview_vtf(self):
+        self.run_cli("--in", "die_ca0", "--out", "mdie_ca0")
+        snp = os.path.join(self.dir, "w_fd.s2p")
+        with open(snp, "w") as fh:
+            fh.write("# GHz S MA R 50\n")
+            for f in (1, 5, 10):
+                fh.write("%d 0.1 0 0.7 -90 0.7 -90 0.1 0\n" % f)
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["fdview", snp, "--ron", "40", "--odt", "60",
+                             "--cdie", "0.5p", "--at", "5g"])
+        self.assertEqual(code, 0)
+        self.assertIn("VTF(dB)", out.getvalue())
+        self.assertIn("Ron 40 ohm", out.getvalue())
+        with open(os.path.join(self.dir, "w_fd.html")) as fh:
+            self.assertIn('"vtf":[', fh.read())
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(cli.main(["fdview", snp, "--odt", "60"]), 0)
+        self.assertIn("--ron", err.getvalue())
+
+    def test_ends_left_with_models_are_noted(self):
+        code, out = self.run_cli("--in", "die_ca0", "--out", "mdie_ca0")
+        self.assertIn("lane end(s) with no port keep their IO models", out)
 
     def test_fdview_needs_a_map(self):
         path = os.path.join(self.dir, "lonely.s2p")

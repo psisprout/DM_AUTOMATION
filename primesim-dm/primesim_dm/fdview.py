@@ -11,6 +11,15 @@ says which lane each port is and whether it is the IN (driver) or OUT
   that is the far-end crosstalk; a read with drivers at both ends mixes in
   the near end the way the receiver sees it.
 
+With the drive and the load given (``--ron``, ``--odt`` and the pad / die
+capacitances) it adds the voltage transfer function, worked out from the
+same S-parameters - no second run:
+
+* VTF    - V(OUT) / Vs of the lane: a source Vs behind Ron (and the pad C)
+  at its IN, the ODT R || C at every OUT, every other IN held by Ron
+* VTF XT - power sum, at the lane's OUT, of what every other lane's
+  source puts there, over Vs
+
 All in dB.  The page is one file with everything in it - no network, no
 plotting library - so it opens from a shared folder the same as the guide.
 Standard library only.
@@ -126,6 +135,111 @@ def metrics(freqs, S, ports):
     return out, single
 
 
+def _shunt(r, c, w):
+    """R || C as an impedance at angular frequency ``w``; None is open."""
+    y = 0j
+    if r:
+        y += 1.0 / r
+    if c:
+        y += 1j * w * c
+    return None if y == 0 else 1.0 / y
+
+
+def _gamma(z, z0):
+    return 1.0 if z is None else (z - z0) / (z + z0)
+
+
+def _solve(a, b):
+    """``x`` of ``a x = b``, ``b`` a list of columns; complex Gaussian
+    elimination with partial pivoting (numpy when it is there)."""
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        x = np.linalg.solve(np.array(a), np.array(b).T)
+        return x.T.tolist()
+    n, m = len(a), len(b)
+    w = [list(a[i]) + [b[k][i] for k in range(m)] for i in range(n)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(w[r][col]))
+        w[col], w[piv] = w[piv], w[col]
+        d = w[col][col]
+        if d == 0:
+            raise ZeroDivisionError("singular")
+        row = w[col]
+        for r in range(n):
+            if r != col and w[r][col] != 0:
+                k = w[r][col] / d
+                wr = w[r]
+                for c in range(col, n + m):
+                    wr[c] -= k * row[c]
+    return [[w[i][n + k] / w[i][i] for i in range(n)] for k in range(m)]
+
+
+VTF_REFS = ("vs", "2vs", "dc")
+
+
+def vtf(freqs, S, z0, ports, rows, ron, odt=None, cpad=None, cdie=None,
+        ref="vs"):
+    """Add ``vtf`` and ``vtfx`` (dB) to each of ``rows`` from
+    :func:`metrics`.
+
+    The network is closed the way the bus runs: each IN port behind Ron
+    (with ``cpad`` from it to ground), each OUT port loaded by ``odt`` ||
+    ``cdie`` (either may be None: no ODT is open).  One lane's source at a
+    time drives 1 V; the voltage at every OUT port is read from the waves:
+    ``a = (I - G S)^-1 c``, ``V = sqrt(z0) (a + S a)``.
+
+    ``ref`` scales it: ``vs`` V(OUT)/Vs, ``2vs`` 2 V(OUT)/Vs (0 dB for a
+    matched lossless line), ``dc`` each curve over its own first point.
+    """
+    if ref not in VTF_REFS:
+        raise ValueError("ref is one of %s" % ", ".join(VTF_REFS))
+    n = len(S[0])
+    role = {}
+    for p in ports:
+        role[p["port"] - 1] = p["role"]
+    srcs = [r["in"] - 1 for r in rows]
+    rt = math.sqrt(z0)
+    curves = [([], []) for _ in rows]
+    for fi, f in enumerate(freqs):
+        w = 2 * math.pi * f
+        zs = _shunt(ron, cpad, w)                 # Thevenin of Ron || Cpad
+        es = 1.0 if not cpad else 1.0 / (1 + 1j * w * cpad * ron)
+        zl = _shunt(odt, cdie, w)
+        g = [_gamma(zs if role.get(k) == "IN" else zl, z0) for k in range(n)]
+        mat = S[fi]
+        a = [[(1.0 if i == j else 0j) - g[i] * mat[i][j] for j in range(n)]
+             for i in range(n)]
+        cols = []
+        for i in srcs:
+            c = [0j] * n
+            c[i] = es * rt / (z0 + zs)
+            cols.append(c)
+        waves = _solve(a, cols)
+        volts = []
+        for av in waves:
+            volts.append([rt * (av[k] + sum(mat[k][j] * av[j]
+                                             for j in range(n)))
+                          for k in range(n)])
+        for li, r in enumerate(rows):
+            o = r["out"] - 1
+            v = abs(volts[li][o])
+            x = sum(abs(volts[aj][o]) ** 2 for aj in range(len(rows))
+                    if aj != li)
+            curves[li][0].append(v)
+            curves[li][1].append(math.sqrt(x))
+    for li, r in enumerate(rows):
+        main, xt = curves[li]
+        scale = 2.0 if ref == "2vs" else 1.0
+        if ref == "dc":
+            scale = 1.0 / main[0] if main[0] > 0 else 1.0
+        r["vtf"] = [_db(v * scale) for v in main]
+        r["vtfx"] = [_db(v * scale) if v > 0 else -300.0 for v in xt]
+    return rows
+
+
 def at(freqs, values, f):
     """The value at frequency ``f``, linear in log f between points."""
     if f <= freqs[0]:
@@ -139,11 +253,17 @@ def at(freqs, values, f):
 
 
 def summary(freqs, rows, f):
-    lines = ["lane        IL(dB)   RL(dB)  PSXT(dB)   @ %s" % _fmt_hz(f)]
+    has = bool(rows) and "vtf" in rows[0]
+    lines = ["lane        IL(dB)   RL(dB)  PSXT(dB)%s   @ %s"
+             % ("   VTF(dB)  VTFXT(dB)" if has else "", _fmt_hz(f))]
     for r in rows:
-        lines.append("%-10s %8.2f %8.2f %9.2f" % (
+        line = "%-10s %8.2f %8.2f %9.2f" % (
             r["lane"], at(freqs, r["il"], f), at(freqs, r["rl"], f),
-            at(freqs, r["psxt"], f)))
+            at(freqs, r["psxt"], f))
+        if has:
+            line += " %9.2f %10.2f" % (at(freqs, r["vtf"], f),
+                                       at(freqs, r["vtfx"], f))
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -159,8 +279,8 @@ def _fmt_hz(f):
     return "%g Hz" % f
 
 
-def render(freqs, rows, single, title, note=""):
-    data = {"f": freqs, "lanes": rows, "single": single}
+def render(freqs, rows, single, title, note="", vtf_note=""):
+    data = {"f": freqs, "lanes": rows, "single": single, "vtf": vtf_note}
     return PAGE % {"title": html.escape(title), "note": html.escape(note),
                    "data": json.dumps(data, separators=(",", ":"))
                    .replace("</", "<\\/")}
@@ -184,7 +304,7 @@ def load_map(snp, map_path=None):
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<title>%(title)s - IL / RL / PSXT</title>
+<title>%(title)s - frequency domain</title>
 <style>
 body{margin:0;font:13px system-ui,sans-serif;color:#1b2431;background:#fafafa;display:flex;height:100vh}
 #side{width:330px;border-right:1px solid #ddd;padding:10px;overflow:auto;background:#fff}
@@ -220,6 +340,7 @@ const D=%(data)s;
 const C=["#1f77b4","#d62728","#2ca02c","#9467bd","#ff7f0e","#17becf","#8c564b","#e377c2","#7f7f7f","#bcbd22"];
 const on=new Set(D.lanes.map(l=>l.lane));
 const K=[["il","Insertion loss  |S(OUT,IN)|"],["rl","Return loss  |S(IN,IN)|"],["psxt","Power-sum crosstalk at OUT"]];
+if(D.lanes.length&&D.lanes[0].vtf){K.push(["vtf","VTF  "+D.vtf]);K.push(["vtfx","VTF crosstalk, power sum at OUT  "+D.vtf])}
 let W=900;const H=260,L=56,R=12,T=24,B=30;
 const lf=D.f.map(Math.log10),x0=lf[0],x1=lf[lf.length-1];
 let mark=null;
@@ -250,8 +371,8 @@ function plot(key,title){
  return s+"</svg>"}
 function val(arr,f){const v=Math.log10(f);if(v<=lf[0])return arr[0];for(let k=1;k<lf.length;k++)if(lf[k]>=v){const t=(v-lf[k-1])/((lf[k]-lf[k-1])||1);return arr[k-1]+t*(arr[k]-arr[k-1])}return arr[arr.length-1]}
 function table(){if(!mark){document.getElementById("tab").innerHTML="";return}
- let h=`<tr><th>lane @ ${hz(mark)}</th><th>IN net</th><th>OUT net</th><th>IL</th><th>RL</th><th>PSXT</th></tr>`;
- D.lanes.filter(l=>on.has(l.lane)).forEach(l=>{h+=`<tr><td>${l.lane}</td><td>${l.in_net}</td><td>${l.out_net}</td><td>${val(l.il,mark).toFixed(2)}</td><td>${val(l.rl,mark).toFixed(2)}</td><td>${val(l.psxt,mark).toFixed(2)}</td></tr>`});
+ let h=`<tr><th>lane @ ${hz(mark)}</th><th>IN net</th><th>OUT net</th>${K.map(([k])=>"<th>"+k.toUpperCase()+"</th>").join("")}</tr>`;
+ D.lanes.filter(l=>on.has(l.lane)).forEach(l=>{h+=`<tr><td>${l.lane}</td><td>${l.in_net}</td><td>${l.out_net}</td>${K.map(([k])=>"<td>"+val(l[k],mark).toFixed(2)+"</td>").join("")}</tr>`});
  document.getElementById("tab").innerHTML=h}
 function draw(){W=Math.max(500,document.getElementById("main").clientWidth-40);document.getElementById("plots").innerHTML=K.map(([k,t])=>plot(k,t)).join("");table();
  document.querySelectorAll("svg.plot").forEach(svg=>{const key=svg.dataset.k;

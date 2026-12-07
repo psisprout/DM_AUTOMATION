@@ -382,7 +382,11 @@ class PortsWindow(QtWidgets.QMainWindow):
         for col in range(5):
             self.lanes.resizeColumnToContents(col)
         tail = text[text.index("* ---- primesim-dm ports"):]
-        self.preview.setPlainText(ports_mod.ports_table(pl) + "\n\n" + tail)
+        note = ports_mod.left_alone_note(ports_mod.left_alone(
+            self.deck, self.cands, pl))
+        self.preview.setPlainText(ports_mod.ports_table(pl) +
+                                  ("\nnote: " + note if note else "") +
+                                  "\n\n" + tail)
         self.count.setText("%d port(s), %d lane(s), %d unpaired, %d "
                            "element(s) out"
                            % (len(pl.ports), len(pl.pairs),

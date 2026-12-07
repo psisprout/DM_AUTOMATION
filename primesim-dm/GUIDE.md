@@ -90,6 +90,10 @@ primesim-dm ports /proj/sim/lpddr.sp --in die_ --out mdie_ --run
 PrimeSim(`primesim_sub`)으로 돌리고 `.sNp`가 나올 때까지 기다린 뒤 lane별 **IL / RL / PSXT** 그래프(`lpddr_fd.html`)를 만듭니다.
 직접 돌렸으면 `primesim-dm fdview /proj/sim/lpddr_fd.s16p`.
 
+VTF도 같은 `.sNp`에서 계산합니다 (다시 안 돌림): `--ron 40 --odt 60 --cdie 0.5p` 를 `fdview`나 `ports --run`에 붙이면 VTF와 VTF 크로스토크 그래프가 추가됩니다.
+
+port를 안 단 lane의 IO 모델은 남아서 그 lane을 종단하고, 크로스토크(PSXT, VTF XT)에는 port가 있는 lane만 들어갑니다. 크로스토크를 보려면 주변 lane도 같이 고르세요.
+
 ---
 
 # 부록

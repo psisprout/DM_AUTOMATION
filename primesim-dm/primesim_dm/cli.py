@@ -370,6 +370,10 @@ def cmd_ports(args):
                                  analysis=analysis)
     except (ports_mod.PortsError, re.error) as exc:
         return _err(str(exc))
+    try:
+        term = _vtf_args(args)
+    except ports_mod.PortsError as exc:
+        return _err(str(exc))
     parent = os.path.dirname(out)
     if parent and not os.path.isdir(parent):
         return _err("folder %s does not exist" % parent)
@@ -391,8 +395,12 @@ def cmd_ports(args):
               "commented out)" % path)
     print("wrote %s  (what each port is)" % ports_mod.map_path(out))
     print(ports_mod.ports_table(pl))
+    note = ports_mod.left_alone_note(ports_mod.left_alone(dk, cands, pl))
+    if note:
+        print("note: " + note)
     if args.run:
-        return run_fd(out, len(pl.ports), args.run_cmd, args.cpu, args.wait)
+        return run_fd(out, len(pl.ports), args.run_cmd, args.cpu, args.wait,
+                      term)
     return 0
 
 
@@ -411,7 +419,7 @@ RUN_CMD = "primesim_sub -spice -cpu {cpu} -i {deck}"
 POLL = 5            # seconds between looks for the .sNp
 
 
-def run_fd(deck_path, nports, command, cpu, wait_min):
+def run_fd(deck_path, nports, command, cpu, wait_min, term=None):
     """Run the frequency-domain deck, wait for its Touchstone file, and
     draw IL / RL / PSXT from it."""
     import shlex
@@ -451,10 +459,54 @@ def run_fd(deck_path, nports, command, cpu, wait_min):
         print("\nstopped waiting; when it is there:  primesim-dm fdview %s"
               % snp)
         return 1
-    return draw_fd(snp, None, None, None)
+    return draw_fd(snp, None, None, None, term)
 
 
-def draw_fd(snp, map_path, output, at):
+def _vtf_args(args):
+    """``{ron, odt, cpad, cdie, ref}`` from the --ron ... options, or None
+    when no --ron was given (no VTF)."""
+    if getattr(args, "ron", None) is None:
+        for k in ("odt", "cpad", "cdie"):
+            if getattr(args, k, None) is not None:
+                raise ports_mod.PortsError("--%s needs --ron: the VTF wants "
+                                           "the drive as well" % k)
+        return None
+    num = lambda v: None if v is None or str(v).lower() in ("open", "none") \
+        else ports_mod.spice_number(v)
+    t = dict(ron=num(args.ron), odt=num(args.odt), cpad=num(args.cpad),
+             cdie=num(args.cdie), ref=args.vtf_ref)
+    if not t["ron"] or t["ron"] <= 0:
+        raise ports_mod.PortsError("--ron must be above 0")
+    return t
+
+
+def _vtf_note(t):
+    def fmt(v, unit):
+        return "open" if not v else "%g%s" % (v, unit)
+    head = {"vs": "V(OUT)/Vs", "2vs": "2 V(OUT)/Vs",
+            "dc": "V(OUT)/Vs over its DC value"}[t["ref"]]
+    return "%s - Ron %s, Cpad %s, ODT %s, Cdie %s" % (
+        head, fmt(t["ron"], " ohm"), fmt(t["cpad"], " F"),
+        fmt(t["odt"], " ohm"), fmt(t["cdie"], " F"))
+
+
+def add_vtf_options(s):
+    g = s.add_argument_group("VTF from the same S-parameters (needs --ron)")
+    g.add_argument("--ron", metavar="OHM",
+                   help="driver output resistance at every IN port")
+    g.add_argument("--odt", metavar="OHM",
+                   help="ODT at every OUT port, to ground (default open)")
+    g.add_argument("--cpad", metavar="F",
+                   help="driver pad capacitance (e.g. 0.5p; default none)")
+    g.add_argument("--cdie", metavar="F",
+                   help="receiver die capacitance (default none)")
+    g.add_argument("--vtf-ref", choices=fdview_mod.VTF_REFS, default="vs",
+                   help="vs: V(OUT)/Vs (default); 2vs: twice that, 0 dB for "
+                        "a matched lossless line; dc: over its value at the "
+                        "lowest frequency")
+
+
+def draw_fd(snp, map_path, output, at, term=None):
     try:
         freqs, S, _z0 = fdview_mod.read_touchstone(snp)
     except (OSError, fdview_mod.TouchstoneError) as exc:
@@ -467,14 +519,26 @@ def draw_fd(snp, map_path, output, at):
         return _err("%s has %d ports, the map %s has %d"
                     % (snp, len(S[0]), used, len(pmap["ports"])))
     rows, single = fdview_mod.metrics(freqs, S, pmap["ports"])
+    vnote = ""
+    if term and rows:
+        try:
+            fdview_mod.vtf(freqs, S, _z0, pmap["ports"], rows, term["ron"],
+                           odt=term["odt"], cpad=term["cpad"],
+                           cdie=term["cdie"], ref=term["ref"])
+        except ZeroDivisionError:
+            return _err("the closed network has no solution at some "
+                        "frequency - check --ron / --odt")
+        vnote = _vtf_note(term)
     out = output or os.path.splitext(snp)[0] + ".html"
     note = "%d lane(s), %d points, %s .. %s" % (
         len(rows), len(freqs), fdview_mod._fmt_hz(freqs[0]),
         fdview_mod._fmt_hz(freqs[-1]))
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(fdview_mod.render(freqs, rows, single,
-                                   os.path.basename(snp), note))
+                                   os.path.basename(snp), note, vnote))
     print("wrote %s  (%s)" % (out, note))
+    if vnote:
+        print("VTF: " + vnote)
     if rows:
         f = fdview_mod.spice_hz(at) if at else freqs[-1] / 2
         print(fdview_mod.summary(freqs, rows, f))
@@ -484,7 +548,12 @@ def draw_fd(snp, map_path, output, at):
 
 
 def cmd_fdview(args):
-    return draw_fd(os.path.abspath(args.snp), args.map, args.output, args.at)
+    try:
+        term = _vtf_args(args)
+    except ports_mod.PortsError as exc:
+        return _err(str(exc))
+    return draw_fd(os.path.abspath(args.snp), args.map, args.output, args.at,
+                   term)
 
 
 # ---------------------------------------------------------------- main
@@ -648,6 +717,7 @@ def build_parser():
                         "(default 0: wait until Ctrl-C)")
     s.add_argument("--rail", action="append", metavar="REGEX",
                    help="more supply net names that never get a port")
+    add_vtf_options(s)
     s.add_argument("--no-includes", action="store_true")
     s.add_argument("--search-dir", action="append")
     s.add_argument("--opaque", action="append", metavar="REGEX")
@@ -671,6 +741,7 @@ def build_parser():
     s.add_argument("--at", metavar="FREQ",
                    help="print the table at this frequency (e.g. 8g); "
                         "default the middle of the sweep")
+    add_vtf_options(s)
     s.set_defaults(func=cmd_fdview)
 
     s = sub.add_parser("graph",

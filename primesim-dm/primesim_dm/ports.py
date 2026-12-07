@@ -620,3 +620,32 @@ def match_nets(deck, patterns, cands, rails=graph_mod.DEFAULT_RAILS):
     signal = stages._signal_nets(deck, rails)
     return [n for n in deck.net_users
             if any(rx.match(n) for rx in rxs) and signal(n)]
+
+
+def left_alone(deck, cands, pl):
+    """The lane ends with a model on them that get no port: their IO models
+    stay in the copy.  In ``.ac`` a model is linearized at its DC point, so
+    it loads its lane with whatever impedance that gives - and the lane is
+    no aggressor in PSXT, which only knows the ports."""
+    ports = set(n for n, _r in pl.ports)
+    gone = set(pl.removed) | set(pl.stimuli)
+    by_name = dict((el.name, el) for el in deck.elements)
+    out = []
+    for c in cands:
+        if c["net"] in ports or not c["end"]:
+            continue
+        models = [e for e in c["outside"] if e not in gone
+                  and by_name[e].kind == "X"]
+        if models:
+            out.append((c["net"], models))
+    return out
+
+
+def left_alone_note(left):
+    if not left:
+        return ""
+    return ("%d lane end(s) with no port keep their IO models (%s): in .ac "
+            "they are linearized at their DC point and load those lanes, "
+            "and PSXT / VTF crosstalk count only lanes with ports - give "
+            "them ports too to see them as aggressors"
+            % (len(left), stages._names([n for n, _m in left])))

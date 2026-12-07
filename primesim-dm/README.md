@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 308개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 312개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -592,6 +592,28 @@ primesim-dm fdview /proj/sim/deck_fd.s16p --at 8g    # 8 GHz 값 표를 터미�
 | RL | \|S(IN, IN)\| (드라이버 쪽에서 본 반사) |
 | PSXT | victim OUT 에서, 다른 모든 lane 의 IN 으로부터의 power sum: √Σ\|S(OUT_v, IN_a)\|² |
 
+**VTF (같은 `.sNp` 에서 계산, 다시 안 돌림)**
+
+```bash
+primesim-dm fdview /proj/sim/deck_fd.s16p --ron 40 --odt 60 --cdie 0.5p
+primesim-dm ports /proj/sim/deck.sp --in die_ --out mdie_ --run --ron 40 --odt 60   # 돌리고 바로
+```
+
+S-parameter 에 종단을 수식으로 다시 붙입니다: 모든 IN port 에 `Vs` + 직렬 `Ron`(+ `--cpad`),
+모든 OUT port 에 `ODT ∥ Cdie`. 한 lane 의 소스만 1 V 로 켜고 나머지 IN 은 Ron 으로 붙잡은 채 OUT 전압을 구합니다.
+
+| 곡선 | 계산 |
+|---|---|
+| VTF | V(OUT) / Vs (`--vtf-ref 2vs` 면 ×2 — 정합된 무손실 선이 0 dB, `dc` 면 가장 낮은 주파수 값으로 나눔) |
+| VTF XT | victim OUT 에 다른 모든 lane 소스가 만든 전압의 power sum / Vs |
+
+`--odt` 를 안 주면 OUT 은 open(Cdie 만). 값은 모든 lane 공통입니다.
+
+**port 를 안 단 lane 의 IO 모델**: 고르지 않은 lane 끝의 IO 모델은 사본에 그대로 남고, `.ac` 에서는
+DC 동작점에서 선형화된 임피던스로 그 lane 을 종단합니다(드라이버는 그 순간 상태의 Ron 근처, 비선형/행동 모델은 시뮬레이터에 따라 의미 없는 값일 수 있음).
+그리고 PSXT·VTF XT 는 **port 가 있는 lane 만 aggressor 로 셉니다**. 그래서 크로스토크를 보려면 주변 lane 도 port 로 고르세요.
+이런 lane 이 있으면 `ports` 가 `note:` 로 알려 줍니다.
+
 페이지(`deck_fd.html`)는 인터넷 없이 열리는 파일 하나입니다. lane 검색·체크, 그래프에 마우스를 올리면 값,
 클릭하면 그 주파수의 lane 별 IL/RL/PSXT 표(IN/OUT net 이름 포함).
 
@@ -1107,7 +1129,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 308개
+tests/           unittest (표준 라이브러리), 312개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
