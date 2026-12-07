@@ -555,7 +555,8 @@ primesim-dm ports /proj/sim/deck.sp --gui                            # 창에서
 .option post=2
 P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ ca0 IN  was x_drv_ca0
 P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  was x_rcv_ca0, r_odt_ca0
-.ac dec 100 1meg 20g
+* sweep     : linear, 1000 points, 20 MHz step
+.ac lin 1000 20meg 20g
 .lin sparcalc=1 format=touchstone filename='deck_fd'
 .end
 ```
@@ -579,8 +580,9 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  was x_rcv_ca0, r_odt_ca0
 
 | 옵션 | 기본 | |
 |---|---|---|
-| `--fstart` / `--fstop` | `1meg` / `20g` | 스윕 범위 |
-| `--points` | `100` | decade 당 점 수 |
+| `--fstart` / `--fstop` | `20meg` / `20g` | 스윕 범위 |
+| `--step` | `20meg` | 선형 스윕 간격. PrimeSim 의 `.ac lin <점 수>` 로 바꿔 씀 (20M~20G = 1000점). 범위가 간격으로 나누어떨어지지 않으면 실제 간격을 `* sweep :` 줄에 적음 |
+| `--points` | `100` | `--step 0` 일 때 로그 스윕(`.ac dec`)의 decade 당 점 수 |
 | `--z0` | `50` | port 임피던스 |
 
 `.lin` 줄은 S-parameter/BBS 변환 비교 도구에서 PrimeSim 으로 확인한 표기 그대로입니다 (따옴표 포함).

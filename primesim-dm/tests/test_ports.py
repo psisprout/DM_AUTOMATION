@@ -222,7 +222,8 @@ class TestWrite(Base):
                       "was x_rcv_ca0", lines)
         self.assertIn("P3 mdie_cs1 0 port=3 z0=50 dc=0 ac=0   $ cs1 OUT  "
                       "was x_rcv_cs1, r_odt_cs1, c_odt_cs1 +1", lines)
-        self.assertIn(".ac dec 100 1meg 20g", lines)
+        self.assertIn("* sweep     : linear, 1000 points, 20 MHz step", lines)
+        self.assertIn(".ac lin 1000 20meg 20g", lines)
         self.assertIn(".lin sparcalc=1 format=touchstone filename='w_fd'",
                       lines)
         self.assertEqual(lines[-1], ".end")
@@ -232,9 +233,18 @@ class TestWrite(Base):
 
     def test_sweep_can_change(self):
         text = self.text(["die_ca0"], fstart="10meg", fstop="40g",
-                         points=50, z0="40")
+                         points=50, z0="40", step="0")
         self.assertIn(".ac dec 50 10meg 40g", text)
         self.assertIn("z0=40", text)
+        text = self.text(["die_ca0"], fstart="10meg", fstop="10g",
+                         step="10meg")
+        self.assertIn(".ac lin 1000 10meg 10g", text)
+        # a step that does not divide the span says what it really is
+        text = self.text(["die_ca0"], fstart="1meg", fstop="20g")
+        self.assertIn(".ac lin 1001 1meg 20g", text)
+        self.assertIn("19.999 MHz step (20 MHz asked", text)
+        with self.assertRaises(ports.PortsError):
+            self.text(["die_ca0"], fstart="1g", fstop="2g", step="5g")
         with self.assertRaises(ports.PortsError):
             self.text(["die_ca0"], fstart="20g", fstop="1g")
         with self.assertRaises(ports.PortsError):
@@ -454,7 +464,7 @@ class TestCli(Base):
         self.assertEqual(code, 0, out)
         path = os.path.join(self.dir, "w.fd.sp")
         with open(path) as fh:
-            self.assertIn(".ac dec 100 1meg 40g", fh.read())
+            self.assertIn(".ac lin 2000 20meg 40g", fh.read())
         self.assertIn("2 port(s)", out)
         import json
         with open(os.path.join(self.dir, "w.fd.ports.json")) as fh:
@@ -596,7 +606,9 @@ class TestWindow(Base):
         self.assertEqual(w.pairs, [("die_ca0", "mdie_ckn0")])
         self.assertEqual(w.lanes.topLevelItem(0).text(4), "by hand")
         w.fields["fstop"].setText("30g")
-        self.assertIn(".ac dec 100 1meg 30g", w.preview.toPlainText())
+        self.assertIn(".ac lin 1500 20meg 30g", w.preview.toPlainText())
+        w.fields["step"].setText("0")
+        self.assertIn(".ac dec 100 20meg 30g", w.preview.toPlainText())
         self.assertEqual(w.write(out), out)
         # the picks come back for the same deck
         w2 = portsqt.PortsWindow(self.dk, out, settings=settings)

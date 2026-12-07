@@ -109,6 +109,7 @@ class PortsWindow(QtWidgets.QMainWindow):
         self.fields = {}
         for key, label, width in (("fstart", "start", 80),
                                   ("fstop", "stop", 80),
+                                  ("step", "step (0: log)", 80),
                                   ("points", "points/dec", 60),
                                   ("z0", "z0", 60)):
             row.addWidget(QtWidgets.QLabel(label))

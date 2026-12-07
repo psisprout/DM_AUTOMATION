@@ -309,6 +309,7 @@ def cmd_ports(args):
     out = os.path.abspath(args.output) if args.output else \
         os.path.splitext(src)[0] + ".fd.sp"
     sweep = dict(fstart=args.fstart, fstop=args.fstop, points=args.points,
+                 step=args.step,
                  z0=args.z0)
 
     if args.gui:
@@ -720,11 +721,14 @@ def build_parser():
     s.add_argument("--gui", action="store_true",
                    help="pick them in a window (needs PyQt5/6 or PySide2/6)")
     s.add_argument("--fstart", default=ports_mod.DEFAULTS["fstart"],
-                   help="sweep start (default 1meg)")
+                   help="sweep start (default 20meg)")
     s.add_argument("--fstop", default=ports_mod.DEFAULTS["fstop"],
                    help="sweep stop (default 20g)")
+    s.add_argument("--step", default=ports_mod.DEFAULTS["step"],
+                   help="linear sweep step (default 20meg); 0 for a log "
+                        "sweep of --points per decade")
     s.add_argument("--points", type=int, default=ports_mod.DEFAULTS["points"],
-                   help="points per decade (default 100)")
+                   help="points per decade, with --step 0 (default 100)")
     s.add_argument("--z0", default=ports_mod.DEFAULTS["z0"],
                    help="port reference impedance (default 50)")
     s.add_argument("--overwrite", action="store_true",

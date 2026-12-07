@@ -85,7 +85,7 @@ primesim-dm ports /proj/sim/lpddr.sp --from lpddr.pick.json
 
 1. IN 노드(드라이버 쪽)를 골라 `Set IN`, OUT 노드(ODT 쪽)를 골라 `Set OUT` (`As suggested`면 자동)
 2. 오른쪽 lane 표에서 IN/OUT 짝 확인. 틀리면 IN 하나 OUT 하나 골라 `Pair these`
-3. 위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)
+3. 위 칸에서 스윕 확인 (기본 20meg ~ 20g, 20MHz 간격 선형. step을 0으로 하면 decade당 점 수로 로그 스윕)
 4. `Save deck` → PrimeSim으로 돌리면 Touchstone(`.sNp`) 생성
 
 창 없이: `--in 'die_ca0$' --out 'mdie_ca0$'` (net 이름 앞에서부터), 짝 직접 지정은 `--pair die_ca0=mdie_ca0`, 범위는 `--fstart 10meg --fstop 40g`

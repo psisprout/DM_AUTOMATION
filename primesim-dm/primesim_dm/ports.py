@@ -29,7 +29,11 @@ from . import graph as graph_mod
 from . import spice
 from . import stages
 
-DEFAULTS = {"fstart": "1meg", "fstop": "20g", "points": 100, "z0": "50"}
+# a linear sweep in 20 MHz steps, from one step up: 20M, 40M ... 20G is
+# 1000 points on an exact grid.  --step 0 goes back to a log sweep of
+# ``points`` per decade.
+DEFAULTS = {"fstart": "20meg", "fstop": "20g", "step": "20meg",
+            "points": 100, "z0": "50"}
 MARK = "*fd* "                  # prefix of a line this tool commented out
 LIN = "sparcalc=1 format=touchstone filename='{base}'"
 
@@ -419,13 +423,43 @@ _TRAN = re.compile(r"^\s*\.tran\b", re.I)
 _END = re.compile(r"^\s*\.end\s*$", re.I)
 
 
-def _check_sweep(fstart, fstop, points, z0):
+def _check_sweep(fstart, fstop, points, z0, step=None):
     if spice_number(fstart) <= 0 or \
             spice_number(fstop) <= spice_number(fstart):
         raise PortsError("the sweep must go up from above 0: %s .. %s"
                          % (fstart, fstop))
+    if step is not None:
+        if step < 0:
+            raise PortsError("the step must be above 0 (0: a log sweep)")
+        if step and (spice_number(fstop) - spice_number(fstart)) / step < 1:
+            raise PortsError("a %s step does not fit between %s and %s"
+                             % (step, fstart, fstop))
     if points < 1:
         raise PortsError("points per decade must be 1 or more")
+
+
+def ac_line(fstart, fstop, step=None, points=None):
+    """``(.ac line, what it is)``: linear in ``step`` Hz when ``step``,
+    else ``points`` per decade.  PrimeSim takes a point count for a linear
+    sweep, so the step becomes ``(stop - start) / step + 1`` points."""
+    if step:
+        span = spice_number(fstop) - spice_number(fstart)
+        n = int(round(span / step)) + 1
+        real = span / (n - 1)
+        what = "linear, %d points, %s step" % (n, _hz(real))
+        if abs(real - step) > step * 1e-6:
+            what += " (%s asked: start .. stop is not a whole number of " \
+                    "steps)" % _hz(step)
+        return ".ac lin %d %s %s" % (n, fstart, fstop), what
+    return (".ac dec %d %s %s" % (points, fstart, fstop),
+            "log, %d points per decade" % points)
+
+
+def _hz(f):
+    for scale, unit in ((1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz")):
+        if f >= scale:
+            return "%g %s" % (round(f / scale, 6), unit)
+    return "%g Hz" % f
     spice_number(z0)
 
 
@@ -455,6 +489,7 @@ def _copy_name(path, out_dir, taken):
 
 
 def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
+          step=None,
           base=None):
     """Every file the frequency-domain copy needs: ``{path: text}``, the
     top deck first.  An instance written in an included file takes that
@@ -464,7 +499,9 @@ def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     fstop = fstop or DEFAULTS["fstop"]
     points = int(points or DEFAULTS["points"])
     z0 = z0 or DEFAULTS["z0"]
-    _check_sweep(fstart, fstop, points, z0)
+    step = spice_number(DEFAULTS["step"] if step is None or step == ""
+                        else step)
+    _check_sweep(fstart, fstop, points, z0, step)
     if not pl.info:
         raise PortsError("no port to put on")
 
@@ -502,7 +539,7 @@ def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
         files[copy] = _rewrite(orig, copy, cut.get(orig, set()), redirect,
                                orig == top)
     files[out_path] = _add_block(files[out_path], deck, pl, top, copies,
-                                 fstart, fstop, points, z0, base)
+                                 fstart, fstop, points, z0, base, step)
     return files
 
 
@@ -546,7 +583,8 @@ def _rewrite(orig, copy, firsts, redirect, is_top):
     return "\n".join(out) + "\n"
 
 
-def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base):
+def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base,
+               step=None):
     out = text.splitlines()
     end_at = None
     for i, line in enumerate(out):
@@ -584,7 +622,9 @@ def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base):
                      % (i["port"], i["net"], i["port"], z0, i["lane"],
                         i["role"], "  was " + i["instance"]
                         if i["instance"] else ""))
-    block.append(".ac dec %d %s %s" % (points, fstart, fstop))
+    ac, what = ac_line(fstart, fstop, step, points)
+    block.append("* sweep     : " + what)
+    block.append(ac)
     block.append(".lin " + LIN.format(base=base))
     block.append("")
     if end_at is None:
