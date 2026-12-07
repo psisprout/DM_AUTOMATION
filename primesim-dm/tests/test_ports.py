@@ -32,6 +32,7 @@ class Base(unittest.TestCase):
         with open(self.deck, "w") as fh:
             fh.write("* lp5x write\n.include 'models/x.inc'\n"
                      + stage_decks.lp5x_write_pi()
+                     + "r_odt_cs1 mdie_cs1 0 60\nc_odt_cs1 mdie_cs1 0 0.5p\n"
                      + "x_rcv_wrap mdie_cs1 vddq 0\n+ rcv\n"
                      + ".tran 1p 10n\n.end\n")
         self.dk = deck.read([self.deck], follow_includes=False)
@@ -41,25 +42,20 @@ class Base(unittest.TestCase):
 
 
 class TestPlan(Base):
-    def test_ports_go_where_the_channel_goes_on(self):
-        pl = ports.plan(self.dk, ["x_drv_ca0", "x_drv_clk0", "x_rcv_ca0"])
-        self.assertEqual([(n, i) for n, i, _k in pl.ports],
-                         [("die_ca0", "x_drv_ca0"),
-                          ("die_ckn0", "x_drv_clk0"),
-                          ("die_ckp0", "x_drv_clk0"),
-                          ("mdie_ca0", "x_rcv_ca0")])
-        # its PWL input goes with the driver; the shared supply does not
+    def test_beyond_each_node_goes(self):
+        pl = ports.node_plan(self.dk, ["die_ca0", "die_ckn0", "die_ckp0"],
+                             ["mdie_ca0", "mdie_cs1"])
+        self.assertEqual(pl.removed, ["x_drv_ca0", "x_drv_clk0", "x_rcv_ca0",
+                                      "x_rcv_cs1", "r_odt_cs1", "c_odt_cs1",
+                                      "x_rcv_wrap"])
+        # its PWL input goes with the driver; the shared supply stops it
         self.assertEqual(pl.stimuli, ["v_ca0", "vincntclk"])
-        why = dict((n, w) for _i, _k, n, w in pl.skipped)
-        self.assertEqual(why["in_ca0"], "stimulus input")
-        self.assertIn("driver supply", why["padep"])
-        self.assertIn("bias", why["padip"])
+        self.assertEqual(pl.warnings, [])
 
     def test_lanes_pair_in_then_out(self):
-        pl = ports.plan(self.dk, ["x_drv_ca0", "x_drv_ca1", "x_drv_clk0",
-                                  "x_rcv_ca0", "x_rcv_ca1", "x_rcv_ckn0",
-                                  "x_rcv_ckp0", "x_rcv_cs0"])
-        ports.arrange(self.dk, pl)
+        pl = ports.node_plan(
+            self.dk, ["die_ca0", "die_ca1", "die_ckn0", "die_ckp0"],
+            ["mdie_ca1", "mdie_ca0", "mdie_ckn0", "mdie_ckp0", "mdie_cs0"])
         self.assertEqual([(i["port"], i["lane"], i["role"], i["net"])
                           for i in pl.info],
                          [(1, "ca0", "IN", "die_ca0"),
@@ -71,24 +67,85 @@ class TestPlan(Base):
                           (7, "ckp0", "IN", "die_ckp0"),
                           (8, "ckp0", "OUT", "mdie_ckp0"),
                           (9, "cs0", "OUT", "mdie_cs0")])
+        self.assertEqual(pl.unpaired, ["mdie_cs0"])
+
+    def test_pairs_by_what_is_taken_out_and_by_hand(self):
+        dk = deck.read([self._extra("x_drv_q5 in_q5 a_out vddq 0 drv\n"
+                                    "v_q5 in_q5 0 PWL(0 0 1n 1)\n"
+                                    "x_ch a_out b_in ch\nr_odt_q5 b_in 0 60\n"
+                                    )],
+                       follow_includes=False)
+        pl = ports.node_plan(dk, ["a_out"], ["b_in"])
+        self.assertEqual(pl.removed, ["x_drv_q5", "r_odt_q5"])
+        self.assertEqual(pl.pairs, [("a_out", "b_in", "instance name")])
+        self.assertEqual(pl.info[0]["lane"], "q5")
+        pl = ports.node_plan(self.dk, ["die_ca0"], ["mdie_ca1"],
+                             pairs=[("die_ca0", "mdie_ca1")])
+        self.assertEqual(pl.pairs, [("die_ca0", "mdie_ca1", "by hand")])
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, ["die_ca0"], ["mdie_ca1"],
+                            pairs=[("mdie_ca1", "die_ca0")])
+
+    def _extra(self, text):
+        path = os.path.join(self.dir, "x.sp")
+        with open(path, "w") as fh:
+            fh.write("* x\n" + text + ".end\n")
+        return path
+
+    def test_half_a_differential_driver_says_so(self):
+        pl = ports.node_plan(self.dk, ["die_ckn0"], ["mdie_ckn0"])
+        self.assertNotIn("x_drv_clk0", pl.removed)
+        self.assertTrue(any("pick die_ckp0 too" in w for w in pl.warnings))
+
+    def test_keep(self):
+        pl = ports.node_plan(self.dk, [], ["mdie_cs1"], keep=["^c_odt"])
+        self.assertNotIn("c_odt_cs1", pl.removed)
+        self.assertIn("r_odt_cs1", pl.removed)
+
+    def test_bad_nodes(self):
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, ["nope"], [])
+        with self.assertRaises(ports.PortsError) as cm:
+            ports.node_plan(self.dk, ["padip"], [])
+        self.assertIn("bias", str(cm.exception))
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, ["die_ca0"], ["die_ca0"])
+        # behind the driver: the driver is the channel from here
+        pl = ports.node_plan(self.dk, ["in_ca0"], [])
+        self.assertEqual(pl.stimuli, ["v_ca0"])
+        self.assertEqual(pl.removed, [])
+        dk = deck.read([self._extra("r1 lone 0 50\n")],
+                       follow_includes=False)
+        with self.assertRaises(ports.PortsError) as cm:
+            ports.node_plan(dk, ["lone"], [], rails=[r"^0$"])
+        self.assertIn("nothing of the channel", str(cm.exception))
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, [], [])
 
     def test_lane_key(self):
         self.assertEqual(ports.lane_key("die_ca0"), "ca0")
         self.assertEqual(ports.lane_key("pad_dq_3"), "dq_3")
         self.assertEqual(ports.lane_key("x_rcv_dqs_t0"), "t0")
 
-    def test_candidates_mark_the_end_blocks(self):
-        cands = dict((c["name"], c) for c in ports.candidates(self.dk))
-        self.assertTrue(cands["x_drv_ca0"]["end"])
-        self.assertTrue(cands["x_rcv_ca0"]["end"])
-        self.assertFalse(cands["x_brd"]["end"])
-        self.assertEqual(cands["x_drv_clk0"]["nets"], ["die_ckn0", "die_ckp0"])
+    def test_candidates(self):
+        cands = dict((c["net"], c) for c in ports.node_candidates(self.dk))
+        self.assertEqual(cands["die_ca0"]["role"], "IN")
+        self.assertEqual(cands["die_ca0"]["outside"], ["v_ca0", "x_drv_ca0"])
+        self.assertTrue(cands["die_ca0"]["end"])
+        self.assertEqual(cands["mdie_cs1"]["role"], "OUT")
+        self.assertEqual(cands["mdie_cs1"]["outside"],
+                         ["x_rcv_cs1", "r_odt_cs1", "c_odt_cs1",
+                          "x_rcv_wrap"])
+        self.assertEqual(cands["die_ckn0"]["with"], ["die_ckp0"])
+        self.assertFalse(cands["bgavddq"]["end"])
+        self.assertNotIn("bump_ca0", cands)            # between two blocks
 
-    def test_unknown_or_empty(self):
+    def test_pick_by_instance(self):
+        ins, outs = ports.instance_nets(self.dk, ["x_drv_clk0", "x_rcv_ca0"])
+        self.assertEqual((ins, outs), (["die_ckn0", "die_ckp0"],
+                                       ["mdie_ca0"]))
         with self.assertRaises(ports.PortsError):
-            ports.plan(self.dk, ["x_nope"])
-        with self.assertRaises(ports.PortsError):
-            ports.plan(self.dk, [])
+            ports.instance_nets(self.dk, ["x_nope"])
 
     def test_numbers(self):
         self.assertEqual(ports.spice_number("1meg"), 1e6)
@@ -100,28 +157,29 @@ class TestPlan(Base):
 
 
 class TestWrite(Base):
-    def text(self, names, out=None, **kw):
-        pl = ports.plan(self.dk, names)
+    def text(self, ins, outs=(), out=None, **kw):
+        pl = ports.node_plan(self.dk, ins, list(outs))
         return ports.write(self.dk, pl, out or os.path.join(self.dir,
                                                             "w.fd.sp"), **kw)
 
     def test_the_copy(self):
-        text = self.text(["x_drv_ca0", "x_rcv_ca0", "x_rcv_wrap"])
+        text = self.text(["die_ca0"], ["mdie_ca0", "mdie_cs1"])
         lines = text.splitlines()
         self.assertIn("*fd* x_drv_ca0 in_ca0 die_ca0 padep padip padeg drv_ca",
                       lines)
         self.assertIn("*fd* v_ca0 in_ca0 0 PWL(0 0 1n 1.1)", lines)
+        self.assertIn("*fd* r_odt_cs1 mdie_cs1 0 60", lines)
         # a + line goes with its statement
         self.assertIn("*fd* + rcv", lines)
         self.assertIn("*fd* .tran 1p 10n", lines)
         self.assertIn("x_drv_ca1 in_ca1 die_ca1 padep padip padeg drv_ca",
                       lines)
         self.assertIn("P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ ca0 IN  "
-                      "x_drv_ca0 pin 1", lines)
+                      "was x_drv_ca0", lines)
         self.assertIn("P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  "
-                      "x_rcv_ca0 pin 0", lines)
+                      "was x_rcv_ca0", lines)
         self.assertIn("P3 mdie_cs1 0 port=3 z0=50 dc=0 ac=0   $ cs1 OUT  "
-                      "x_rcv_wrap pin 0", lines)
+                      "was x_rcv_cs1, r_odt_cs1, c_odt_cs1 +1", lines)
         self.assertIn(".ac dec 100 1meg 20g", lines)
         self.assertIn(".lin sparcalc=1 format=touchstone filename='w_fd'",
                       lines)
@@ -131,18 +189,18 @@ class TestWrite(Base):
         self.assertIn(".include 'models/x.inc'", lines)
 
     def test_sweep_can_change(self):
-        text = self.text(["x_drv_ca0"], fstart="10meg", fstop="40g",
+        text = self.text(["die_ca0"], fstart="10meg", fstop="40g",
                          points=50, z0="40")
         self.assertIn(".ac dec 50 10meg 40g", text)
         self.assertIn("z0=40", text)
         with self.assertRaises(ports.PortsError):
-            self.text(["x_drv_ca0"], fstart="20g", fstop="1g")
+            self.text(["die_ca0"], fstart="20g", fstop="1g")
         with self.assertRaises(ports.PortsError):
-            self.text(["x_drv_ca0"], fstart="0", fstop="1g")
+            self.text(["die_ca0"], fstart="0", fstop="1g")
 
     def test_another_folder_makes_includes_absolute(self):
         os.makedirs(os.path.join(self.dir, "fd"))
-        text = self.text(["x_drv_ca0"],
+        text = self.text(["die_ca0"],
                          out=os.path.join(self.dir, "fd", "w.fd.sp"))
         self.assertIn(".include '%s'" % os.path.join(self.dir, "models",
                                                     "x.inc"), text)
@@ -170,7 +228,8 @@ class TestIncludes(unittest.TestCase):
 
     def test_an_include_with_a_picked_instance_is_copied(self):
         dk = deck.read([self.top])
-        pl = ports.plan(dk, ["x_drv_dq0", "x_rcv_dq0"])
+        pl = ports.node_plan(dk, ["die_dq0"], ["far0"], rails=[r"^0$",
+                                                                r"^vdd"])
         out = os.path.join(self.dir, "top.fd.sp")
         files = ports.build(dk, pl, out)
         mid = os.path.join(self.dir, "mid.fd.inc")
@@ -253,12 +312,13 @@ class TestCli(Base):
     def test_lists_without_a_pick(self):
         code, out = self.run_cli()
         self.assertEqual(code, 0)
-        self.assertIn("* x_drv_ca0", out)
-        self.assertIn("--pick", out)
+        self.assertIn("* IN   die_ca0", out)
+        self.assertIn("v_ca0, x_drv_ca0", out)
+        self.assertIn("--in REGEX --out REGEX", out)
 
     def test_writes_next_to_the_deck_and_will_not_overwrite(self):
-        code, out = self.run_cli("--pick", "^x_drv_ca0$", "--pick",
-                                 "^x_rcv_ca0$", "--fstop", "40g")
+        code, out = self.run_cli("--in", "die_ca0", "--out", "mdie_ca0",
+                                 "--fstop", "40g")
         self.assertEqual(code, 0, out)
         path = os.path.join(self.dir, "w.fd.sp")
         with open(path) as fh:
@@ -271,11 +331,32 @@ class TestCli(Base):
                           for p in pmap["ports"]],
                          [(1, "ca0", "IN"), (2, "ca0", "OUT")])
         self.assertTrue(pmap["touchstone"].endswith("w_fd.s2p"))
-        code, out = self.run_cli("--pick", "^x_drv_ca0$")
+        code, out = self.run_cli("--in", "die_ca0")
         self.assertNotEqual(code, 0)
         self.assertIn("--overwrite", out)
-        code, out = self.run_cli("--pick", "^x_drv_ca0$", "--overwrite")
+        code, out = self.run_cli("--in", "die_ca0", "--overwrite")
         self.assertEqual(code, 0)
+
+    def test_in_out_regex_pair_and_pick(self):
+        # matched from the start: die_ca is not mdie_ca
+        code, out = self.run_cli("--in", "die_ca[01]$", "--out",
+                                 "mdie_ca[01]$", "--out", "mdie_cs1",
+                                 "--pair", "die_ca1=mdie_cs1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("5 port(s)", out)
+        self.assertIn("2 lane(s), 1 unpaired", out)
+        self.assertIn("by hand", out)
+        code, out = self.run_cli("--pick", "^x_drv_clk0$", "--pick",
+                                 "^x_rcv_ck", "-o",
+                                 os.path.join(self.dir, "c.sp"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("4 port(s)", out)
+        self.assertIn("2 lane(s), 0 unpaired", out)
+        code, out = self.run_cli("--pair", "die_ca0", "--in", "die_ca0")
+        self.assertNotEqual(code, 0)
+        self.assertIn("IN=OUT", out)
+        code, out = self.run_cli("--in", "nothing_like_it")
+        self.assertNotEqual(code, 0)
 
     def test_run_waits_for_the_snp_and_draws_it(self):
         fake = os.path.join(self.dir, "fake_sim.py")
@@ -288,8 +369,8 @@ class TestCli(Base):
                      "        fh.write('%d 0.1 0 0.7 -90 0.7 -90 0.1 0\\n'"
                      " % f)\n")
         cli.POLL = 0.01
-        code, out = self.run_cli("--pick", "^x_drv_ca0$", "--pick",
-                                 "^x_rcv_ca0$", "--run", "--run-cmd",
+        code, out = self.run_cli("--in", "die_ca0", "--out", "mdie_ca0",
+                                 "--run", "--run-cmd",
                                  "%s %s {deck_abs}" % (sys.executable, fake))
         self.assertEqual(code, 0, out)
         page = os.path.join(self.dir, "w_fd.html")
@@ -321,22 +402,39 @@ class TestWindow(Base):
                                     QtCore.QSettings.IniFormat)
         out = os.path.join(self.dir, "w.fd.sp")
         w = portsqt.PortsWindow(self.dk, out, settings=settings)
-        self.assertIn("nothing taken out", w.preview.toPlainText())
-        w.find.setText("*_ca0, *clk*")
+        self.assertIn("no IN or OUT node", w.preview.toPlainText())
+        w.find.setText("*ca0, *ckn0")
         w.select_matches()
-        w.take_out()
-        self.assertEqual(w.picked, ["x_drv_ca0", "x_drv_clk0", "x_rcv_ca0"])
-        self.assertIn("4 port(s)", w.count.text())
+        w.set_suggested()
+        # the other half of the clock driver comes along
+        self.assertEqual(w.ins, ["die_ca0", "die_ckn0", "die_ckp0"])
+        self.assertEqual(w.outs, ["mdie_ca0", "mdie_ckn0"])
+        self.assertIn("5 port(s), 2 lane(s), 1 unpaired", w.count.text())
+        # a net that is no candidate, typed in
+        w.tree.clearSelection()
+        w.find.setText("mdie_ckp0")
+        w.set_role("OUT")
+        self.assertIn("6 port(s), 3 lane(s), 0 unpaired", w.count.text())
+        # pair by hand
+        w.find.setText("")
+        w.tree.clearSelection()
+        w.rows["die_ca0"].setSelected(True)
+        w.rows["mdie_ckn0"].setSelected(True)
+        w.pair_selected()
+        self.assertEqual(w.pairs, [("die_ca0", "mdie_ckn0")])
+        self.assertEqual(w.lanes.topLevelItem(0).text(4), "by hand")
         w.fields["fstop"].setText("30g")
         self.assertIn(".ac dec 100 1meg 30g", w.preview.toPlainText())
         self.assertEqual(w.write(out), out)
         # the picks come back for the same deck
         w2 = portsqt.PortsWindow(self.dk, out, settings=settings)
-        self.assertEqual(w2.picked, w.picked)
+        self.assertEqual((w2.ins, w2.outs, w2.pairs),
+                         (w.ins, w.outs, w.pairs))
         w2.tree.clearSelection()
-        w2.heads["x_drv_clk0"].setSelected(True)
-        w2.put_back()
-        self.assertEqual(w2.picked, ["x_drv_ca0", "x_rcv_ca0"])
+        w2.rows["die_ca0"].setSelected(True)
+        w2.clear_selected()
+        self.assertEqual(w2.ins, ["die_ckn0", "die_ckp0"])
+        self.assertEqual(w2.pairs, [])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ cd /proj/tools/primesim-dm
 | `lint --si` | 소자 수가 2개가 아닌 노드 찾기 |
 | `graph` | 연결 그림 (단계 순서로 배치) |
 | `terminate` | 열린 노드에 종단 파일 만들기 |
-| `ports` | IO 모델을 port로 바꾼 주파수 영역 덱, IL/RL/PSXT 그래프 |
+| `ports` | IN/OUT 노드에 port를 단 주파수 영역 덱, IL/RL/PSXT 그래프 |
 
 ---
 
@@ -70,20 +70,21 @@ Ctrl/Shift 클릭이나 검색으로 노드 선택 → C / R / V와 값 지정 �
 primesim-dm ports /proj/sim/lpddr.sp --gui
 ```
 
-고른 lane의 IO 모델을 떼고 그 자리에 port를 단 사본 `lpddr.fd.sp`를 만듭니다. 원본은 그대로입니다.
+IN 노드와 OUT 노드에 port를 달고, 그 바깥(드라이버+PWL, ODT R/C, 수신 모델)을 뗀 사본 `lpddr.fd.sp`를 만듭니다. 원본은 그대로입니다.
 
-1. 인스턴스를 골라 `Take out selected`
-2. 위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)
-3. `Save deck` → PrimeSim으로 돌리면 Touchstone(`.sNp`) 생성
+1. IN 노드(드라이버 쪽)를 골라 `Set IN`, OUT 노드(ODT 쪽)를 골라 `Set OUT` (`As suggested`면 자동)
+2. 오른쪽 lane 표에서 IN/OUT 짝 확인. 틀리면 IN 하나 OUT 하나 골라 `Pair these`
+3. 위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)
+4. `Save deck` → PrimeSim으로 돌리면 Touchstone(`.sNp`) 생성
 
-창 없이: `--pick '^x_drv_ca0$' --pick '^x_rcv_ca0$'`, 범위는 `--fstart 10meg --fstop 40g`
+창 없이: `--in 'die_ca0$' --out 'mdie_ca0$'` (net 이름 앞에서부터), 짝 직접 지정은 `--pair die_ca0=mdie_ca0`, 범위는 `--fstart 10meg --fstop 40g`
 
 port는 lane마다 IN → OUT 순서입니다 (P1/P2 = ca0, P3/P4 = ca1 ...). 어느 port가 어느 net인지는 덱의 P 줄 주석과 `lpddr.fd.ports.json`에 있습니다.
 
 **돌리고 그래프까지**
 
 ```bash
-primesim-dm ports /proj/sim/lpddr.sp --pick '^x_drv_' --pick '^x_rcv_' --run
+primesim-dm ports /proj/sim/lpddr.sp --in die_ --out mdie_ --run
 ```
 
 PrimeSim(`primesim_sub`)으로 돌리고 `.sNp`가 나올 때까지 기다린 뒤 lane별 **IL / RL / PSXT** 그래프(`lpddr_fd.html`)를 만듭니다.

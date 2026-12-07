@@ -319,32 +319,61 @@ def cmd_ports(args):
         return portsqt.run(dk, out, rails=rails, sweep=sweep,
                            overwrite=args.overwrite)
 
-    cands = ports_mod.candidates(dk, rails=rails)
-    if args.list or not args.pick:
+    analysis = stages_mod.analyze(dk, rails=rails)
+    cands = ports_mod.node_candidates(dk, rails=rails, analysis=analysis)
+    if args.list or not (args.pick or args.in_ or args.out):
         if not cands:
-            print("no instance here leaves a signal net behind for a port")
+            print("no net here where the channel meets an IO model or a "
+                  "termination")
             return 0
-        print("instances a port can replace (* = IO block at an end of the "
-              "chain):")
+        print("nets a port can go on (* = at an end of the stage chain); "
+              "what is beyond each is taken out:")
         for c in cands:
-            print("  %s %-24s %-14s %s" % ("*" if c["end"] else " ", c["name"],
-                                          c["subckt"], ", ".join(c["nets"])))
+            print("  %s %-4s %-22s %-16s %s%s"
+                  % ("*" if c["end"] else " ", c["role"], c["net"],
+                     c["block"], stages_mod._names(c["outside"]),
+                     "  (with %s)" % ", ".join(c["with"]) if c["with"]
+                     else ""))
         if not args.list:
-            print("\npick them with --pick REGEX (repeatable), or --gui")
+            print("\npick them with --in REGEX --out REGEX (net names, "
+                  "matched from the start; repeatable), --pick REGEX "
+                  "(instances), or --gui")
         return 0
 
-    rxs = [re.compile(p_, re.I) for p_ in args.pick]
-    names = [c["name"] for c in cands
-             if any(rx.search(c["name"]) for rx in rxs)]
-    if not names:
-        return _err("--pick %s matches no instance that leaves a port; "
-                    "--list shows them" % " ".join(args.pick))
+    ins, outs = [], []
+    try:
+        if args.pick:
+            rxs = [re.compile(p_, re.I) for p_ in args.pick]
+            names = [el.name for el in dk.elements
+                     if any(rx.search(el.name) for rx in rxs)
+                     and any(el.name in c["outside"] for c in cands)]
+            if not names:
+                return _err("--pick %s matches no instance beyond a port "
+                            "net; --list shows them" % " ".join(args.pick))
+            ins, outs = ports_mod.instance_nets(dk, names, rails, analysis)
+        for which, pats, into in (("--in", args.in_, ins),
+                                  ("--out", args.out, outs)):
+            if not pats:
+                continue
+            got = ports_mod.match_nets(dk, pats, cands, rails)
+            if not got:
+                return _err("%s %s matches no signal net" % (
+                    which, " ".join(pats)))
+            into += [n for n in got if n not in into]
+        pairs = []
+        for p_ in args.pair or ():
+            if "=" not in p_:
+                return _err("--pair wants IN=OUT, got %s" % p_)
+            pairs.append(tuple(x.strip() for x in p_.split("=", 1)))
+        pl = ports_mod.node_plan(dk, ins, outs, pairs=pairs,
+                                 keep=args.keep or (), rails=rails,
+                                 analysis=analysis)
+    except (ports_mod.PortsError, re.error) as exc:
+        return _err(str(exc))
     parent = os.path.dirname(out)
     if parent and not os.path.isdir(parent):
         return _err("folder %s does not exist" % parent)
     try:
-        pl = ports_mod.plan(dk, names, rails)
-        ports_mod.arrange(dk, pl, rails)
         files = ports_mod.build(dk, pl, out, **sweep)
     except ports_mod.PortsError as exc:
         return _err(str(exc))
@@ -354,11 +383,12 @@ def cmd_ports(args):
         return _err("%s exist%s - pass --overwrite to replace"
                     % (", ".join(there), "s" if len(there) == 1 else ""))
     write_fd_files(files, pl, src, out)
-    print("wrote %s  (%d port(s), %d instance(s) taken out)"
-          % (out, len(pl.ports), len(pl.removed)))
+    print("wrote %s  (%d port(s), %d element(s) taken out, %d lane(s), "
+          "%d unpaired)" % (out, len(pl.ports), len(pl.removed + pl.stimuli),
+                            len(pl.pairs), len(pl.unpaired)))
     for path in list(files)[1:]:
-        print("wrote %s  (copy of an include, with its instance(s) taken "
-              "out)" % path)
+        print("wrote %s  (copy of an include, with what is taken out "
+              "commented out)" % path)
     print("wrote %s  (what each port is)" % ports_mod.map_path(out))
     print(ports_mod.ports_table(pl))
     if args.run:
@@ -570,18 +600,29 @@ def build_parser():
     s.set_defaults(func=cmd_terminate)
 
     s = sub.add_parser("ports",
-                       help="copy the deck for a frequency-domain run: take "
-                            "out the picked IO models and put a port where "
-                            "each one met the channel")
+                       help="copy the deck for a frequency-domain run: put "
+                            "a port on each picked IN / OUT node and take "
+                            "out what is beyond it (driver, ODT R/C ...)")
     s.add_argument("deck", nargs="+")
     s.add_argument("-o", "--output", metavar="FILE",
                    help="where the copy goes (default <deck>.fd.sp next to "
                         "the deck)")
+    s.add_argument("--in", dest="in_", action="append", metavar="REGEX",
+                   help="IN nodes - the driver end (net name matched from "
+                        "the start, repeatable)")
+    s.add_argument("--out", action="append", metavar="REGEX",
+                   help="OUT nodes - the receiver / ODT end (repeatable)")
+    s.add_argument("--pair", action="append", metavar="IN=OUT",
+                   help="pair two nets into a lane by hand, where the names "
+                        "do not tell (repeatable)")
+    s.add_argument("--keep", action="append", metavar="REGEX",
+                   help="never take out elements matching this, even "
+                        "beyond a port")
     s.add_argument("--pick", action="append", metavar="REGEX",
-                   help="instances to take out (instance name, repeatable). "
-                        "Without it, the instances that can be are listed")
+                   help="or pick by instance: the nodes where these meet "
+                        "the channel, IN if a source drives them")
     s.add_argument("--list", action="store_true",
-                   help="list the instances a port can replace and stop")
+                   help="list the nets a port can go on and stop")
     s.add_argument("--gui", action="store_true",
                    help="pick them in a window (needs PyQt5/6 or PySide2/6)")
     s.add_argument("--fstart", default=ports_mod.DEFAULTS["fstart"],

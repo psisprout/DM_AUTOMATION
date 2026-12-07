@@ -1,11 +1,11 @@
 """Turn a time-domain DM deck into a frequency-domain one with ports.
 
-Pick the IO model instances of the lanes to look at (``x_drv_dq0``, the
-receiver at the far end ...).  Each is taken out of a copy of the deck -
-commented out, so the original lines are still there to compare - and a
-``P`` port element goes on every signal net it left behind that the rest of
-the channel still reaches.  The waveform sources that only fed it go too.
-Then ``.ac`` and ``.lin`` write a Touchstone file.
+Pick the nodes: IN where the driver meets the channel (``die_dq0``), OUT
+where the far end does (``mdie_dq0``, with its ODT R and C).  Whatever lies
+beyond each node - away from the channel - is taken out of a copy of the
+deck (commented out, so the original lines are still there to compare),
+and a ``P`` port goes on the node.  Then ``.ac`` and ``.lin`` write a
+Touchstone file, IN and OUT of a lane as neighbouring ports.
 
 The original deck is never touched.  The copy keeps every ``.include``,
 ``.lib``, ``.param`` and option of it; relative include paths are made
@@ -58,67 +58,79 @@ def spice_number(text):
 
 class Plan(object):
     def __init__(self):
-        self.removed = []       # instance names taken out, deck order
-        self.ports = []         # [(net, instance, port index)], port order
+        self.removed = []       # element names taken out, deck order
         self.stimuli = []       # waveform sources taken out with them
-        self.skipped = []       # [(instance, port index, net, why)]
-        self.driven = set()     # instances a waveform source fed
-        self.info = []          # per port, in port order: {port, net,
-                                # instance, pin, lane, role}
+        self.ports = []         # [(net, role)], port order
+        self.info = []          # per port, in port order: {port, net, role,
+                                # lane, removed, instance, paired}
+        self.pairs = []         # [(in net, out net, how)]
+        self.unpaired = []      # nets with no partner
+        self.warnings = []
 
 
-def _is_passive_or_source(el):
-    return el.kind in stages.PASSIVE_KINDS or el.kind in stages.SOURCE_KINDS
+class _Net(object):
+    """The deck as nets and elements, with the big blocks of the channel."""
+
+    def __init__(self, deck, rails, analysis=None):
+        self.deck = deck
+        self.signal = stages._signal_nets(deck, rails)
+        self.a = analysis or stages.analyze(deck, rails=rails)
+        self.hubs = set(self.a.hubs)
+        self.by_name = dict((el.name, el) for el in deck.elements)
+        self.order = dict((el.name, i) for i, el in enumerate(deck.elements))
+
+    def users(self, net):
+        seen, out = set(), []
+        for el, _k in self.deck.net_users.get(net, ()):
+            if el.name not in seen:
+                seen.add(el.name)
+                out.append(el)
+        return out
+
+    def touches_hub(self, net):
+        return any(el.name in self.hubs for el in self.users(net))
+
+    def side(self, el, blocked, far=()):
+        """``(reaches the channel, [elements on this side])`` going out from
+        ``el`` along signal nets, never through a ``blocked`` one.  The
+        channel is a big block, or a net of ``far`` (the picked nets at the
+        other end) - what a deck with no big blocks still has."""
+        seen, todo, nets = {el.name: el}, [el], set()
+        while todo:
+            cur = todo.pop()
+            for n in cur.nodes:
+                if n in far:
+                    return True, []
+                if n in blocked or n in nets or not self.signal(n):
+                    continue
+                nets.add(n)
+                for o in self.users(n):
+                    if o.name in self.hubs:
+                        return True, []
+                    if o.name not in seen:
+                        seen[o.name] = o
+                        todo.append(o)
+        return False, sorted(seen, key=self.order.get)
+
+    def outside(self, net, blocked, far=()):
+        """What sits on ``net`` away from the channel, with everything
+        behind it: ``(outside names, channel names on the net)``."""
+        out, channel = [], []
+        for el in self.users(net):
+            if el.name in self.hubs:
+                channel.append(el.name)
+                continue
+            reaches, names = self.side(el, set(blocked) | {net}, far)
+            if reaches:
+                channel.append(el.name)
+            else:
+                out += [n for n in names if n not in out]
+        return sorted(out, key=self.order.get), channel
 
 
-def plan(deck, names, rails=graph_mod.DEFAULT_RAILS):
-    """Which ports the instances ``names`` leave behind.
-
-    A port goes on a signal net of a removed instance when something other
-    than a source or a lone R/C still sits on it - the channel side.  A net
-    only a waveform source shares with it is its stimulus input: that source
-    goes too.  Supplies, bias and ground pins get nothing.
-    """
-    by_name = dict((el.name, el) for el in deck.elements)
-    wanted = [n for n in names if n in by_name]
-    unknown = [n for n in names if n not in by_name]
-    if unknown:
-        raise PortsError("no instance called %s" % ", ".join(unknown))
-    if not wanted:
-        raise PortsError("pick at least one instance to take out")
-    removed = set(wanted)
-    signal = stages._signal_nets(deck, rails)
-    p = Plan()
-    p.removed = [el.name for el in deck.elements if el.name in removed]
-    seen = set()
-    stim = OrderedDict()
-    for name in p.removed:
-        el = by_name[name]
-        for i, net in enumerate(el.nodes):
-            why = signal.why_not(net)
-            if why:
-                p.skipped.append((name, i, net, why))
-                continue
-            others = [o for o, _k in deck.net_users.get(net, ())
-                      if o.name not in removed]
-            if not others:
-                p.skipped.append((name, i, net, "nothing else on it"))
-                continue
-            if all(stages.is_stimulus(o) for o in others):
-                for o in others:
-                    stim[o.name] = True
-                p.driven.add(name)
-                p.skipped.append((name, i, net, "stimulus input"))
-                continue
-            if all(_is_passive_or_source(o) for o in others):
-                p.skipped.append((name, i, net, "only R/C/sources left on it"))
-                continue
-            if net in seen:
-                continue
-            seen.add(net)
-            p.ports.append((net, name, i))
-    p.stimuli = list(stim)
-    return p
+def _nets_in_order(deck, nets):
+    rank = dict((n, i) for i, n in enumerate(deck.net_users))
+    return sorted(set(nets), key=lambda n: rank.get(n, len(rank)))
 
 
 def lane_key(name):
@@ -133,95 +145,227 @@ def lane_key(name):
     return toks[-1]
 
 
-def arrange(deck, pl, rails=graph_mod.DEFAULT_RAILS):
-    """Put the ports in lane order and say what each one is.
+def node_plan(deck, ins, outs, pairs=(), keep=(),
+              rails=graph_mod.DEFAULT_RAILS, analysis=None):
+    """Ports on the nets ``ins`` (the driver end) and ``outs`` (the
+    receiver end), with what lies beyond each taken out.
 
-    A port's role is IN when its instance was fed by a waveform source (the
-    driver end), OUT otherwise; with no source at all, the end nearer the
-    start of the stage analysis is IN.  Ports pair into a lane by their net
-    name's last token (``die_ca0`` with ``mdie_ca0``), else by the
-    instance's (``x_drv_ca0`` with ``x_rcv_ca0``).  Each lane gets its IN
-    as the odd port and its OUT as the next one; what pairs with nothing
-    comes after, in deck order.
+    Beyond a net is whatever sits on it and does not lead back into the
+    channel - the driver and its PWL, the ODT R and C, a receiver model -
+    found by following the signal nets away from the picked ones until a
+    supply, bias or ground stops it.  An element that leads to a big block
+    of the channel without crossing a picked net is the channel and stays.
+    ``keep`` (regexes) keeps matching elements in anyway.
+
+    IN and OUT pair into lanes by the net names' last token (``die_ca0``
+    with ``mdie_ca0``), else by the names of what was taken out
+    (``x_drv_ca0`` with ``r_odt_ca0``); ``pairs`` - ``[(in, out)]`` - fix
+    any by hand.
     """
-    if pl.driven:
-        role = dict((inst, "IN" if inst in pl.driven else "OUT")
-                    for _n, inst, _k in pl.ports)
-    else:
-        place = stages.analyze(deck, rails=rails).place
-        at = [place.get(inst) for _n, inst, _k in pl.ports
-              if place.get(inst) is not None]
-        mid = (min(at) + max(at)) / 2.0 if at else 0
-        role = dict((inst, "IN" if (place.get(inst) or 0) <= mid else "OUT")
-                    for _n, inst, _k in pl.ports)
-    entries = [{"net": n, "instance": inst, "pin": k, "role": role[inst],
-                "keys": (lane_key(n), lane_key(inst))}
-               for n, inst, k in pl.ports]
-    # an instance with one port is named after its lane; one with several
-    # (a differential driver) is not, so only its net names count
-    per_inst = {}
-    for e in entries:
-        per_inst[e["instance"]] = per_inst.get(e["instance"], 0) + 1
+    ins, outs = list(ins), list(outs)
+    if not ins and not outs:
+        raise PortsError("pick at least one IN or OUT net")
+    both = set(ins) & set(outs)
+    if both:
+        raise PortsError("%s cannot be both IN and OUT" % ", ".join(sorted(
+            both)))
+    g = _Net(deck, rails, analysis)
+    for n in ins + outs:
+        if n not in deck.net_users:
+            raise PortsError("no net called %s" % n)
+        why = g.signal.why_not(n)
+        if why:
+            raise PortsError("%s is not a signal net (%s)" % (n, why))
+    rxs = [re.compile(k, re.I) for k in keep]
+    picked = set(ins) | set(outs)
+    pl = Plan()
+    role = dict([(n, "IN") for n in ins] + [(n, "OUT") for n in outs])
+    beyond = {}
+    for n in ins + outs:
+        out, channel = g.outside(n, picked, set(outs if n in role and
+                                                    role[n] == "IN" else ins))
+        out = [e for e in out if not any(rx.search(e) for rx in rxs)]
+        if not channel:
+            raise PortsError("nothing of the channel is on %s - everything "
+                             "there leads away from it; pick a net the "
+                             "channel reaches" % n)
+        if not out:
+            pl.warnings.append("%s: nothing beyond it to take out - the "
+                               "port just loads the line there" % n)
+        # a block on a picked net that also sits on another net the
+        # channel reaches (the other half of a differential driver)
+        for name in channel:
+            el = g.by_name[name]
+            if name in g.hubs or el.kind in stages.PASSIVE_KINDS:
+                continue
+            if not g.touches_hub(n):
+                continue
+            more = [m for m in el.nodes if m != n and m not in picked
+                    and g.signal(m) and g.touches_hub(m)]
+            if more:
+                pl.warnings.append(
+                    "%s: %s stays - it also sits on %s; pick %s too to take "
+                    "it out" % (n, name, ", ".join(more), " / ".join(more)))
+        beyond[n] = out
+
+    removed = set()
+    for n in beyond:
+        removed.update(beyond[n])
+    pl.stimuli = [e for e in sorted(removed, key=g.order.get)
+                  if stages.is_stimulus(g.by_name[e])]
+    pl.removed = [e for e in sorted(removed, key=g.order.get)
+                  if e not in pl.stimuli]
+
+    # -- pairs
+    ins = _nets_in_order(deck, ins)
+    outs = _nets_in_order(deck, outs)
     lanes, used = [], set()
-    for which in (0, 1):
-        ins = [e for e in entries if e["role"] == "IN" and id(e) not in used]
-        outs = [e for e in entries if e["role"] == "OUT"
-                and id(e) not in used]
-        if which == 1:
-            ins = [e for e in ins if per_inst[e["instance"]] == 1]
-            outs = [e for e in outs if per_inst[e["instance"]] == 1]
-        by_key = {}
-        for e in outs:
-            by_key.setdefault(e["keys"][which], []).append(e)
-        counts = {}
-        for e in ins:
-            counts[e["keys"][which]] = counts.get(e["keys"][which], 0) + 1
-        for e in ins:
-            k = e["keys"][which]
-            if counts[k] == 1 and len(by_key.get(k, [])) == 1:
-                lanes.append((e, by_key[k][0], k))
-                used.add(id(e))
-                used.add(id(by_key[k][0]))
-    order = dict((id(e), i) for i, e in enumerate(entries))
-    lanes.sort(key=lambda t: order[id(t[0])])
-    arranged = []
-    for a, b, k in lanes:
-        a["lane"] = b["lane"] = k
-        arranged += [a, b]
-    for e in entries:
-        if id(e) not in used:
-            e["lane"] = e["keys"][0]
-            arranged.append(e)
-    pl.ports = [(e["net"], e["instance"], e["pin"]) for e in arranged]
-    pl.info = [{"port": i, "net": e["net"], "instance": e["instance"],
-                "pin": e["pin"], "lane": e["lane"], "role": e["role"]}
-               for i, e in enumerate(arranged, 1)]
+    for a, b in pairs:
+        if role.get(a) != "IN":
+            raise PortsError("--pair %s=%s: %s is not an IN net" % (a, b, a))
+        if role.get(b) != "OUT":
+            raise PortsError("--pair %s=%s: %s is not an OUT net" % (a, b, b))
+        if a in used or b in used:
+            raise PortsError("--pair %s=%s: one of them is paired already"
+                             % (a, b))
+        lanes.append((a, b, "by hand"))
+        used.update((a, b))
+
+    def keys_of(net, which):
+        if which == 0:
+            return set([lane_key(net)])
+        return set(lane_key(e) for e in beyond[net]
+                   if not stages.is_stimulus(g.by_name[e]))
+
+    for which, how in ((0, "net name"), (1, "instance name")):
+        free_in = [n for n in ins if n not in used]
+        free_out = [n for n in outs if n not in used]
+        ko = dict((n, keys_of(n, which)) for n in free_out)
+        ki = dict((n, keys_of(n, which)) for n in free_in)
+        for a in free_in:
+            match = [b for b in free_out if ki[a] & ko[b]]
+            if len(match) != 1:
+                continue
+            b = match[0]
+            back = [x for x in free_in if ki[x] & ko[b]]
+            if back != [a] or b in used:
+                continue
+            lanes.append((a, b, how))
+            used.update((a, b))
+    rank = dict((n, i) for i, n in enumerate(ins))
+    lanes.sort(key=lambda t: rank[t[0]])
+    pl.pairs = lanes
+    order = []
+    for a, b, how in lanes:
+        k = lane_key(a) if lane_key(a) == lane_key(b) else \
+            (sorted(keys_of(a, 1) & keys_of(b, 1)) or [lane_key(a)])[0]
+        order += [(a, k, how), (b, k, how)]
+    pl.unpaired = [n for n in ins + outs if n not in used]
+    order += [(n, lane_key(n), "") for n in pl.unpaired]
+    pl.ports = [(n, role[n]) for n, _k, _h in order]
+    pl.info = []
+    for i, (n, k, how) in enumerate(order, 1):
+        own = [e for e in beyond[n] if not stages.is_stimulus(g.by_name[e])]
+        pl.info.append({"port": i, "net": n, "role": role[n], "lane": k,
+                        "paired": how, "removed": beyond[n],
+                        "instance": ", ".join(own[:3]) +
+                        (" +%d" % (len(own) - 3) if len(own) > 3 else "")})
     return pl
 
 
-def candidates(deck, rails=graph_mod.DEFAULT_RAILS, analysis=None):
-    """The X instances a port can replace, in deck order, each with the
-    nets its ports would go on and whether it is an IO block at either end
-    of the chain (what a frequency-domain run usually takes out)."""
-    a = analysis or stages.analyze(deck, rails=rails)
-    ends = set(h for i, st in enumerate(a.stages, 1) if i in a.lane_stages
-               for h in st)
-    out = []
-    for el in deck.elements:
-        if el.kind != "X":
+def node_candidates(deck, rails=graph_mod.DEFAULT_RAILS, analysis=None):
+    """The nets where the channel meets something small beyond it - an IO
+    model, a driver and its source, a termination - in deck order, each
+    with what a port there takes out and the role it most likely plays::
+
+        {"net", "outside", "with", "role", "block", "stage", "driven",
+         "end"}
+
+    ``end`` says the block is at either end of the stage chain - where the
+    IO of a frequency-domain run usually is.
+
+    ``with`` names the other nets the same outside part sits on (the
+    second half of a differential driver), which go in together.
+    """
+    g = _Net(deck, rails, analysis)
+    place = g.a.place
+    found = OrderedDict()
+    seen = set()
+    for net in deck.net_users:
+        if net in seen or not g.signal(net) or not g.touches_hub(net):
             continue
-        try:
-            pl = plan(deck, [el.name], rails)
-        except PortsError:
-            continue
-        if not pl.ports:
-            continue
-        out.append({"name": el.name, "subckt": el.subckt or "",
-                    "nets": [n for n, _i, _k in pl.ports],
-                    "pins": [k for _n, _i, k in pl.ports],
-                    "end": el.name in ends,
-                    "where": "%s:%d" % (os.path.basename(el.path), el.line)})
-    return out
+        for el in g.users(net):
+            if el.name in g.hubs or el.name in seen:
+                continue
+            # the part beyond: everything reached without touching the
+            # channel's own nets
+            part, todo, edge = {el.name}, [el], set()
+            while todo:
+                cur = todo.pop()
+                for n in cur.nodes:
+                    if not g.signal(n):
+                        continue
+                    if g.touches_hub(n):
+                        edge.add(n)
+                        continue
+                    for o in g.users(n):
+                        if o.name not in part and o.name not in g.hubs:
+                            part.add(o.name)
+                            todo.append(o)
+            blocks = set(h.name for e in edge for h in g.users(e)
+                         if h.name in g.hubs)
+            if len(blocks) != 1 or len(edge) > 4:
+                continue               # between two blocks: the channel
+            seen.update(part)
+            names = sorted(part, key=g.order.get)
+            driven = any(stages.is_stimulus(g.by_name[p]) for p in names)
+            for e in _nets_in_order(deck, edge):
+                c = found.setdefault(e, {"net": e, "outside": [], "with": [],
+                                         "driven": False,
+                                         "block": next(iter(blocks))})
+                c["outside"] += [p for p in names if p not in c["outside"]]
+                c["with"] += [w for w in _nets_in_order(deck, edge)
+                              if w != e and w not in c["with"]]
+                c["driven"] = c["driven"] or driven
+    cands = list(found.values())
+    ends = set()
+    blocks = [st for st in g.a.stages if any(h in g.hubs for h in st)]
+    if blocks:
+        ends = set(blocks[0]) | set(blocks[-1])
+    for c in cands:
+        c["outside"].sort(key=g.order.get)
+        c["stage"] = place.get(c["block"])
+        c["end"] = c["block"] in ends
+    if any(c["driven"] for c in cands):
+        for c in cands:
+            c["role"] = "IN" if c["driven"] else "OUT"
+    else:
+        at = [c["stage"] for c in cands if c["stage"] is not None]
+        mid = (min(at) + max(at)) / 2.0 if at else 0
+        for c in cands:
+            c["role"] = "IN" if (c["stage"] or 0) <= mid else "OUT"
+    return cands
+
+
+def instance_nets(deck, names, rails=graph_mod.DEFAULT_RAILS, analysis=None):
+    """``(ins, outs)``: the nets where the instances ``names`` meet the
+    channel, as IN when a waveform source drives them, else OUT - so a
+    pick by instance name becomes a pick by node."""
+    by_name = dict((el.name, el) for el in deck.elements)
+    unknown = [n for n in names if n not in by_name]
+    if unknown:
+        raise PortsError("no instance called %s" % ", ".join(unknown))
+    if not names:
+        raise PortsError("pick at least one instance to take out")
+    cands = node_candidates(deck, rails, analysis)
+    ins, outs = [], []
+    for c in cands:
+        if any(n in c["outside"] for n in names):
+            (ins if c["role"] == "IN" else outs).append(c["net"])
+    if not ins and not outs:
+        raise PortsError("%s leave%s no net the channel reaches"
+                         % (", ".join(names), "s" if len(names) == 1 else ""))
+    return ins, outs
 
 
 def statement_spans(text):
@@ -305,11 +449,8 @@ def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     points = int(points or DEFAULTS["points"])
     z0 = z0 or DEFAULTS["z0"]
     _check_sweep(fstart, fstop, points, z0)
-    if not pl.ports:
-        raise PortsError("the picked instances leave no signal net for a "
-                         "port (all supply, bias, or nothing else on it)")
     if not pl.info:
-        arrange(deck, pl)
+        raise PortsError("no port to put on")
 
     top = os.path.abspath(deck.files[0])
     out_path = os.path.abspath(out_path)
@@ -409,13 +550,16 @@ def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base):
             block.append("* copied    : %s -> %s" % (orig, copy))
     block.append("* lines this tool commented out start with '%s'"
                  % MARK.strip())
+    for w in pl.warnings:
+        block.append("* note      : " + w)
     block.append("* ports: lane IN (driver end) then OUT (receiver end), "
                  "single-ended, to 0")
     block.append(".option post=2")
     for i in pl.info:
-        block.append("P%d %s 0 port=%d z0=%s dc=0 ac=0   $ %s %s  %s pin %d"
+        block.append("P%d %s 0 port=%d z0=%s dc=0 ac=0   $ %s %s%s"
                      % (i["port"], i["net"], i["port"], z0, i["lane"],
-                        i["role"], i["instance"], i["pin"]))
+                        i["role"], "  was " + i["instance"]
+                        if i["instance"] else ""))
     block.append(".ac dec %d %s %s" % (points, fstart, fstop))
     block.append(".lin " + LIN.format(base=base))
     block.append("")
@@ -454,9 +598,25 @@ def map_path(out_path):
 
 def ports_table(pl):
     """One line per port, for the terminal and the saved deck's reader."""
-    rows = ["port  lane        role  net                       from"]
+    rows = ["port  lane        role  net                       paired by      "
+            "takes out"]
     for i in pl.info:
-        rows.append("P%-4d %-11s %-5s %-25s %s pin %d"
+        rows.append("P%-4d %-11s %-5s %-25s %-14s %s"
                     % (i["port"], i["lane"], i["role"], i["net"],
-                       i["instance"], i["pin"]))
+                       i["paired"] or "-- unpaired", i["instance"] or "-"))
+    for w in pl.warnings:
+        rows.append("note: " + w)
     return "\n".join(rows)
+
+
+def match_nets(deck, patterns, cands, rails=graph_mod.DEFAULT_RAILS):
+    """Nets whose name starts with a match of one of ``patterns`` (so
+    ``die_ca`` is not ``mdie_ca0``): the candidates if any match, else
+    any signal net."""
+    rxs = [re.compile(p, re.I) for p in patterns]
+    hit = [c["net"] for c in cands if any(rx.match(c["net"]) for rx in rxs)]
+    if hit:
+        return hit
+    signal = stages._signal_nets(deck, rails)
+    return [n for n in deck.net_users
+            if any(rx.match(n) for rx in rxs) and signal(n)]

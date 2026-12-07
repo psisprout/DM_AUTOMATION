@@ -1,14 +1,17 @@
 """The ports window: ``primesim-dm ports deck.sp --gui``.
 
-The instances a port can replace, in deck order, each with the nets its
-ports would go on.  Pick the lanes to look at the way the terminate window
-works - click, Ctrl-click, Shift-click, or a search with *Select matches* -
-and *Take out* puts them on the list.  The sweep (start, stop, points per
-decade, z0) is set at the top; the right side shows the ports and the
-lines the copy ends with, and *Save* writes the frequency-domain deck.
+The nets where the channel meets something small beyond it - a driver and
+its source, a receiver model, ODT R and C - each with what a port there
+takes out.  Pick IN nodes (the driver end) and OUT nodes (the far end) -
+click, Ctrl-click, Shift-click, or a search with *Select matches*, then
+*Set IN* / *Set OUT*.  The lanes table shows how IN and OUT paired up
+(by net name, by the names of what was taken out, or by hand); select one
+IN and one OUT and *Pair these* to fix one.  The sweep is set at the top;
+the bottom right shows the lines the copy ends with, and *Save* writes the
+frequency-domain deck.
 
 What was picked is kept per deck (QSettings).  The deck itself comes from
-:func:`primesim_dm.ports.write`, which needs no Qt.
+:func:`primesim_dm.ports.build`, which needs no Qt.
 """
 
 import json
@@ -16,11 +19,12 @@ import os
 import sys
 
 from . import ports as ports_mod
+from . import stages
 from . import termgui
 from .qtcompat import QtCore, QtGui, QtWidgets, exec_
 from .termqt import _enum, _fixed_font, _shortcut
 
-INST = 2
+COLS = ["net", "set", "likely", "block", "beyond it (taken out)"]
 
 
 class PortsWindow(QtWidgets.QMainWindow):
@@ -33,14 +37,18 @@ class PortsWindow(QtWidgets.QMainWindow):
         self.out_path = out_path
         self.overwrite = overwrite
         self.saved_once = False
-        self.cands = ports_mod.candidates(deck, rails=self.rails)
-        self.picked = []          # instance names, kept in deck order
+        self.analysis = stages.analyze(deck, rails=self.rails)
+        self.cands = ports_mod.node_candidates(deck, rails=self.rails,
+                                               analysis=self.analysis)
+        self.by_net = dict((c["net"], c) for c in self.cands)
+        self.signal = stages._signal_nets(deck, self.rails)
+        self.ins, self.outs, self.pairs = [], [], []
         sweep = dict(ports_mod.DEFAULTS, **dict(
             (k, v) for k, v in (sweep or {}).items() if v))
         self.settings = settings or QtCore.QSettings("primesim-dm", "ports")
         self.deck_path = os.path.abspath(deck.files[0])
         self.setWindowTitle("ports - %s" % os.path.basename(self.deck_path))
-        self.resize(1250, 740)
+        self.resize(1300, 760)
         self._build(sweep)
         self._fill()
         self._load()
@@ -51,14 +59,15 @@ class PortsWindow(QtWidgets.QMainWindow):
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         head = QtWidgets.QLabel(
-            "<b>%s</b> &nbsp; %d instance(s) a port can replace"
-            % (self.deck_path.replace("&", "&amp;").replace("<", "&lt;"),
-               len(self.cands)))
+            "<b>%s</b> &nbsp; %d net(s) where the channel meets an IO model "
+            "or a termination" % (self.deck_path.replace("&", "&amp;")
+                                  .replace("<", "&lt;"), len(self.cands)))
         lay.addWidget(head)
 
         row = QtWidgets.QHBoxLayout()
         self.find = QtWidgets.QLineEdit()
-        self.find.setPlaceholderText("search: x_drv_dq*, re:^x_rcv_ca[0-3]$")
+        self.find.setPlaceholderText("search: die_dq*, re:^mdie_ca[0-3]$ "
+                                     "- or any signal net's exact name")
         self.find.returnPressed.connect(self.select_matches)
         self.find.textChanged.connect(self._on_find)
         row.addWidget(self.find, 2)
@@ -68,9 +77,9 @@ class PortsWindow(QtWidgets.QMainWindow):
         b = QtWidgets.QPushButton("Add matches")
         b.clicked.connect(lambda: self.select_matches(add=True))
         row.addWidget(b)
-        self.ends = QtWidgets.QCheckBox("IO blocks at the ends only")
-        self.ends.setToolTip("the drivers and receivers at either end of the "
-                             "chain - what a frequency-domain run takes out")
+        self.ends = QtWidgets.QCheckBox("ends of the chain only")
+        self.ends.setToolTip("nets on the blocks at either end of the stage "
+                             "chain - where a frequency-domain run's IO is")
         self.ends.setChecked(any(c["end"] for c in self.cands))
         self.ends.toggled.connect(lambda _on: self._on_find())
         row.addWidget(self.ends)
@@ -79,17 +88,20 @@ class PortsWindow(QtWidgets.QMainWindow):
         lay.addLayout(row)
 
         row = QtWidgets.QHBoxLayout()
-        b = QtWidgets.QPushButton("Take out selected")
-        b.setToolTip("replace the selected instances with ports (Enter)")
-        b.clicked.connect(self.take_out)
-        row.addWidget(b)
-        b = QtWidgets.QPushButton("Put back")
-        b.setToolTip("keep the selected instances in the deck (Delete)")
-        b.clicked.connect(self.put_back)
-        row.addWidget(b)
-        b = QtWidgets.QPushButton("Clear all")
-        b.clicked.connect(self.clear_all)
-        row.addWidget(b)
+        for label, tip, fn in (
+                ("Set IN", "the selected nets are the driver end (I)",
+                 lambda: self.set_role("IN")),
+                ("Set OUT", "the selected nets are the receiver / ODT end "
+                 "(O)", lambda: self.set_role("OUT")),
+                ("As suggested", "IN where a source drives what is beyond, "
+                 "OUT elsewhere", self.set_suggested),
+                ("Clear", "no port on the selected nets (Delete)",
+                 self.clear_selected),
+                ("Clear all", "", self.clear_all)):
+            b = QtWidgets.QPushButton(label)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b)
         row.addStretch(1)
         self.fields = {}
         for key, label, width in (("fstart", "start", 80),
@@ -106,8 +118,9 @@ class PortsWindow(QtWidgets.QMainWindow):
 
         split = QtWidgets.QSplitter()
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels(["instance / port net", "pin", "", "at"])
+        self.tree.setColumnCount(len(COLS))
+        self.tree.setHeaderLabels(COLS)
+        self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(_enum(
             QtWidgets.QAbstractItemView, "SelectionMode.ExtendedSelection"))
         self.tree.setUniformRowHeights(True)
@@ -120,6 +133,15 @@ class PortsWindow(QtWidgets.QMainWindow):
         bar = QtWidgets.QHBoxLayout()
         self.count = QtWidgets.QLabel("")
         bar.addWidget(self.count, 1)
+        b = QtWidgets.QPushButton("Pair these")
+        b.setToolTip("select one IN and one OUT net (either list) and pair "
+                     "them into a lane")
+        b.clicked.connect(self.pair_selected)
+        bar.addWidget(b)
+        b = QtWidgets.QPushButton("Unpair")
+        b.setToolTip("drop the hand-made pairs of the selected nets")
+        b.clicked.connect(self.unpair_selected)
+        bar.addWidget(b)
         self.btn_save = QtWidgets.QPushButton("Save deck")
         self.btn_save.clicked.connect(self.save)
         bar.addWidget(self.btn_save)
@@ -127,12 +149,22 @@ class PortsWindow(QtWidgets.QMainWindow):
         b.clicked.connect(self.save_as)
         bar.addWidget(b)
         sl.addLayout(bar)
+        vs = QtWidgets.QSplitter(_enum(QtCore.Qt, "Orientation.Vertical"))
+        self.lanes = QtWidgets.QTreeWidget()
+        self.lanes.setColumnCount(5)
+        self.lanes.setHeaderLabels(["port", "lane", "IN", "OUT",
+                                    "paired by"])
+        self.lanes.setRootIsDecorated(False)
+        self.lanes.setSelectionMode(_enum(
+            QtWidgets.QAbstractItemView, "SelectionMode.ExtendedSelection"))
+        vs.addWidget(self.lanes)
         self.preview = QtWidgets.QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setLineWrapMode(
             _enum(QtWidgets.QPlainTextEdit, "LineWrapMode.NoWrap"))
         self.preview.setFont(_fixed_font())
-        sl.addWidget(self.preview)
+        vs.addWidget(self.preview)
+        sl.addWidget(vs)
         split.addWidget(side)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
@@ -140,60 +172,66 @@ class PortsWindow(QtWidgets.QMainWindow):
 
         note = QtWidgets.QLabel(
             "click: select · Ctrl-click: add or drop · Shift-click: range · "
-            "Enter: take out · Del: put back · Ctrl+S: save. The deck is "
-            "never changed: the copy comments the taken-out lines with *fd* "
-            "and adds the ports, .ac and .lin at the end.")
+            "I / O: set IN / OUT · Del: clear · Ctrl+S: save. A port goes on "
+            "each picked net; what is beyond it, away from the channel, is "
+            "commented out with *fd* in the copy - the deck is never "
+            "changed.")
         note.setWordWrap(True)
         lay.addWidget(note)
         self.setCentralWidget(central)
 
-        _shortcut("Return", self.tree, self.take_out)
-        _shortcut("Delete", self, self.put_back)
+        _shortcut("I", self.tree, lambda: self.set_role("IN"))
+        _shortcut("O", self.tree, lambda: self.set_role("OUT"))
+        _shortcut("Delete", self, self.clear_selected)
         _shortcut("Ctrl+F", self, lambda: (self.find.setFocus(),
                                            self.find.selectAll()))
         _shortcut("Ctrl+S", self, self.save)
         _shortcut("Escape", self, self.tree.clearSelection)
 
     def _fill(self):
-        bold = QtGui.QFont()
-        bold.setBold(True)
         self.role = _enum(QtCore.Qt, "ItemDataRole.UserRole")
-        self.heads = {}
+        self.rows = {}
         for c in self.cands:
-            top = QtWidgets.QTreeWidgetItem(
-                ["%s  (%s)" % (c["name"], c["subckt"]),
-                 "%d port(s)" % len(c["nets"]), "", c["where"]])
-            top.setData(0, self.role, c["name"])
-            for col in range(4):
-                top.setFont(col, bold)
-            for net, pin in zip(c["nets"], c["pins"]):
-                child = QtWidgets.QTreeWidgetItem([net, "pin %d" % pin, "",
-                                                   ""])
-                child.setData(0, self.role, c["name"])
-                top.addChild(child)
-            self.tree.addTopLevelItem(top)
-            self.heads[c["name"]] = top
-        self.tree.collapseAll()
-        for col in range(4):
+            self._row(c["net"])
+        for col in range(len(COLS)):
             self.tree.resizeColumnToContents(col)
         self._on_find()
 
+    def _row(self, net):
+        c = self.by_net.get(net)
+        beyond = stages._names(c["outside"]) if c else "(typed in)"
+        if c and c["with"]:
+            beyond += "   with " + ", ".join(c["with"])
+        item = QtWidgets.QTreeWidgetItem(
+            [net, "", c["role"] if c else "", c["block"] if c else "",
+             beyond])
+        item.setData(0, self.role, net)
+        self.tree.addTopLevelItem(item)
+        self.rows[net] = item
+        return item
+
     # ---- picking --------------------------------------------------------
     def selected(self):
-        names = []
-        for item in self.tree.selectedItems():
-            name = item.data(0, self.role)
-            if name and name not in names:
-                names.append(name)
-        return names
+        nets = []
+        for tree in (self.tree, self.lanes):
+            for item in tree.selectedItems():
+                for col in ((0,) if tree is self.tree else (2, 3)):
+                    net = item.data(col, self.role)
+                    if net and net not in nets:
+                        nets.append(net)
+        if not nets:
+            typed = self.find.text().strip()
+            if typed in self.deck.net_users and self.signal(typed):
+                nets = [typed]
+        return nets
 
     def _matches(self):
         pred, err = termgui.name_matcher(self.find.text())
         if pred is None:
             return None, err
-        return [c["name"] for c in self.cands
-                if pred(c["name"]) or pred(c["subckt"])
-                or any(pred(n) for n in c["nets"])], ""
+        return [c["net"] for c in self.cands
+                if pred(c["net"]) or pred(c["block"])
+                or any(pred(n) for n in c["outside"])], ""
 
     def _on_find(self):
         hits, err = self._matches()
@@ -203,10 +241,13 @@ class PortsWindow(QtWidgets.QMainWindow):
                               "" if hits is None else "%d found" % len(hits))
         show = set(hits) if hits is not None else None
         ends_only = self.ends.isChecked()
-        for c in self.cands:
-            hide = (ends_only and not c["end"]) or \
-                (show is not None and c["name"] not in show)
-            self.heads[c["name"]].setHidden(hide)
+        picked = set(self.ins) | set(self.outs)
+        for net, item in self.rows.items():
+            c = self.by_net.get(net)
+            hide = net not in picked and (
+                (ends_only and c is not None and not c["end"]) or
+                (show is not None and net not in show))
+            item.setHidden(hide)
 
     def select_matches(self, add=False):
         hits, err = self._matches()
@@ -214,30 +255,75 @@ class PortsWindow(QtWidgets.QMainWindow):
             return
         if not add:
             self.tree.clearSelection()
-        for name in hits:
-            item = self.heads[name]
+        for net in hits:
+            item = self.rows[net]
             if not item.isHidden():
                 item.setSelected(True)
 
-    def take_out(self):
-        names = self.selected()
-        if not names:
-            self.statusBar().showMessage("select instances first", 3000)
-            return
-        order = [c["name"] for c in self.cands]
-        self.picked = [n for n in order if n in set(self.picked) | set(names)]
-        self._keep()
-        self._refresh()
+    def _with(self, nets):
+        """The nets plus the other halves of what is beyond them."""
+        out = []
+        for n in nets:
+            for m in [n] + (self.by_net[n]["with"] if n in self.by_net
+                            else []):
+                if m not in out:
+                    out.append(m)
+        return out
 
-    def put_back(self):
+    def set_role(self, role, nets=None):
+        nets = self._with(nets if nets is not None else self.selected())
+        if not nets:
+            self.statusBar().showMessage("select nets first", 3000)
+            return
+        for n in nets:
+            if n not in self.rows:
+                self._row(n)
+        self.ins = [n for n in self.ins if n not in nets]
+        self.outs = [n for n in self.outs if n not in nets]
+        (self.ins if role == "IN" else self.outs).extend(nets)
+        self.pairs = [p for p in self.pairs
+                      if p[0] in self.ins and p[1] in self.outs]
+        self._changed()
+
+    def set_suggested(self):
+        nets = self._with(self.selected())
+        for role in ("IN", "OUT"):
+            self.set_role(role, [n for n in nets if n in self.by_net
+                                 and self.by_net[n]["role"] == role])
+
+    def clear_selected(self):
         drop = set(self.selected())
-        self.picked = [n for n in self.picked if n not in drop]
-        self._keep()
-        self._refresh()
+        self.ins = [n for n in self.ins if n not in drop]
+        self.outs = [n for n in self.outs if n not in drop]
+        self.pairs = [p for p in self.pairs
+                      if p[0] not in drop and p[1] not in drop]
+        self._changed()
 
     def clear_all(self):
-        self.picked = []
+        self.ins, self.outs, self.pairs = [], [], []
+        self._changed()
+
+    def pair_selected(self):
+        nets = self.selected()
+        a = [n for n in nets if n in self.ins]
+        b = [n for n in nets if n in self.outs]
+        if len(a) != 1 or len(b) != 1:
+            self.statusBar().showMessage(
+                "select exactly one IN net and one OUT net", 4000)
+            return
+        self.pairs = [p for p in self.pairs
+                      if a[0] not in p and b[0] not in p] + [(a[0], b[0])]
+        self._changed()
+
+    def unpair_selected(self):
+        drop = set(self.selected())
+        self.pairs = [p for p in self.pairs
+                      if p[0] not in drop and p[1] not in drop]
+        self._changed()
+
+    def _changed(self):
         self._keep()
+        self._on_find()
         self._refresh()
 
     # ---- what the copy would be -------------------------------------------
@@ -246,11 +332,12 @@ class PortsWindow(QtWidgets.QMainWindow):
 
     def build(self, path=None):
         """``(text, plan, error)`` for the picks as they stand."""
-        if not self.picked:
-            return None, None, "nothing taken out yet"
+        if not self.ins and not self.outs:
+            return None, None, "no IN or OUT node picked yet"
         try:
-            pl = ports_mod.plan(self.deck, self.picked, self.rails)
-            ports_mod.arrange(self.deck, pl, self.rails)
+            pl = ports_mod.node_plan(self.deck, self.ins, self.outs,
+                                     pairs=self.pairs, rails=self.rails,
+                                     analysis=self.analysis)
             files = ports_mod.build(self.deck, pl, path or self.out_path,
                                     **self.sweep())
         except (ports_mod.PortsError, ValueError) as exc:
@@ -260,36 +347,77 @@ class PortsWindow(QtWidgets.QMainWindow):
 
     def _refresh(self):
         green = QtGui.QBrush(QtGui.QColor("#1f7a4d"))
-        for name, top in self.heads.items():
-            on = name in self.picked
-            top.setText(2, "→ ports" if on else "")
-            top.setForeground(2, green if on else QtGui.QBrush())
-        self.tree.resizeColumnToContents(2)
+        blue = QtGui.QBrush(QtGui.QColor("#1f4e9a"))
+        for net, item in self.rows.items():
+            on = "IN" if net in self.ins else "OUT" if net in self.outs \
+                else ""
+            item.setText(1, on)
+            item.setForeground(1, green if on == "IN" else blue if on
+                               else QtGui.QBrush())
+        self.tree.resizeColumnToContents(1)
+        self.lanes.clear()
         text, pl, err = self.build()
         if err:
             self.preview.setPlainText(err)
             self.count.setText("")
             return
+        red = QtGui.QBrush(QtGui.QColor("#c0392b"))
+        info = dict((i["net"], i) for i in pl.info)
+        for a, b, how in pl.pairs:
+            item = QtWidgets.QTreeWidgetItem(
+                ["%d, %d" % (info[a]["port"], info[b]["port"]),
+                 info[a]["lane"], a, b, how])
+            item.setData(2, self.role, a)
+            item.setData(3, self.role, b)
+            self.lanes.addTopLevelItem(item)
+        for n in pl.unpaired:
+            i = info[n]
+            item = QtWidgets.QTreeWidgetItem(
+                [str(i["port"]), i["lane"], n if i["role"] == "IN" else "",
+                 n if i["role"] == "OUT" else "", "unpaired"])
+            item.setData(2 if i["role"] == "IN" else 3, self.role, n)
+            for col in range(5):
+                item.setForeground(col, red)
+            self.lanes.addTopLevelItem(item)
+        for col in range(5):
+            self.lanes.resizeColumnToContents(col)
         tail = text[text.index("* ---- primesim-dm ports"):]
         self.preview.setPlainText(ports_mod.ports_table(pl) + "\n\n" + tail)
-        self.count.setText("%d instance(s) out, %d port(s)"
-                           % (len(pl.removed), len(pl.ports)))
+        self.count.setText("%d port(s), %d lane(s), %d unpaired, %d "
+                           "element(s) out"
+                           % (len(pl.ports), len(pl.pairs),
+                              len(pl.unpaired),
+                              len(pl.removed) + len(pl.stimuli)))
 
     # ---- keeping the work -------------------------------------------------
     def _key(self):
-        return "picked/" + self.deck_path
+        return "nodes/" + self.deck_path
 
     def _keep(self):
-        self.settings.setValue(self._key(), json.dumps(self.picked))
+        self.settings.setValue(self._key(), json.dumps(
+            {"in": self.ins, "out": self.outs,
+             "pairs": [list(p) for p in self.pairs]}))
         self.settings.sync()
 
     def _load(self):
         raw = self.settings.value(self._key(), "")
         try:
-            names = json.loads(raw) if raw else []
+            got = json.loads(raw) if raw else {}
         except (TypeError, ValueError):
-            names = []
-        self.picked = [c["name"] for c in self.cands if c["name"] in names]
+            got = {}
+        if not isinstance(got, dict):
+            got = {}
+        ok = lambda n: n in self.deck.net_users and self.signal(n)
+        self.ins = [n for n in got.get("in", []) if ok(n)]
+        self.outs = [n for n in got.get("out", []) if ok(n)
+                     and n not in self.ins]
+        self.pairs = [tuple(p) for p in got.get("pairs", [])
+                      if len(p) == 2 and p[0] in self.ins
+                      and p[1] in self.outs]
+        for n in self.ins + self.outs:
+            if n not in self.rows:
+                self._row(n)
+        self._on_find()
 
     # ---- saving -----------------------------------------------------------
     def write(self, path):

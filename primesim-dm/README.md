@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 303개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 308개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -521,13 +521,14 @@ net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다
 
 ## `ports` — 주파수 영역 덱 만들기 (S-parameter)
 
-고른 lane 의 IO 모델(`x_drv_*`, `x_rcv_*` 등)을 떼고, 그 자리에 port 를 단 **덱 사본**을 만듭니다.
-원본 덱은 건드리지 않습니다.
+**IN 노드**(드라이버가 채널과 만나는 곳)와 **OUT 노드**(수신단, ODT 가 달린 곳)를 고르면,
+각 노드에서 **채널 반대편에 있는 것**(드라이버와 그 PWL, ODT 의 R/C, 수신 모델 ...)을 떼고 그 노드에 port 를 단
+**덱 사본**을 만듭니다. 원본 덱은 건드리지 않습니다.
 
 ```bash
-primesim-dm ports /proj/sim/deck.sp                                    # 뗄 수 있는 인스턴스 목록
-primesim-dm ports /proj/sim/deck.sp --pick '^x_drv_ca[01]$' --pick '^x_rcv_ca[01]$'
-primesim-dm ports /proj/sim/deck.sp --gui                              # 창에서 고르기
+primesim-dm ports /proj/sim/deck.sp                                  # port 를 달 만한 노드 목록과 각각 떼는 것
+primesim-dm ports /proj/sim/deck.sp --in 'die_ca[01]$' --out 'mdie_ca[01]$'
+primesim-dm ports /proj/sim/deck.sp --gui                            # 창에서 고르기
 ```
 
 결과는 덱 옆 `<덱>.fd.sp` (`-o` 로 변경, 있으면 `--overwrite` 필요):
@@ -535,11 +536,12 @@ primesim-dm ports /proj/sim/deck.sp --gui                              # 창에�
 ```spice
 *fd* v_ca0 in_ca0 0 PWL(0 0 1n 1.1)                       <- 떼어낸 줄은 *fd* 로 주석
 *fd* x_drv_ca0 in_ca0 die_ca0 padep padip padeg drv_ca
+*fd* r_odt_ca0 mdie_ca0 0 60
 *fd* .tran 1p 10n
 ...
 .option post=2
-P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ ca0 IN  x_drv_ca0 pin 1
-P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  x_rcv_ca0 pin 0
+P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ ca0 IN  was x_drv_ca0
+P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  was x_rcv_ca0, r_odt_ca0
 .ac dec 100 1meg 20g
 .lin sparcalc=1 format=touchstone filename='deck_fd'
 .end
@@ -547,15 +549,19 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  x_rcv_ca0 pin 0
 
 | 규칙 | |
 |---|---|
-| port 위치 | 뗀 인스턴스의 **신호 net** 중 채널 쪽(다른 블록이 아직 붙어 있는 net)에만. 전원·bias·드라이버 전원(`--analyze --explain` 과 같은 판단)에는 안 닮 |
-| 같이 떼는 것 | 그 인스턴스에만 붙어 있던 PWL/PULSE 등 자극원. `.tran` 도 주석 처리 |
-| 차동 | p/n 각각 single-ended port |
+| 노드 고르기 | `--in` / `--out` 은 net 이름을 **앞에서부터** 맞춤 (`die_ca` 는 `mdie_ca0` 와 안 맞음). 목록의 노드가 우선이고, 없으면 아무 신호 net |
+| 떼는 것 | 노드에 붙은 것 중 **큰 블록(패키지·보드 모델 등)으로 이어지지 않는 것**과, 그 뒤로 신호 net 을 따라 닿는 모든 것. 전원·bias·접지·드라이버 전원(`--analyze --explain` 과 같은 판단)에서 멈춤. 반대쪽 노드로 이어지는 것도 채널로 봄 |
+| 안 떼기 | `--keep REGEX` 로 맞는 소자는 남김 (예: 채널의 pad C) |
+| 차동 | p/n 각각 single-ended port. 차동 드라이버는 **p/n 노드를 둘 다** 골라야 뗌 (하나만 고르면 경고) |
 | 기준 | 전부 접지(`0`) |
 | port 번호 | **lane 마다 IN(홀수) → OUT(짝수)**: P1/P2 = ca0, P3/P4 = ca1 ... 짝 없는 port 는 뒤에 |
-| IN / OUT | 자극원(PWL 등)이 붙어 있던 쪽이 IN. 자극원이 없으면 단계 분석에서 앞쪽이 IN |
-| lane 이름 | net 이름의 마지막 토큰으로 양 끝을 짝지음 (`die_ca0` ↔ `mdie_ca0` → `ca0`). 안 되면 인스턴스 이름 (`x_drv_ca0` ↔ `x_rcv_ca0`) |
-| port 표 | `<덱>.fd.ports.json` 에 port 마다 lane, IN/OUT, net, 인스턴스. 덱의 P 줄 주석에도 같은 내용 |
-| include | 떼려는 인스턴스가 include 파일 안에 있으면 **그 파일도 `이름.fd.inc` 로 복사**해서 거기서 주석 처리하고, top 덱의 include 를 사본으로 바꿈 (중간 include 도 같이). 원본은 그대로. 다른 폴더에 쓰면 나머지 상대 경로 include 는 절대 경로로 |
+| 짝 맞추기 | net 이름 마지막 토큰 (`die_ca0` ↔ `mdie_ca0` → `ca0`) → 안 되면 떼는 소자 이름 (`x_drv_ca0` ↔ `r_odt_ca0`) → 그래도 안 되면 `--pair IN=OUT` 으로 직접. 출력 표의 `paired by` 열에서 확인 |
+| 인스턴스로 고르기 | `--pick REGEX` 는 그 인스턴스가 채널과 만나는 노드로 바뀜 (자극원이 붙어 있으면 IN, 아니면 OUT) |
+| port 표 | `<덱>.fd.ports.json` 에 port 마다 lane, IN/OUT, net, 짝 맞춘 방법, 뗀 소자. 덱의 P 줄 주석에도 |
+| include | 떼려는 소자가 include 파일 안에 있으면 **그 파일도 `이름.fd.inc` 로 복사**해서 거기서 주석 처리하고, top 덱의 include 를 사본으로 바꿈 (중간 include 도 같이). 원본은 그대로. 다른 폴더에 쓰면 나머지 상대 경로 include 는 절대 경로로 |
+
+창(`--gui`): 노드 표에서 고르고 `Set IN` / `Set OUT` (또는 `I` / `O` 키, `As suggested` 는 자극원 쪽을 IN 으로).
+오른쪽 lane 표에서 짝을 확인하고, 틀리면 IN 하나 OUT 하나를 골라 `Pair these`. 목록에 없는 net 은 검색 칸에 이름을 정확히 쓰고 `Set IN/OUT`.
 
 | 옵션 | 기본 | |
 |---|---|---|
@@ -568,7 +574,7 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  x_rcv_ca0 pin 0
 **돌리고 IL / RL / PSXT 보기**
 
 ```bash
-primesim-dm ports /proj/sim/deck.sp --pick '^x_drv_' --pick '^x_rcv_' --run
+primesim-dm ports /proj/sim/deck.sp --in die_ --out mdie_ --run
 ```
 
 `--run` 은 덱을 저장한 뒤 `primesim_sub -spice -cpu 4 -i <덱>` 으로 돌리고(`--run-cmd`, `--cpu` 로 변경),
@@ -1092,7 +1098,7 @@ primesim_dm/
   stages.py      graph --analyze: 큰 블록의 단계, 묶음, 레인 모양
   termgui.py     terminate --gui: 열린 노드 목록, .inc 만들기, HTML 화면
   termqt.py      terminate --gui: Qt 창
-  ports.py       ports: IO 모델을 떼고 port 를 단 주파수 영역 덱 사본
+  ports.py       ports: IN/OUT 노드에 port, 그 바깥을 뗀 주파수 영역 덱 사본
   portsqt.py     ports --gui: Qt 창
   fdview.py      fdview: .sNp + port 표 -> lane 별 IL / RL / PSXT 페이지
   qtcompat.py    PyQt5/6, PySide2/6 중 설치된 것 사용 (chanxt 와 같음)
@@ -1101,7 +1107,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 303개
+tests/           unittest (표준 라이브러리), 308개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
