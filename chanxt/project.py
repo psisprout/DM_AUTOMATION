@@ -158,6 +158,7 @@ class Project:
 
     def __post_init__(self) -> None:
         self._rx_cache: Dict[str, object] = {}
+        self._origin_cache: Dict[str, tuple] = {}
 
     def _rx(self, pattern: str):
         rx = self._rx_cache.get(pattern)
@@ -168,10 +169,11 @@ class Project:
 
     # -- ports -----------------------------------------------------------
 
-    def ports(self):
-        """(model, index, name, net, side) for every port of every model."""
+    def ports(self, every: bool = False):
+        """(model, index, name, net, side) for every port of every analysed
+        model (``every``: of every model, analysed or not)."""
         for m in self.models:
-            if not m.analyse:
+            if not m.analyse and not every:
                 continue
             names = m.port_names or [f"P{i + 1}" for i in range(len(m.ports))]
             for i, pm in enumerate(m.ports):
@@ -181,7 +183,7 @@ class Project:
         """Every port name once, in file order of the first model that has it
         (only ``model``'s ports when given)."""
         out, seen = [], set()
-        for m, _, name, _, _ in self.ports():
+        for m, _, name, _, _ in self.ports(every=bool(model)):
             if model and m.alias != model:
                 continue
             if name not in seen:
@@ -199,20 +201,126 @@ class Project:
     # port name), and ``model``'s own, which wins for that model.  Passing
     # model="" reads / writes the shared level.
 
-    def role_of_port(self, port: str, model: str = "") -> str:
-        own = self.model_role.get(model, {}).get(port) if model else None
-        if own in (ROLE_SIGNAL, ROLE_TERM):
-            return own
-        manual = self.port_role.get(port)
-        if manual in (ROLE_SIGNAL, ROLE_TERM):
-            return manual
+    # A port of a connected model came from a port of one of its parts (which
+    # may itself be a connected model).  A setting is looked up along that
+    # chain: the model's own, then each part's own, then the shared setting,
+    # then the default by name - so what was set on the package or the board
+    # survives however many times they are joined.
+
+    def _spec(self, alias: str) -> Optional[ModelSpec]:
+        for m in self.models:
+            if m.alias == alias:
+                return m
+        return None
+
+    def origins(self, spec: ModelSpec) -> Dict[str, Tuple[str, str]]:
+        """Port of a connected model -> (part alias, port name in that part)."""
+        specs = {m.alias: m for m in self.models}
+        names = [specs[a].port_names if a in specs else [] for a in spec.parts]
+        sig = (tuple(spec.parts), tuple(tuple(x) for x in spec.links),
+               tuple((len(n), n[0] if n else "", n[-1] if n else "") for n in names))
+        cache = self._origin_cache
+        hit = cache.get(spec.alias)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        used = set()
+        for a, pa, b, pb in spec.links:
+            used |= {(a, pa), (b, pb)}
+        free = [(a, n) for a, ns in zip(spec.parts, names) for n in ns if (a, n) not in used]
+        count: Dict[str, int] = {}
+        for _, n in free:
+            count[n] = count.get(n, 0) + 1
+        out = {(f"{n}~{a}" if count[n] > 1 else n): (a, n) for a, n in free}
+        cache[spec.alias] = (sig, out)
+        return out
+
+    def origin_chain(self, model: str, port: str) -> List[Tuple[str, str]]:
+        """[(model, port), (part, its port), (part of the part, ...), ...]."""
+        out = [(model, port)]
+        seen = {model}
+        while True:
+            spec = self._spec(model)
+            if spec is None or not spec.combined:
+                return out
+            hit = self.origins(spec).get(port)
+            if hit is None or hit[0] in seen:
+                return out
+            model, port = hit
+            seen.add(model)
+            out.append(hit)
+
+    def flatten(self, alias, _seen=()):
+        """A connected model (alias, or a ModelSpec not yet in the project)
+        as its original pieces, however deeply nested.
+
+        Returns ``(leaves, links, finals, groups)``: the plain models in order,
+        every connection between their ports (inner ones too), the final
+        port name of each surviving (leaf, port), and each nested connected
+        model as (alias, its leaves).
+        """
+        spec = alias if isinstance(alias, ModelSpec) else self._spec(alias)
+        alias = spec.alias if isinstance(alias, ModelSpec) else alias
+        if spec is None or not spec.combined or alias in _seen:
+            names = spec.port_names if spec is not None else []
+            return [alias], [], {(alias, n): n for n in names}, []
+        leaves, links, groups = [], [], []
+        to_leaf: Dict[Tuple[str, str], Tuple[str, str]] = {}
+        for a in spec.parts:
+            lv, lk, fin, grp = self.flatten(a, _seen + (alias,))
+            leaves += [x for x in lv if x not in leaves]
+            links += lk
+            groups += grp
+            if len(lv) > 1:
+                groups.append((a, lv))
+            for leaf_port, name in fin.items():
+                to_leaf[(a, name)] = leaf_port
+        for a, pa, b, pb in spec.links:
+            la, lb = to_leaf.get((a, pa)), to_leaf.get((b, pb))
+            if la and lb:
+                links.append([la[0], la[1], lb[0], lb[1]])
+        finals = {}
+        for final, (a, n) in self.origins(spec).items():
+            if (a, n) in to_leaf:
+                finals[to_leaf[(a, n)]] = final
+        return leaves, links, finals, groups
+
+    def _resolve(self, port: str, model: str, own_of, shared: dict, skip_own: bool = False):
+        """(value, source) along the chain; source is a model alias, "shared" or "default"."""
+        chain = self.origin_chain(model, port) if model else [("", port)]
+        for a, n in chain[1 if skip_own else 0:]:
+            if a:
+                d = own_of(a)
+                if n in d:
+                    return d[n], a
+        for _, n in chain:
+            if n in shared:
+                return shared[n], "shared"
+        return None, "default"
+
+    def role_source(self, port: str, model: str = "") -> str:
+        """Where the role of ``port`` in ``model`` comes from: a model alias
+        (``model`` itself, or a part), "shared" or "default"."""
+        return self._resolve(port, model, lambda a: self.model_role.get(a, {}), self.port_role)[1]
+
+    def load_source(self, port: str, model: str = "") -> str:
+        return self._resolve(port, model, lambda a: self.model_load.get(a, {}), self.port_load)[1]
+
+    def dir_source(self, scenario: Scenario, port: str, model: str = "") -> str:
+        return self._resolve(port, model, lambda a: scenario.model_ports.get(a, {}),
+                             scenario.ports)[1]
+
+    def role_of_port(self, port: str, model: str = "", skip_own: bool = False) -> str:
+        role, _ = self._resolve(port, model, lambda a: self.model_role.get(a, {}),
+                                self.port_role, skip_own)
+        if role in (ROLE_SIGNAL, ROLE_TERM):
+            return role
         return ROLE_TERM if self.default_load_type(port) else ROLE_SIGNAL
 
     def set_port_role(self, port: str, role: str, model: str = "") -> None:
         if model:
             own = self.model_role.setdefault(model, {})
             own.pop(port, None)
-            if role != self.role_of_port(port):
+            if role != self.role_of_port(port, model, skip_own=True):
                 own[port] = role
             if not own:
                 self.model_role.pop(model, None)
@@ -225,10 +333,7 @@ class Project:
 
     def load_of_port(self, port: str, model: str = "") -> TermRule:
         """The load of a termination port (Z0 when nothing says otherwise)."""
-        own = self.model_load.get(model, {}).get(port) if model else None
-        if own is not None:
-            return own
-        rule = self.port_load.get(port)
+        rule, _ = self._resolve(port, model, lambda a: self.model_load.get(a, {}), self.port_load)
         if rule is not None:
             return rule
         return TermRule(type=self.default_load_type(port) or "z0")
@@ -273,7 +378,7 @@ class Project:
 
     def port_info(self, port: str, model: str = "") -> Tuple[str, str]:
         """(net, side) of a port name, from ``model`` or the first model that has it."""
-        for m, _, name, net, loc in self.ports():
+        for m, _, name, net, loc in self.ports(every=bool(model)):
             if name == port and (not model or m.alias == model):
                 return net, loc
         return "", ""
@@ -294,7 +399,7 @@ class Project:
     def signal_nets(self, model: str = "") -> Dict[str, Dict[str, List[str]]]:
         """net -> side -> port names, over the signal ports of every model (or ``model``)."""
         out: Dict[str, Dict[str, List[str]]] = {}
-        for m, _, name, net, loc in self.ports():
+        for m, _, name, net, loc in self.ports(every=bool(model)):
             if model and m.alias != model:
                 continue
             if net and self.role_of_port(name, m.alias) == ROLE_SIGNAL:
@@ -334,19 +439,18 @@ class Project:
                 return s
         return None
 
-    def dir_of(self, scenario: Scenario, port: str, model: str = "") -> str:
+    def dir_of(self, scenario: Scenario, port: str, model: str = "", skip_own: bool = False) -> str:
         """"in", "out" or "" for ``port`` of ``model`` in ``scenario``."""
-        own = scenario.model_ports.get(model, {}) if model else {}
-        if port in own:
-            return own[port]
-        return scenario.ports.get(port, "")
+        d, _ = self._resolve(port, model, lambda a: scenario.model_ports.get(a, {}),
+                             scenario.ports, skip_own)
+        return d or ""
 
     def set_port_dir(self, scenario: Scenario, port: str, direction: str, model: str = "") -> None:
         direction = direction if direction in (DIR_IN, DIR_OUT) else ""
         if model:
             own = scenario.model_ports.setdefault(model, {})
             own.pop(port, None)
-            if direction != scenario.ports.get(port, ""):
+            if direction != self.dir_of(scenario, port, model, skip_own=True):
                 own[port] = direction
             if not own:
                 scenario.model_ports.pop(model, None)

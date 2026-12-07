@@ -360,3 +360,75 @@ class JoinedPortMap(unittest.TestCase):
             q = Project.load(path)
             load_networks(q, log=lambda *_: None)
             self.assertEqual({m.loc for m in q.models[2].ports}, {"die1", "U1100"})
+
+
+class Nested(unittest.TestCase):
+    """pkg + brd = ch, then ch + dram = ch2: the parts' own settings carry through."""
+
+    def setUp(self):
+        from chanxt.project import ROLE_TERM, TermRule, default_scenario
+
+        f = np.linspace(1e8, 1e10, 11)
+        n = ["DQ0", "DQ1", "DQ2"]
+
+        def mk(sides, seed):
+            names = [f"{x}_{s}" for s in sides for x in n] + [f"NC_{sides[0]}"]
+            return net_from_y(f, rc_y(f, len(names), seed), names)
+
+        self.N = {"pkg": mk(("die", "bga"), 1), "brd": mk(("ball", "top"), 2), "dram": mk(("pad", "core"), 3)}
+        p = self.p = Project()
+        for a, net in self.N.items():
+            add_model(p, net, a)
+        _, self.N["ch"], _ = add_combined(p, self.N, "ch", ["pkg", "brd"],
+                                          [["pkg", f"{x}_bga", "brd", f"{x}_ball"] for x in n])
+        _, self.N["ch2"], _ = add_combined(p, self.N, "ch2", ["ch", "dram"],
+                                           [["ch", f"{x}_top", "dram", f"{x}_pad"] for x in n])
+        for m in p.models:
+            m.analyse = m.alias == "ch2"
+        p.sync_locations()
+        p.scenarios = [default_scenario(p)]
+        # settings made on the pieces
+        p.set_port_role("DQ2_die", ROLE_TERM, "pkg")              # pkg only
+        p.set_port_load("DQ2_die", TermRule(type="r", r=40.0), "pkg")
+        p.set_port_load("NC_ball", TermRule(type="short"), "brd")  # a brd port that stays a port
+        p.set_port_dir(p.scenarios[0], "DQ1_core", "", "dram")    # dram: DQ1 core not OUT
+        self.ROLE_TERM = ROLE_TERM
+
+    def test_settings_follow_the_chain(self):
+        p = self.p
+        self.assertEqual(p.origin_chain("ch2", "DQ2_die"), [("ch2", "DQ2_die"), ("ch", "DQ2_die"), ("pkg", "DQ2_die")])
+        self.assertEqual(p.role_of_port("DQ2_die", "ch2"), self.ROLE_TERM)
+        self.assertEqual(p.role_source("DQ2_die", "ch2"), "pkg")
+        self.assertEqual(p.load_of_port("DQ2_die", "ch2").r, 40.0)
+        self.assertEqual(p.role_of_port("DQ2_die", "brd"), "signal")  # other models untouched
+        self.assertEqual(p.load_of_port("NC_ball", "ch2").type, "short")
+        self.assertEqual(p.dir_of(p.scenarios[0], "DQ1_core", "ch2"), "")
+        self.assertEqual(p.dir_source(p.scenarios[0], "DQ1_core", "ch2"), "dram")
+        # the joined model's own setting wins; setting it back to the inherited value drops it
+        p.set_port_role("DQ2_die", "signal", "ch2")
+        self.assertEqual(p.role_of_port("DQ2_die", "ch2"), "signal")
+        p.set_port_role("DQ2_die", self.ROLE_TERM, "ch2")
+        self.assertNotIn("ch2", p.model_role)
+        # the analysis uses them: DQ2 has no signal port at the die, DQ1 receives nowhere
+        a = Analysis(p, self.N).build()
+        ils = {k.victim for k in a.keys("ch2") if k.kind == "IL"}
+        self.assertEqual(ils, {"DQ0"})
+
+    def test_diagram_keeps_the_pieces(self):
+        from chanxt import diagram
+
+        d = diagram.for_model(self.p, self.N, "ch2", self.p.scenarios[0])
+        self.assertEqual([b.title for b in d.boxes], ["pkg", "brd", "dram"])
+        self.assertEqual([g.title for g in d.groups], ["ch"])
+        self.assertEqual(d.counts["connections"], 6)  # 3 inside ch, 3 from ch to dram
+        by = {(p.part, p.name): p for p in d.ports}
+        self.assertEqual(len({by[(0, "DQ0_die")].y, by[(1, "DQ0_top")].y, by[(2, "DQ0_core")].y}), 1)
+        self.assertEqual(by[(0, "DQ2_die")].text, "R R=40")
+        self.assertEqual(by[(1, "NC_ball")].status, "dangling")  # faces pkg, not connected
+        self.assertIn("Short", by[(1, "NC_ball")].text)
+        self.assertIn("ch", diagram.to_svg(d))
+        # a preview of ch + dram from the Connect dialog draws the same
+        pv = diagram.for_model(self.p, self.N, "new", self.p.scenarios[0], parts=["ch", "dram"],
+                               links=[["ch", f"{x}_top", "dram", f"{x}_pad"] for x in ("DQ0", "DQ1")])
+        self.assertEqual([b.title for b in pv.boxes], ["pkg", "brd", "dram"])
+        self.assertEqual(pv.counts["connections"], 5)

@@ -409,15 +409,16 @@ class MainWindow(QtWidgets.QMainWindow):
         return row
 
     def _fill_scope_combos(self) -> None:
-        models = [m.alias for m in self.project.models if m.analyse]
-        if self.scope not in models:
+        models = [m for m in self.project.models if m.alias in self.networks or m.analyse]
+        if self.scope not in [m.alias for m in models]:
             self.scope = ""
         for cb in self.scope_combos:
             cb.blockSignals(True)
             cb.clear()
             cb.addItem("All models (shared)", "")
-            for a in models:
-                cb.addItem(f"{a} only", a)
+            for m in models:
+                note = "  (part, not analysed)" if not m.analyse else ""
+                cb.addItem(f"{m.alias} only{note}", m.alias)
             cb.setCurrentIndex(cb.findData(self.scope))
             cb.blockSignals(False)
             cb._hint.setText(
@@ -439,6 +440,19 @@ class MainWindow(QtWidgets.QMainWindow):
             return "this model" if own else "shared"
         others = self.project.models_with_own(port)
         return "shared" + (f"  (own: {', '.join(others)})" if others else "")
+
+    def _source(self, src: str, port: str, default: str = "shared") -> str:
+        """The "Set for" column from where a setting comes: this model, a part
+        it was built from ("from pkg"), the shared setting or the default."""
+        if not self.scope:
+            others = self.project.models_with_own(port)
+            base = "shared" if src == "shared" else default
+            return base + (f"  (own: {', '.join(others)})" if others else "")
+        if src == self.scope:
+            return "this model"
+        if src in ("shared", "default"):
+            return "shared" if src == "shared" else default
+        return f"from {src}"
 
     def _roles_changed(self) -> None:
         """Ports moved between signal and termination: sides and auto scenarios follow."""
@@ -815,8 +829,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         def extras(port):
             role = proj.role_of_port(port, sc)
-            own = proj.own_role(port, sc) if sc else False
-            return [ROLE_LABELS[role], self._set_for(own, port)], [TINT[role], TINT[DIR_IN] if own else None]
+            src = proj.role_source(port, sc)
+            mark = TINT[DIR_IN] if sc and src not in ("shared", "default") else None
+            return [ROLE_LABELS[role], self._source(src, port)], [TINT[role], mark]
 
         self.pick_role.set_rows(self._port_rows(ports, extras))
         n_sig = sum(proj.role_of_port(p, sc) == ROLE_SIGNAL for p in ports)
@@ -1006,8 +1021,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
         def extras(port):
             dirs = [proj.dir_of(s, port, sc) for s in scens]
-            own = [bool(sc) and proj.own_dir(s, port, sc) for s in scens]
-            texts = [(DIR_LABELS[d] or ("neither" if o else "")) + ("  (this model)" if o else "") for d, o in zip(dirs, own)]
+            srcs = [proj.dir_source(s, port, sc) if sc else "shared" for s in scens]
+            texts = []
+            for d, src in zip(dirs, srcs):
+                if src == sc:
+                    texts.append((DIR_LABELS[d] or "neither") + "  (this model)")
+                elif sc and src not in ("shared", "default"):
+                    texts.append((DIR_LABELS[d] or "neither") + f"  (from {src})")
+                else:
+                    texts.append(DIR_LABELS[d])
             return texts, [TINT.get(d) for d in dirs]
 
         self.pick_dir.set_rows(self._port_rows(ports, extras))
@@ -1209,15 +1231,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         def extras(port):
             load = proj.load_of_port(port, sc)
-            if sc and proj.own_load(port, sc):
-                by, tint = "this model", TINT[DIR_IN]
-            elif port in proj.port_load:
-                by, tint = self._set_for(False, port), None
-            else:
-                others = proj.models_with_own(port)
-                by = "default" + (f"  (own: {', '.join(others)})" if others and not sc else "")
-                tint = None
-            return [load.describe(), by], [None, tint]
+            src = proj.load_source(port, sc)
+            tint = TINT[DIR_IN] if sc and src not in ("shared", "default") else None
+            return [load.describe(), self._source(src, port, "default")], [None, tint]
 
         self.pick_term.set_rows(self._port_rows(ports, extras))
 
@@ -3505,6 +3521,15 @@ class DiagramDialog(QtWidgets.QDialog):
 
         text(d.title, 12, 20, "#1d2330", f=bold)
         text(d.summary, 12, 40, "#5d6677")
+        group_pen = QtGui.QPen(QtGui.QColor("#1f5fbf"))
+        group_pen.setWidthF(1.2)
+        group_pen.setStyle(QtCore.Qt.DashLine)
+        gfont = QtGui.QFont(font)
+        gfont.setBold(True)
+        for g in d.groups:
+            fr = sc.addRect(g.x, g.y, g.w, g.h, group_pen)
+            fr.setToolTip(f"{g.title}: a connected model used as a part here")
+            text(g.title, g.x + 8, g.y - 9, "#1f5fbf", f=gfont)
         box_pen = QtGui.QPen(QtGui.QColor("#4a5568"))
         box_pen.setWidthF(1.5)
         for b in d.boxes:

@@ -49,6 +49,17 @@ class DBox:
 
 
 @dataclass
+class DGroup:
+    """A connected model used as a part: a dashed frame around its pieces."""
+
+    x: float
+    y: float
+    w: float
+    h: float
+    title: str
+
+
+@dataclass
 class DPort:
     part: int
     name: str  # name in its part
@@ -78,6 +89,7 @@ class Diagram:
     width: float
     height: float
     boxes: List[DBox] = field(default_factory=list)
+    groups: List[DGroup] = field(default_factory=list)
     ports: List[DPort] = field(default_factory=list)
     wires: List[DWire] = field(default_factory=list)
     bands: List[Tuple[float, float]] = field(default_factory=list)  # (y, h) of every other net
@@ -144,13 +156,18 @@ class _UF:
 def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[Tuple[str, str, str]]],
           links: Sequence[Sequence[str]], scenario: Optional[Scenario] = None,
           final_nets: Optional[Dict[str, Tuple[str, str]]] = None, pattern: str = "",
-          title: str = "", model: str = "") -> Diagram:
+          title: str = "", model: str = "",
+          final_names: Optional[Dict[Tuple[str, str], str]] = None,
+          frames: Sequence[Tuple[str, Sequence[str]]] = ()) -> Diagram:
     """Lay out ``parts`` (aliases) with their ports (name, net, side) and ``links``.
 
     ``final_nets`` gives (net, side) of each port of the joined model by its
     final name, when that model exists; otherwise the parts' own mapping is
     used.  ``pattern`` keeps only the nets with a port matching it.
     ``model`` is the alias whose own settings apply (besides the shared ones).
+    ``final_names`` gives the joined model's name of each surviving (part,
+    port) when the parts are the pieces of nested connected models;
+    ``frames`` frames those nested models (alias, their parts).
     """
     n_parts = len(parts)
     pidx = {a: i for i, a in enumerate(parts)}
@@ -169,7 +186,9 @@ def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[
     # final names: ports left unconnected, a repeated name gets ~alias (as join does)
     free = [(i, name) for i, plist in enumerate(port_lists) for name, _, _ in plist
             if (i, name) not in partner]
-    if n_parts > 1:
+    if final_names is not None:
+        final = {(i, n): final_names.get((parts[i], n), n) for i, n in free}
+    elif n_parts > 1:
         count: Dict[str, int] = {}
         for _, name in free:
             count[name] = count.get(name, 0) + 1
@@ -297,7 +316,8 @@ def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[
     width = xs[-1] + box_w[-1] + right_pad if n_parts else 200.0
 
     d = Diagram(width=width, height=0, title=title)
-    y = TOP
+    top = TOP + (26.0 if frames else 0.0)
+    y = top
     band_y = []
     tops = []
     for g, h in zip(comps, heights):
@@ -307,8 +327,18 @@ def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[
     bottom = y
     d.bands = band_y[1::2]
     for i, alias in enumerate(parts):
-        d.boxes.append(DBox(xs[i], TOP - 8, box_w[i], max(bottom - TOP + 10, 30), alias,
+        d.boxes.append(DBox(xs[i], top - 8, box_w[i], max(bottom - top + 10, 30), alias,
                             f"{len(port_lists[i])} ports"))
+    for g_alias, members in frames:
+        idx = [pidx[m] for m in members if m in pidx]
+        if not idx:
+            continue
+        depth = sum(1 for _, other in frames if set(members) < set(other))
+        pad = 12.0 + 6.0 * depth
+        x0 = xs[min(idx)] - pad
+        x1 = xs[max(idx)] + box_w[max(idx)] + pad
+        d.groups.append(DGroup(x0, top - 30 - 4 * depth, x1 - x0,
+                               bottom - top + 42 + 8 * depth, g_alias))
     pos: Dict[tuple, Tuple[float, float]] = {}
     for g, top in zip(comps, tops):
         for key in sorted(g, key=lambda k: (k[0], order[k])):
@@ -372,8 +402,21 @@ def for_model(project: Project, networks, alias: str, scenario: Optional[Scenari
         else:
             parts, links = [alias], []
     lists = [ports_of(project, a, networks) for a in parts]
+    final_names, groups = None, []
+    if links is not None and len(parts) > 1:
+        # a part that is itself a connected model: draw its pieces, framed
+        from .project import ModelSpec
+
+        specs = {m.alias: m for m in project.models}
+        if any(specs.get(a) is not None and specs[a].combined for a in parts):
+            whole = spec if (spec is not None and spec.combined and list(spec.parts) == list(parts)) \
+                else ModelSpec(path="", alias=alias, parts=list(parts), links=[list(x) for x in links])
+            leaves, all_links, finals, groups = project.flatten(whole)
+            parts, links, final_names = leaves, all_links, finals
+            lists = [ports_of(project, a, networks) for a in parts]
     title = alias + (f" = {' + '.join(parts)}" if len(parts) > 1 else "")
-    return build(project, parts, lists, links or [], scenario, final_nets, pattern, title, alias)
+    return build(project, parts, lists, links or [], scenario, final_nets, pattern, title, alias,
+                 final_names, groups)
 
 
 # ----------------------------------------------------------------------
@@ -395,6 +438,11 @@ def to_svg(d: Diagram) -> str:
            f'<text x="12" y="36" fill="#5d6677">{_esc(d.summary)}</text>']
     for y, bh in d.bands:
         out.append(f'<rect x="0" y="{y:.1f}" width="{w}" height="{bh:.1f}" fill="#f3f5f8"/>')
+    for g in d.groups:
+        out.append(f'<rect x="{g.x:.1f}" y="{g.y:.1f}" width="{g.w:.1f}" height="{g.h:.1f}" fill="none" '
+                   'stroke="#1f5fbf" stroke-width="1.2" stroke-dasharray="6 4" rx="8"/>')
+        out.append(f'<text x="{g.x + 8:.1f}" y="{g.y - 5:.1f}" fill="#1f5fbf" font-weight="600">'
+                   f'{_esc(g.title)}</text>')
     for b in d.boxes:
         out.append(f'<rect x="{b.x:.1f}" y="{b.y:.1f}" width="{b.w:.1f}" height="{b.h:.1f}" '
                    'fill="none" stroke="#4a5568" stroke-width="1.5" rx="4"/>')

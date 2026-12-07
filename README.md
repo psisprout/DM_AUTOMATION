@@ -56,6 +56,11 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
   2번 탭은 칸에 `(this model)`이 붙습니다.
 * *Use the shared setting*: 고른 포트의 모델 자체 설정을 지우고 shared 설정을 따르게 합니다.
 * 모델 이름을 바꾸면 자체 설정도 따라가고, 모델을 지우면 같이 지워집니다. 분석, TDR, 다이어그램 모두 모델별 설정을 씁니다.
+* **연결 모델은 part의 설정을 이어받습니다.** 연결 모델의 포트는 어느 part의 어느 포트에서 왔는지 기억하고, 설정을
+  `그 모델 자체 → part 자체 → part의 part 자체 … → shared → 이름 기본값` 순서로 찾습니다.
+  그래서 *pkg only* / *brd only*로 잡아 둔 Signal/Termination, 부하, IN/OUT이 `ch = pkg + brd`에도, `ch2 = ch + dram`에도
+  몇 단계를 붙이든 그대로 적용되고, 연결 모델에서 따로 잡으면 그게 우선합니다. *Set for* 칸에 `from pkg`처럼 출처가 나옵니다.
+  part로만 쓰여 분석에서 빠진 모델도 *Apply to* 목록에 `(part, not analysed)`로 나와서 계속 고칠 수 있습니다.
 
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
@@ -69,6 +74,8 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   *Only rows with a red end*로 그런 줄만 볼 수 있습니다.
 * 같은 net 이름이면 연결이 없어도 같은 줄에 놓여서, 빠진 연결이 양쪽 빨간 끝으로 바로 보입니다.
 * *Show nets*로 net 검색(`dq`, `DQS*`, `re:^CA\d`), Ctrl+휠 확대, 드래그 이동, 포트에 마우스를 올리면 상세 정보가 나옵니다. SVG / PNG로 저장할 수 있습니다.
+* 연결 모델을 다시 part로 쓴 모델(`ch2 = ch + dram`)은 원래 조각(pkg, brd, dram)을 모두 상자로 그리고,
+  안쪽 연결 모델(`ch`)은 파란 점선 틀로 묶어 보여 줍니다. 안쪽 연결과 바깥 연결이 모두 선으로 나옵니다.
 * 연결 모델이 아닌 모델은 상자 하나에 포트를 side별로 왼쪽/오른쪽에 그려서 Termination과 IN/OUT을 확인하는 데 씁니다.
 
 **PKG + 보드 연결 (Connect models...)** - 1번 탭 모델 목록 아래 *Connect models...*로 여러 모델을 포트끼리 이어 한 모델로 만듭니다.
