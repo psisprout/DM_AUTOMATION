@@ -78,6 +78,12 @@
   .cx-tr { display: flex; gap: 6px; align-items: center; padding: 1px 0; }
   .cx-tr .cx-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cx-tr.cx-hid .cx-nm { opacity: .45; text-decoration: line-through; }
+  .cx-tr.cx-on { background: var(--accent-soft); }
+  .cx-tr .cx-nm { cursor: pointer; }
+  .cx-bulk { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0;
+             border-bottom: 1px solid var(--line); margin-bottom: 2px; }
+  .cx-bulk input[type=color] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--line); background: none; }
+  .cx-bulk select, .cx-bulk button { font-size: 12px; padding: 0 6px; }
   .cx-tr input[type=color] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--line); background: none; }
   .cx-tr select { padding: 0 2px; font-size: 12px; }
   .cx-x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
@@ -234,7 +240,7 @@
   document.getElementById("meta").textContent = "Generated " + D.generated + " · " + D.keys.length +
     " curve(s)" + (D.models.length > 1 ? " × " + D.models.length + " models (" + nser + " traces)" : "") +
     (D.meta ? " · " + D.meta : "") + (D.models.length > 1 ? " · models: " + D.models.map(function (m, i) {
-      return (MSHORT[i] !== m.alias ? MSHORT[i] + " = " : "") + m.alias + " (" + DASHES[i % DASHES.length] + ")"; }).join(", ") : "");
+      return (MSHORT[i] !== m.alias ? MSHORT[i] + " = " : "") + m.alias; }).join(", ") : "");
   document.getElementById("markerlab").textContent = D.marker || "Markers";
   if (!D.marker) document.getElementById("markers").parentNode.style.display = "none";
 
@@ -358,16 +364,13 @@
   var cards = {};
   var css = function (v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); };
 
-  function style(p, t, order) {
-    var s = D.series[BYID[t.id]];
-    return { color: t.color || PALETTE[order % PALETTE.length], width: t.width || 1.5,
-             dash: t.dash || DASHES[s[1] % DASHES.length] };
+  // theme: every trace solid, colours in the order traces sit in the window
+  function style(t, i) {
+    return { color: t.color || PALETTE[i % PALETTE.length], width: t.width || 1.5, dash: t.dash || "solid" };
   }
-  function keyOrder(p) {  // colour = position of the curve (not the model) in the window
-    var order = {}, n = 0;
-    p.items.forEach(function (t) { var k = D.series[BYID[t.id]][0]; if (!(k in order)) order[k] = n++; });
-    return order;
-  }
+  var picked = {};  // pane id -> {trace id: 1}: the traces ticked for a bulk change (not saved)
+  function sel(p) { return picked[p.id] || (picked[p.id] = {}); }
+  function selected(p) { var s = sel(p); return p.items.filter(function (t) { return s[t.id]; }); }
   function traceName(si) {
     var s = D.series[si];
     return D.keys[s[0]].l + (D.models.length > 1 ? "  [" + MSHORT[s[1]] + "]" : "");
@@ -381,7 +384,18 @@
       '<input type="number" class="cx-ymax" placeholder="max" step="any">' +
       '<button class="cx-dup" title="Copy this plot">Copy</button><button class="cx-clr" title="Remove every curve">Clear</button>' +
       '<button class="cx-x cx-del" title="Delete this plot">×</button></div>' +
-      '<div class="cx-plot"></div><details class="cx-tl"><summary></summary><div class="cx-traces"></div></details>';
+      '<div class="cx-plot"></div><details class="cx-tl"><summary></summary>' +
+      '<div class="cx-bulk"><label title="Tick / untick every trace"><input type="checkbox" class="cx-all"> all</label>' +
+      '<span class="cx-n muted"></span>' +
+      '<input type="color" class="cx-bc" title="Colour of the ticked traces" value="#1f77b4">' +
+      '<select class="cx-bw" title="Width of the ticked traces"><option value="">width</option>' +
+      WIDTHS.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select>" +
+      '<select class="cx-bd" title="Line style of the ticked traces"><option value="">style</option>' +
+      DASHES.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select>" +
+      '<button class="cx-bshow">Show</button><button class="cx-bhide">Hide</button>' +
+      '<button class="cx-breset" title="Back to the theme colour / width / solid">Reset</button>' +
+      '<button class="cx-brm" title="Remove the ticked traces from this plot">Remove</button></div>' +
+      '<div class="cx-traces"></div></details>';
     var q = function (s) { return card.querySelector(s); };
     q(".cx-ttl").value = p.title;
     q(".cx-ymin").value = p.ymin; q(".cx-ymax").value = p.ymax;
@@ -402,9 +416,37 @@
       var c = pane(p.title + " (copy)"); c.ymin = p.ymin; c.ymax = p.ymax;
       c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
       S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setActive(c.id); layoutCards(); save(); });
-    var tl = q(".cx-traces");
+    // bulk changes to the ticked traces
+    function nothing() {
+      var n = q(".cx-n"); n.textContent = "tick traces first ←"; n.style.color = "#d62728";
+      setTimeout(function () { n.style.color = ""; }, 1500);
+    }
+    function bulk(fn) {
+      var ts = selected(p);
+      if (!ts.length) { nothing(); return; }
+      ts.forEach(fn); render(p); save();
+    }
+    q(".cx-all").addEventListener("change", function (e) {
+      picked[p.id] = {};
+      if (e.target.checked) p.items.forEach(function (t) { picked[p.id][t.id] = 1; });
+      render(p); });
+    q(".cx-bc").addEventListener("input", function (e) { bulk(function (t) { t.color = e.target.value; }); });
+    q(".cx-bw").addEventListener("change", function (e) {
+      var v = +e.target.value; e.target.value = ""; if (v) bulk(function (t) { t.width = v; }); });
+    q(".cx-bd").addEventListener("change", function (e) {
+      var v = e.target.value; e.target.value = ""; if (v) bulk(function (t) { t.dash = v; }); });
+    q(".cx-bshow").addEventListener("click", function () { bulk(function (t) { delete t.hidden; }); });
+    q(".cx-bhide").addEventListener("click", function () { bulk(function (t) { t.hidden = true; }); });
+    q(".cx-breset").addEventListener("click", function () {
+      bulk(function (t) { delete t.color; delete t.width; delete t.dash; }); });
+    q(".cx-brm").addEventListener("click", function () {
+      var s = sel(p), n = selected(p).length;
+      if (!n) { nothing(); return; }
+      p.items = p.items.filter(function (t) { return !s[t.id]; }); picked[p.id] = {}; changed(p); });
+    var tl = q(".cx-traces"), lastTick = -1;
     tl.addEventListener("input", function (ev) {
       var row = ev.target.closest(".cx-tr"); if (!row) return;
+      if (ev.target.classList.contains("cx-sel")) return;
       var t = p.items[+row.dataset.i], el = ev.target;
       if (el.type === "color") t.color = el.value;
       else if (el.classList.contains("cx-w")) t.width = +el.value;
@@ -413,7 +455,14 @@
     });
     tl.addEventListener("click", function (ev) {
       var row = ev.target.closest(".cx-tr"); if (!row) return;
-      var t = p.items[+row.dataset.i];
+      var i = +row.dataset.i, t = p.items[i];
+      if (ev.target.classList.contains("cx-sel") || ev.target.classList.contains("cx-nm")) {
+        var s = sel(p), on = !s[t.id];
+        if (ev.shiftKey && lastTick >= 0) {
+          for (var k = Math.min(lastTick, i); k <= Math.max(lastTick, i); k++) s[p.items[k].id] = 1;
+        } else if (on) s[t.id] = 1; else delete s[t.id];
+        lastTick = i; render(p, false); return;
+      }
       if (ev.target.classList.contains("cx-rm")) { p.items.splice(+row.dataset.i, 1); changed(p); }
       else if (ev.target.classList.contains("cx-eye")) { t.hidden = !t.hidden; render(p); save(); }
       else if (ev.target.classList.contains("cx-rs")) { delete t.color; delete t.width; delete t.dash; render(p); save(); }
@@ -422,12 +471,13 @@
     return card;
   }
   function traceRows(p) {
-    var order = keyOrder(p);
+    var s = sel(p);
     return p.items.map(function (t, i) {
-      var si = BYID[t.id], st = style(p, t, order[D.series[si][0]]);
+      var si = BYID[t.id], st = style(t, i);
       var w = WIDTHS.map(function (x) { return "<option" + (x === st.width ? " selected" : "") + ">" + x + "</option>"; }).join("");
       var d = DASHES.map(function (x) { return "<option" + (x === st.dash ? " selected" : "") + ">" + x + "</option>"; }).join("");
-      return '<div class="cx-tr' + (t.hidden ? " cx-hid" : "") + '" data-i="' + i + '">' +
+      return '<div class="cx-tr' + (t.hidden ? " cx-hid" : "") + (s[t.id] ? " cx-on" : "") + '" data-i="' + i + '">' +
+        '<input type="checkbox" class="cx-sel" title="Tick for a bulk change (Shift-click: a run)"' + (s[t.id] ? " checked" : "") + ">" +
         '<input type="color" value="' + st.color + '" title="Colour">' +
         '<select class="cx-w" title="Width">' + w + '</select><select class="cx-d" title="Line style">' + d + "</select>" +
         '<span class="cx-nm" title="' + esc(traceName(si)) + '">' + esc(traceName(si)) + "</span>" +
@@ -483,8 +533,12 @@
   function render(p, keepRows) {
     var card = cards[p.id]; if (!card) return;
     var q = function (s) { return card.querySelector(s); };
-    q("summary").textContent = "Traces (" + p.items.length + ") - colour, width, style";
+    q("summary").textContent = "Traces (" + p.items.length + ") - colour, width, style, show / hide";
     if (!keepRows) q(".cx-traces").innerHTML = traceRows(p);
+    var nsel = selected(p).length;
+    q(".cx-n").textContent = nsel ? nsel + " ticked:" : "tick traces, then:";
+    q(".cx-all").checked = nsel > 0 && nsel === p.items.length;
+    q(".cx-all").indeterminate = nsel > 0 && nsel < p.items.length;
     if (!visible[p.id]) return;
     var el = q(".cx-plot");
     if (!p.items.length) {
@@ -494,9 +548,9 @@
       return;
     }
     if (!el.dataset.drawn) el.innerHTML = "";
-    var order = keyOrder(p), marks = {}, traces = [];
-    p.items.forEach(function (t) {
-      var si = BYID[t.id], s = D.series[si], st = style(p, t, order[s[0]]);
+    var marks = {}, traces = [];
+    p.items.forEach(function (t, i) {
+      var si = BYID[t.id], s = D.series[si], st = style(t, i);
       if (!t.hidden && D.keys[s[0]].n) marks[D.keys[s[0]].n] = 1;
       traces.push({ x: xs(s[2]), y: ys(si), type: "scatter", mode: "lines", name: traceName(si),
         visible: t.hidden ? "legendonly" : true, line: { color: st.color, width: st.width, dash: st.dash },
