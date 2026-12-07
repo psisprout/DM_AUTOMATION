@@ -330,7 +330,8 @@ table{border-collapse:collapse;margin-top:6px}td,th{padding:2px 8px;text-align:r
 </div>
 <div id="main">
 <div>at <input id="fq" size="8" value="">
-<span class="note">GHz - the table follows; click a plot to set it</span></div>
+<span class="note">GHz - the table follows; click a plot to set it</span>
+&nbsp; <label style="display:inline"><input type=checkbox id="logx"> log frequency axis</label></div>
 <div id="plots"></div>
 <table id="tab"></table>
 </div>
@@ -342,9 +343,15 @@ const on=new Set(D.lanes.map(l=>l.lane));
 const K=[["il","Insertion loss  |S(OUT,IN)|"],["rl","Return loss  |S(IN,IN)|"],["psxt","Power-sum crosstalk at OUT"]];
 if(D.lanes.length&&D.lanes[0].vtf){K.push(["vtf","VTF  "+D.vtf]);K.push(["vtfx","VTF crosstalk, power sum at OUT  "+D.vtf])}
 let W=900;const H=260,L=56,R=12,T=24,B=30;
-const lf=D.f.map(Math.log10),x0=lf[0],x1=lf[lf.length-1];
+const lf=D.f.map(Math.log10);let logx=false,x0,x1;
+function xv(f){return logx?Math.log10(f):f}
+function fx(a){return logx?Math.pow(10,a):a}
+function span(){x0=xv(D.f[0]);x1=xv(D.f[D.f.length-1])}span();
 let mark=null;
 function X(v){return L+(v-x0)/(x1-x0||1)*(W-L-R)}
+function ticks(){const t=[];if(logx){for(let e=Math.ceil(x0);e<=Math.floor(x1);e++)for(let m=1;m<10;m++){const v=e+Math.log10(m);if(v>=x0&&v<=x1)t.push([v,m==1])}return t}
+ const r=x1-x0,raw=r/8,p=Math.pow(10,Math.floor(Math.log10(raw||1))),st=[1,2,2.5,5,10].map(k=>k*p).find(k=>r/k<=10)||10*p;
+ for(let v=Math.ceil(x0/st)*st;v<=x1+st*1e-6;v+=st)t.push([v,true]);return t}
 function hz(f){return f>=1e9?(f/1e9).toPrecision(4)/1+" GHz":f>=1e6?(f/1e6).toPrecision(4)/1+" MHz":f>=1e3?(f/1e3).toPrecision(4)/1+" kHz":f+" Hz"}
 function match(q){q=q.trim();if(!q)return null;
  if(q.startsWith("re:")){try{const r=new RegExp(q.slice(3),"i");return s=>r.test(s)}catch(e){return null}}
@@ -363,11 +370,10 @@ function plot(key,title){
  const Y=v=>T+(hi-Math.max(v,lo))/(hi-lo)*(H-T-B);
  let s=`<svg class=plot width=${W} height=${H} data-k=${key}><text class=t x=${L} y=16>${title} (dB)</text>`;
  for(let v=lo;v<=hi+1e-9;v+=st)s+=`<line x1=${L} x2=${W-R} y1=${Y(v)} y2=${Y(v)} stroke=#eee /><text x=${L-6} y=${Y(v)+4} text-anchor=end>${v}</text>`;
- for(let e=Math.ceil(x0);e<=Math.floor(x1);e++){for(let m=1;m<10;m++){const v=e+Math.log10(m);if(v<x0||v>x1)continue;
-  s+=`<line x1=${X(v)} x2=${X(v)} y1=${T} y2=${H-B} stroke=${m==1?"#ddd":"#f3f3f3"} />`;
-  if(m==1)s+=`<text x=${X(v)} y=${H-B+16} text-anchor=middle>${hz(Math.pow(10,v))}</text>`}}
- ls.forEach(([l,i])=>{s+=`<polyline fill=none stroke=${C[i%%C.length]} stroke-width=1.4 points="${l[key].map((v,k)=>X(lf[k]).toFixed(1)+","+Y(v).toFixed(1)).join(" ")}" />`});
- if(mark)s+=`<line x1=${X(Math.log10(mark))} x2=${X(Math.log10(mark))} y1=${T} y2=${H-B} stroke=#c0392b stroke-dasharray=4,3 />`;
+ ticks().forEach(([v,major])=>{s+=`<line x1=${X(v)} x2=${X(v)} y1=${T} y2=${H-B} stroke=${major?"#ddd":"#f3f3f3"} />`;
+  if(major)s+=`<text x=${X(v)} y=${H-B+16} text-anchor=middle>${hz(fx(v))}</text>`});
+ ls.forEach(([l,i])=>{s+=`<polyline fill=none stroke=${C[i%%C.length]} stroke-width=1.4 points="${l[key].map((v,k)=>X(xv(D.f[k])).toFixed(1)+","+Y(v).toFixed(1)).join(" ")}" />`});
+ if(mark)s+=`<line x1=${X(xv(mark))} x2=${X(xv(mark))} y1=${T} y2=${H-B} stroke=#c0392b stroke-dasharray=4,3 />`;
  return s+"</svg>"}
 function val(arr,f){const v=Math.log10(f);if(v<=lf[0])return arr[0];for(let k=1;k<lf.length;k++)if(lf[k]>=v){const t=(v-lf[k-1])/((lf[k]-lf[k-1])||1);return arr[k-1]+t*(arr[k]-arr[k-1])}return arr[arr.length-1]}
 function table(){if(!mark){document.getElementById("tab").innerHTML="";return}
@@ -377,12 +383,12 @@ function table(){if(!mark){document.getElementById("tab").innerHTML="";return}
 function draw(){W=Math.max(500,document.getElementById("main").clientWidth-40);document.getElementById("plots").innerHTML=K.map(([k,t])=>plot(k,t)).join("");table();
  document.querySelectorAll("svg.plot").forEach(svg=>{const key=svg.dataset.k;
   svg.onmousemove=e=>{const r=svg.getBoundingClientRect(),px=e.clientX-r.left;if(px<L||px>W-R){tip.style.display="none";return}
-   const f=Math.pow(10,x0+(px-L)/(W-L-R)*(x1-x0));let t=hz(f);
+   const f=fx(x0+(px-L)/(W-L-R)*(x1-x0));let t=hz(f);
    D.lanes.filter(l=>on.has(l.lane)).slice(0,12).forEach(l=>t+=`\n${l.lane}: ${val(l[key],f).toFixed(2)} dB`);
    tip.textContent=t;tip.style.display="block";tip.style.left=(e.clientX+14)+"px";tip.style.top=(e.clientY+10)+"px"};
   svg.onmouseleave=()=>tip.style.display="none";
   svg.onclick=e=>{const r=svg.getBoundingClientRect(),px=e.clientX-r.left;if(px<L)return;
-   mark=Math.pow(10,x0+(px-L)/(W-L-R)*(x1-x0));document.getElementById("fq").value=(mark/1e9).toPrecision(4)/1;draw()}})}
+   mark=fx(x0+(px-L)/(W-L-R)*(x1-x0));document.getElementById("fq").value=(mark/1e9).toPrecision(4)/1;draw()}})}
 const tip=document.getElementById("tip");
 document.getElementById("find").oninput=list;
 document.getElementById("all").onclick=()=>{D.lanes.forEach(l=>on.add(l.lane));list();draw()};
@@ -390,6 +396,7 @@ document.getElementById("none").onclick=()=>{on.clear();list();draw()};
 document.getElementById("found").onclick=()=>{const q=match(document.getElementById("find").value);if(!q)return;on.clear();D.lanes.forEach(l=>{if(q(l.lane))on.add(l.lane)});list();draw()};
 document.getElementById("fq").onchange=e=>{const v=parseFloat(e.target.value);mark=v>0?v*1e9:null;draw()};
 if(D.single.length)document.getElementById("single").textContent="one end only (no IL/PSXT): "+D.single.join(", ");
+document.getElementById("logx").onchange=e=>{logx=e.target.checked;span();draw()};
 list();draw();window.onresize=draw;
 </script></body></html>
 """

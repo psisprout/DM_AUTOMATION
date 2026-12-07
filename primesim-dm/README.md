@@ -629,7 +629,7 @@ DC 동작점에서 선형화된 임피던스로 그 lane 을 종단합니다(드
 이런 lane 이 있으면 `ports` 가 `note:` 로 알려 줍니다.
 
 페이지(`deck_fd.html`)는 인터넷 없이 열리는 파일 하나입니다. lane 검색·체크, 그래프에 마우스를 올리면 값,
-클릭하면 그 주파수의 lane 별 IL/RL/PSXT 표(IN/OUT net 이름 포함).
+클릭하면 그 주파수의 lane 별 IL/RL/PSXT 표(IN/OUT net 이름 포함). x축은 선형(GHz)이 기본이고, 위의 `log frequency axis` 를 켜면 로그.
 
 **창 (`--gui`)**: 인스턴스마다 port 가 될 net 이 아래에 나옵니다. 기본은 양 끝 IO 블록만 보이게
 (`IO blocks at the ends only`). 클릭·Ctrl·Shift·검색으로 고르고 `Take out selected`, 스윕 값은 위 칸에서,
