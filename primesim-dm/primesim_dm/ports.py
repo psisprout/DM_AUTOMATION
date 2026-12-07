@@ -62,6 +62,9 @@ class Plan(object):
         self.ports = []         # [(net, instance, port index)], port order
         self.stimuli = []       # waveform sources taken out with them
         self.skipped = []       # [(instance, port index, net, why)]
+        self.driven = set()     # instances a waveform source fed
+        self.info = []          # per port, in port order: {port, net,
+                                # instance, pin, lane, role}
 
 
 def _is_passive_or_source(el):
@@ -104,6 +107,7 @@ def plan(deck, names, rails=graph_mod.DEFAULT_RAILS):
             if all(stages.is_stimulus(o) for o in others):
                 for o in others:
                     stim[o.name] = True
+                p.driven.add(name)
                 p.skipped.append((name, i, net, "stimulus input"))
                 continue
             if all(_is_passive_or_source(o) for o in others):
@@ -115,6 +119,84 @@ def plan(deck, names, rails=graph_mod.DEFAULT_RAILS):
             p.ports.append((net, name, i))
     p.stimuli = list(stim)
     return p
+
+
+def lane_key(name):
+    """The lane a net or instance name is about: its last token, with the
+    one before it when the last is a bare number (``die_ca0`` -> ``ca0``,
+    ``pad_dq_3`` -> ``dq_3``)."""
+    toks = [t for t in re.split(r"[_.\[\]<>:]+", name.lower()) if t]
+    if not toks:
+        return name.lower()
+    if toks[-1].isdigit() and len(toks) > 1:
+        return toks[-2] + "_" + toks[-1]
+    return toks[-1]
+
+
+def arrange(deck, pl, rails=graph_mod.DEFAULT_RAILS):
+    """Put the ports in lane order and say what each one is.
+
+    A port's role is IN when its instance was fed by a waveform source (the
+    driver end), OUT otherwise; with no source at all, the end nearer the
+    start of the stage analysis is IN.  Ports pair into a lane by their net
+    name's last token (``die_ca0`` with ``mdie_ca0``), else by the
+    instance's (``x_drv_ca0`` with ``x_rcv_ca0``).  Each lane gets its IN
+    as the odd port and its OUT as the next one; what pairs with nothing
+    comes after, in deck order.
+    """
+    if pl.driven:
+        role = dict((inst, "IN" if inst in pl.driven else "OUT")
+                    for _n, inst, _k in pl.ports)
+    else:
+        place = stages.analyze(deck, rails=rails).place
+        at = [place.get(inst) for _n, inst, _k in pl.ports
+              if place.get(inst) is not None]
+        mid = (min(at) + max(at)) / 2.0 if at else 0
+        role = dict((inst, "IN" if (place.get(inst) or 0) <= mid else "OUT")
+                    for _n, inst, _k in pl.ports)
+    entries = [{"net": n, "instance": inst, "pin": k, "role": role[inst],
+                "keys": (lane_key(n), lane_key(inst))}
+               for n, inst, k in pl.ports]
+    # an instance with one port is named after its lane; one with several
+    # (a differential driver) is not, so only its net names count
+    per_inst = {}
+    for e in entries:
+        per_inst[e["instance"]] = per_inst.get(e["instance"], 0) + 1
+    lanes, used = [], set()
+    for which in (0, 1):
+        ins = [e for e in entries if e["role"] == "IN" and id(e) not in used]
+        outs = [e for e in entries if e["role"] == "OUT"
+                and id(e) not in used]
+        if which == 1:
+            ins = [e for e in ins if per_inst[e["instance"]] == 1]
+            outs = [e for e in outs if per_inst[e["instance"]] == 1]
+        by_key = {}
+        for e in outs:
+            by_key.setdefault(e["keys"][which], []).append(e)
+        counts = {}
+        for e in ins:
+            counts[e["keys"][which]] = counts.get(e["keys"][which], 0) + 1
+        for e in ins:
+            k = e["keys"][which]
+            if counts[k] == 1 and len(by_key.get(k, [])) == 1:
+                lanes.append((e, by_key[k][0], k))
+                used.add(id(e))
+                used.add(id(by_key[k][0]))
+    order = dict((id(e), i) for i, e in enumerate(entries))
+    lanes.sort(key=lambda t: order[id(t[0])])
+    arranged = []
+    for a, b, k in lanes:
+        a["lane"] = b["lane"] = k
+        arranged += [a, b]
+    for e in entries:
+        if id(e) not in used:
+            e["lane"] = e["keys"][0]
+            arranged.append(e)
+    pl.ports = [(e["net"], e["instance"], e["pin"]) for e in arranged]
+    pl.info = [{"port": i, "net": e["net"], "instance": e["instance"],
+                "pin": e["pin"], "lane": e["lane"], "role": e["role"]}
+               for i, e in enumerate(arranged, 1)]
+    return pl
 
 
 def candidates(deck, rails=graph_mod.DEFAULT_RAILS, analysis=None):
@@ -177,13 +259,7 @@ _TRAN = re.compile(r"^\s*\.tran\b", re.I)
 _END = re.compile(r"^\s*\.end\s*$", re.I)
 
 
-def write(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
-          base=None):
-    """The frequency-domain copy of the top deck file, as text."""
-    fstart = fstart or DEFAULTS["fstart"]
-    fstop = fstop or DEFAULTS["fstop"]
-    points = int(points or DEFAULTS["points"])
-    z0 = z0 or DEFAULTS["z0"]
+def _check_sweep(fstart, fstop, points, z0):
     if spice_number(fstart) <= 0 or \
             spice_number(fstop) <= spice_number(fstart):
         raise PortsError("the sweep must go up from above 0: %s .. %s"
@@ -191,58 +267,131 @@ def write(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     if points < 1:
         raise PortsError("points per decade must be 1 or more")
     spice_number(z0)
+
+
+def _chain(deck, path):
+    """The include lines that lead from the top file to ``path``:
+    ``[(from file, line, target)]``, top first; None when not reached."""
+    top = os.path.abspath(deck.files[0])
+    chain, cur, seen = [], os.path.abspath(path), set()
+    while cur != top:
+        if cur in seen:
+            return None
+        seen.add(cur)
+        ref = next((r for r in deck.include_refs if r["target"] == cur), None)
+        if ref is None:
+            return None
+        chain.append((ref["from"], ref["line"], cur))
+        cur = ref["from"]
+    return list(reversed(chain))
+
+
+def _copy_name(path, out_dir, taken):
+    stem, ext = os.path.splitext(os.path.basename(path))
+    name, k = "%s.fd%s" % (stem, ext), 2
+    while os.path.join(out_dir, name) in taken:
+        name, k = "%s.fd%d%s" % (stem, k, ext), k + 1
+    return os.path.join(out_dir, name)
+
+
+def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
+          base=None):
+    """Every file the frequency-domain copy needs: ``{path: text}``, the
+    top deck first.  An instance written in an included file takes that
+    file along - copied next to the deck, the instance commented out there
+    too, and the include lines leading to it pointed at the copies."""
+    fstart = fstart or DEFAULTS["fstart"]
+    fstop = fstop or DEFAULTS["fstop"]
+    points = int(points or DEFAULTS["points"])
+    z0 = z0 or DEFAULTS["z0"]
+    _check_sweep(fstart, fstop, points, z0)
     if not pl.ports:
         raise PortsError("the picked instances leave no signal net for a "
                          "port (all supply, bias, or nothing else on it)")
+    if not pl.info:
+        arrange(deck, pl)
 
     top = os.path.abspath(deck.files[0])
+    out_path = os.path.abspath(out_path)
+    out_dir = os.path.dirname(out_path)
     by_name = dict((el.name, el) for el in deck.elements)
-    elsewhere = [n for n in pl.removed + pl.stimuli
-                 if os.path.abspath(by_name[n].path) != top]
-    if elsewhere:
-        raise PortsError(
-            "%s %s written in an included file, not in %s; only the top "
-            "file is copied, so take it out there by hand or move the line "
-            "into the top deck" % (", ".join(elsewhere),
-                                   "is" if len(elsewhere) == 1 else "are",
-                                   os.path.basename(top)))
+    cut = {}                                  # file -> set(first lines)
+    for name in pl.removed + pl.stimuli:
+        el = by_name[name]
+        cut.setdefault(os.path.abspath(el.path), set()).add(el.line)
+    copies = OrderedDict([(top, out_path)])   # original -> copy
+    redirect = {}                             # (file, line) -> copy target
+    for path in list(cut):
+        if path == top:
+            continue
+        chain = _chain(deck, path)
+        if chain is None:
+            raise PortsError("cannot tell which include brings in %s"
+                             % path)
+        for src, line, target in chain:
+            if target not in copies:
+                copies[target] = _copy_name(target, out_dir,
+                                            set(copies.values()))
+            redirect[(src, line)] = copies[target]
+    if out_path in [p for o, p in copies.items() if o != top] or \
+            any(os.path.abspath(o) == p for o, p in copies.items()):
+        raise PortsError("a copy would land on an original; write the "
+                         "frequency-domain deck to another name")
 
-    with open(top, encoding="utf-8", errors="replace") as fh:
+    base = base or re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(
+        os.path.basename(out_path))[0])
+    files = OrderedDict()
+    for orig, copy in copies.items():
+        files[copy] = _rewrite(orig, copy, cut.get(orig, set()), redirect,
+                               orig == top)
+    files[out_path] = _add_block(files[out_path], deck, pl, top, copies,
+                                 fstart, fstop, points, z0, base)
+    return files
+
+
+def _rewrite(orig, copy, firsts, redirect, is_top):
+    with open(orig, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
     lines = text.splitlines()
     spans = statement_spans(text)
     cut = set()
-    for name in pl.removed + pl.stimuli:
-        first = by_name[name].line
-        for n in range(first, spans.get(first, first) + 1):
-            cut.add(n)
-    trans = []
-    for first, last in spans.items():
-        if _TRAN.match(lines[first - 1]):
-            trans.append(first)
-            cut.update(range(first, last + 1))
-
-    src_dir = os.path.dirname(top)
-    out_dir = os.path.dirname(os.path.abspath(out_path))
-    moved = os.path.normcase(src_dir) != os.path.normcase(out_dir)
-    out, end_at = [], None
+    for first in firsts:
+        cut.update(range(first, spans.get(first, first) + 1))
+    if is_top:
+        for first, last in spans.items():
+            if _TRAN.match(lines[first - 1]):
+                cut.update(range(first, last + 1))
+    src_dir = os.path.dirname(orig)
+    moved = os.path.normcase(src_dir) != os.path.normcase(
+        os.path.dirname(copy))
+    out = []
     for n, line in enumerate(lines, 1):
         if n in cut:
             out.append(MARK + line)
             continue
-        if moved:
-            m = _INCLUDE.match(line)
-            if m and not os.path.isabs(m.group(3)):
-                line = "%s%s%s%s%s" % (
-                    m.group(1), m.group(2) or "'",
-                    os.path.normpath(os.path.join(src_dir, m.group(3))),
-                    m.group(4) or "'", m.group(5))
-        if _END.match(line):
-            end_at = len(out)
+        m = _INCLUDE.match(line)
+        if m and (orig, n) in redirect:
+            line = "%s'%s'%s" % (m.group(1), redirect[(orig, n)], m.group(5))
+        elif m and moved and not os.path.isabs(m.group(3)):
+            line = "%s%s%s%s%s" % (
+                m.group(1), m.group(2) or "'",
+                os.path.normpath(os.path.join(src_dir, m.group(3))),
+                m.group(4) or "'", m.group(5))
         out.append(line)
+    if not is_top:
+        out.insert(0, "* copy of %s made by primesim-dm ports; lines it "
+                      "commented out start with '%s'" % (orig, MARK.strip()))
+    return "\n".join(out) + "\n"
 
-    base = base or re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(
-        os.path.basename(out_path))[0])
+
+def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base):
+    out = text.splitlines()
+    end_at = None
+    for i, line in enumerate(out):
+        if _END.match(line):
+            end_at = i
+    trans = [i + 1 for i, l in enumerate(out)
+             if l.startswith(MARK) and _TRAN.match(l[len(MARK):])]
     block = [
         "",
         "* ---- primesim-dm ports: frequency domain " + "-" * 30,
@@ -255,12 +404,18 @@ def write(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     if trans:
         block.append("* .tran     : commented out (line %s)"
                      % ", ".join(str(t) for t in trans))
+    for orig, copy in copies.items():
+        if orig != top:
+            block.append("* copied    : %s -> %s" % (orig, copy))
     block.append("* lines this tool commented out start with '%s'"
                  % MARK.strip())
+    block.append("* ports: lane IN (driver end) then OUT (receiver end), "
+                 "single-ended, to 0")
     block.append(".option post=2")
-    for k, (net, inst, pin) in enumerate(pl.ports, 1):
-        block.append("P%d %s 0 port=%d z0=%s dc=0 ac=0   $ %s port %d"
-                     % (k, net, k, z0, inst, pin))
+    for i in pl.info:
+        block.append("P%d %s 0 port=%d z0=%s dc=0 ac=0   $ %s %s  %s pin %d"
+                     % (i["port"], i["net"], i["port"], z0, i["lane"],
+                        i["role"], i["instance"], i["pin"]))
     block.append(".ac dec %d %s %s" % (points, fstart, fstop))
     block.append(".lin " + LIN.format(base=base))
     block.append("")
@@ -271,9 +426,37 @@ def write(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     return "\n".join(out) + "\n"
 
 
+def write(deck, pl, out_path, **kw):
+    """The frequency-domain top deck, as text (:func:`build` for every
+    file it needs)."""
+    return build(deck, pl, out_path, **kw)[os.path.abspath(out_path)]
+
+
+def touchstone_path(out_path, nports, base=None):
+    """Where the run's .lin writes its Touchstone file."""
+    base = base or re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(
+        os.path.basename(out_path))[0])
+    return os.path.join(os.path.dirname(os.path.abspath(out_path)),
+                        "%s.s%dp" % (base, nports))
+
+
+def port_map(pl, deck_path, out_path):
+    """What each port is, for reading the results later."""
+    return {"deck": os.path.abspath(deck_path),
+            "fd_deck": os.path.abspath(out_path),
+            "touchstone": touchstone_path(out_path, len(pl.ports)),
+            "ports": [dict(i) for i in pl.info]}
+
+
+def map_path(out_path):
+    return os.path.splitext(os.path.abspath(out_path))[0] + ".ports.json"
+
+
 def ports_table(pl):
     """One line per port, for the terminal and the saved deck's reader."""
-    rows = ["port  net                       from"]
-    for k, (net, inst, pin) in enumerate(pl.ports, 1):
-        rows.append("P%-4d %-25s %s port %d" % (k, net, inst, pin))
+    rows = ["port  lane        role  net                       from"]
+    for i in pl.info:
+        rows.append("P%-4d %-11s %-5s %-25s %s pin %d"
+                    % (i["port"], i["lane"], i["role"], i["net"],
+                       i["instance"], i["pin"]))
     return "\n".join(rows)

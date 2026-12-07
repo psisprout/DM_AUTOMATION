@@ -14,6 +14,7 @@ import sys
 from . import check as check_mod
 from . import deck as deck_mod
 from . import graph as graph_mod
+from . import fdview as fdview_mod
 from . import ports as ports_mod
 from . import stages as stages_mod
 from . import termgui as termgui_mod
@@ -338,22 +339,122 @@ def cmd_ports(args):
     if not names:
         return _err("--pick %s matches no instance that leaves a port; "
                     "--list shows them" % " ".join(args.pick))
-    if os.path.exists(out) and not args.overwrite:
-        return _err("%s exists - pass --overwrite to replace it" % out)
-    try:
-        pl = ports_mod.plan(dk, names, rails)
-        text = ports_mod.write(dk, pl, out, **sweep)
-    except ports_mod.PortsError as exc:
-        return _err(str(exc))
     parent = os.path.dirname(out)
     if parent and not os.path.isdir(parent):
         return _err("folder %s does not exist" % parent)
-    with open(out, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+    try:
+        pl = ports_mod.plan(dk, names, rails)
+        ports_mod.arrange(dk, pl, rails)
+        files = ports_mod.build(dk, pl, out, **sweep)
+    except ports_mod.PortsError as exc:
+        return _err(str(exc))
+    there = [f for f in list(files) + [ports_mod.map_path(out)]
+             if os.path.exists(f)]
+    if there and not args.overwrite:
+        return _err("%s exist%s - pass --overwrite to replace"
+                    % (", ".join(there), "s" if len(there) == 1 else ""))
+    write_fd_files(files, pl, src, out)
     print("wrote %s  (%d port(s), %d instance(s) taken out)"
           % (out, len(pl.ports), len(pl.removed)))
+    for path in list(files)[1:]:
+        print("wrote %s  (copy of an include, with its instance(s) taken "
+              "out)" % path)
+    print("wrote %s  (what each port is)" % ports_mod.map_path(out))
     print(ports_mod.ports_table(pl))
+    if args.run:
+        return run_fd(out, len(pl.ports), args.run_cmd, args.cpu, args.wait)
     return 0
+
+
+def write_fd_files(files, pl, src, out):
+    import json
+    for path, text in files.items():
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    with open(ports_mod.map_path(out), "w", encoding="utf-8",
+              newline="\n") as fh:
+        json.dump(ports_mod.port_map(pl, src, out), fh, indent=1)
+        fh.write("\n")
+
+
+RUN_CMD = "primesim_sub -spice -cpu {cpu} -i {deck}"
+POLL = 5            # seconds between looks for the .sNp
+
+
+def run_fd(deck_path, nports, command, cpu, wait_min):
+    """Run the frequency-domain deck, wait for its Touchstone file, and
+    draw IL / RL / PSXT from it."""
+    import shlex
+    import subprocess
+    import time
+    snp = ports_mod.touchstone_path(deck_path, nports)
+    argv = shlex.split(command.format(deck=os.path.basename(deck_path),
+                                      deck_abs=deck_path, cpu=cpu,
+                                      dir=os.path.dirname(deck_path)))
+    started = time.time()
+    print("running: %s  (in %s)" % (" ".join(argv),
+                                    os.path.dirname(deck_path)))
+    try:
+        code = subprocess.call(argv, cwd=os.path.dirname(deck_path))
+    except OSError as exc:
+        return _err("cannot run %s: %s - set --run-cmd" % (argv[0], exc))
+    if code:
+        print("the run command exited with %d; still waiting for %s"
+              % (code, snp))
+    # a queue submit returns as soon as the job is accepted: wait for the
+    # file itself, and for its size to settle (NFS shows it early)
+    print("waiting for %s  (Ctrl-C to stop%s)"
+          % (snp, ", up to %d min" % wait_min if wait_min else ""))
+    last, steady = -1, 0
+    try:
+        while True:
+            if os.path.isfile(snp) and os.path.getmtime(snp) >= started - 1:
+                size = os.path.getsize(snp)
+                steady = steady + 1 if size == last and size > 0 else 0
+                last = size
+                if steady >= 2:
+                    break
+            if wait_min and time.time() - started > wait_min * 60:
+                return _err("no %s after %d min" % (snp, wait_min))
+            time.sleep(POLL)
+    except KeyboardInterrupt:
+        print("\nstopped waiting; when it is there:  primesim-dm fdview %s"
+              % snp)
+        return 1
+    return draw_fd(snp, None, None, None)
+
+
+def draw_fd(snp, map_path, output, at):
+    try:
+        freqs, S, _z0 = fdview_mod.read_touchstone(snp)
+    except (OSError, fdview_mod.TouchstoneError) as exc:
+        return _err(str(exc))
+    pmap, used = fdview_mod.load_map(snp, map_path)
+    if pmap is None:
+        return _err("no port map for %s - give --map <deck>.fd.ports.json "
+                    "(ports writes it next to the deck)" % snp)
+    if len(pmap["ports"]) != len(S[0]):
+        return _err("%s has %d ports, the map %s has %d"
+                    % (snp, len(S[0]), used, len(pmap["ports"])))
+    rows, single = fdview_mod.metrics(freqs, S, pmap["ports"])
+    out = output or os.path.splitext(snp)[0] + ".html"
+    note = "%d lane(s), %d points, %s .. %s" % (
+        len(rows), len(freqs), fdview_mod._fmt_hz(freqs[0]),
+        fdview_mod._fmt_hz(freqs[-1]))
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(fdview_mod.render(freqs, rows, single,
+                                   os.path.basename(snp), note))
+    print("wrote %s  (%s)" % (out, note))
+    if rows:
+        f = fdview_mod.spice_hz(at) if at else freqs[-1] / 2
+        print(fdview_mod.summary(freqs, rows, f))
+    if single:
+        print("one end only, so no IL/PSXT: %s" % ", ".join(single))
+    return 0
+
+
+def cmd_fdview(args):
+    return draw_fd(os.path.abspath(args.snp), args.map, args.output, args.at)
 
 
 # ---------------------------------------------------------------- main
@@ -493,6 +594,17 @@ def build_parser():
                    help="port reference impedance (default 50)")
     s.add_argument("--overwrite", action="store_true",
                    help="replace the output if it is there")
+    s.add_argument("--run", action="store_true",
+                   help="run the deck, wait for its .sNp, and draw IL / RL "
+                        "/ PSXT from it")
+    s.add_argument("--run-cmd", default=RUN_CMD, metavar="CMD",
+                   help="how to run it; {deck}, {deck_abs}, {cpu}, {dir} "
+                        "are filled in (default: %s)" % RUN_CMD.replace(
+                            "%", "%%"))
+    s.add_argument("--cpu", type=int, default=4)
+    s.add_argument("--wait", type=int, default=0, metavar="MIN",
+                   help="give up waiting for the .sNp after MIN minutes "
+                        "(default 0: wait until Ctrl-C)")
     s.add_argument("--rail", action="append", metavar="REGEX",
                    help="more supply net names that never get a port")
     s.add_argument("--no-includes", action="store_true")
@@ -505,6 +617,20 @@ def build_parser():
                    default=deck_mod.DEFAULT_PROFILE,
                    help="which element types to read (see lint --help)")
     s.set_defaults(func=cmd_ports)
+
+    s = sub.add_parser("fdview",
+                       help="IL / RL / PSXT per lane from the .sNp a ports "
+                            "deck wrote, as one offline HTML page")
+    s.add_argument("snp")
+    s.add_argument("--map", metavar="FILE",
+                   help="the port map (default: <deck>.fd.ports.json the "
+                        "ports command wrote beside it)")
+    s.add_argument("-o", "--output", metavar="FILE.html",
+                   help="default: next to the .sNp")
+    s.add_argument("--at", metavar="FREQ",
+                   help="print the table at this frequency (e.g. 8g); "
+                        "default the middle of the sweep")
+    s.set_defaults(func=cmd_fdview)
 
     s = sub.add_parser("graph",
                        help="draw the connectivity that lint reads as an "

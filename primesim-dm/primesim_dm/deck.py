@@ -228,6 +228,7 @@ class Deck(object):
         self.files = []
         self.missing_includes = []
         self.missing_include_refs = []  # {"include", "from", "line"} each
+        self.include_refs = []     # {"include", "target", "from", "line"}
         self.searched_dirs = []
         self.opaque_files = []     # read for .subckt interfaces only
         self.skipped_files = []    # not read at all
@@ -515,8 +516,13 @@ def read(paths, follow_includes=True, search_dirs=(), fold_case=True,
                         deck.missing_include_refs.append(
                             {"include": raw,
                              "from": os.path.abspath(path), "line": lineno})
-                    elif follow_includes and not at_limit:
-                        queue.append((target, sub_section, depth + 1))
+                    else:
+                        deck.include_refs.append(
+                            {"include": raw,
+                             "target": os.path.abspath(target),
+                             "from": os.path.abspath(path), "line": lineno})
+                        if follow_includes and not at_limit:
+                            queue.append((target, sub_section, depth + 1))
                 continue
 
             if nesting:                    # only the top level is checked

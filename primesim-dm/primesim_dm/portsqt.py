@@ -250,11 +250,13 @@ class PortsWindow(QtWidgets.QMainWindow):
             return None, None, "nothing taken out yet"
         try:
             pl = ports_mod.plan(self.deck, self.picked, self.rails)
-            text = ports_mod.write(self.deck, pl, path or self.out_path,
-                                   **self.sweep())
+            ports_mod.arrange(self.deck, pl, self.rails)
+            files = ports_mod.build(self.deck, pl, path or self.out_path,
+                                    **self.sweep())
         except (ports_mod.PortsError, ValueError) as exc:
             return None, None, str(exc)
-        return text, pl, ""
+        self.files = files
+        return files[os.path.abspath(path or self.out_path)], pl, ""
 
     def _refresh(self):
         green = QtGui.QBrush(QtGui.QColor("#1f7a4d"))
@@ -295,12 +297,15 @@ class PortsWindow(QtWidgets.QMainWindow):
         if err:
             self.statusBar().showMessage(err, 5000)
             return None
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        from .cli import write_fd_files
+        write_fd_files(self.files, pl, self.deck_path, path)
         self.out_path = path
         self.saved_once = True
-        self.statusBar().showMessage("wrote %s (%d port(s))"
-                                     % (path, len(pl.ports)), 5000)
+        extra = len(self.files) - 1
+        self.statusBar().showMessage(
+            "wrote %s (%d port(s))%s and the port map" % (
+                path, len(pl.ports),
+                ", %d include copy(ies)" % extra if extra else ""), 8000)
         return path
 
     def save(self):

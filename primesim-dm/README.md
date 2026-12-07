@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 297개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 303개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -538,8 +538,8 @@ primesim-dm ports /proj/sim/deck.sp --gui                              # 창에�
 *fd* .tran 1p 10n
 ...
 .option post=2
-P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ x_drv_ca0 port 1
-P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ x_rcv_ca0 port 0
+P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ ca0 IN  x_drv_ca0 pin 1
+P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  x_rcv_ca0 pin 0
 .ac dec 100 1meg 20g
 .lin sparcalc=1 format=touchstone filename='deck_fd'
 .end
@@ -551,9 +551,11 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ x_rcv_ca0 port 0
 | 같이 떼는 것 | 그 인스턴스에만 붙어 있던 PWL/PULSE 등 자극원. `.tran` 도 주석 처리 |
 | 차동 | p/n 각각 single-ended port |
 | 기준 | 전부 접지(`0`) |
-| port 번호 | 덱 순서 → 핀 순서 (보통 드라이버 쪽이 앞 번호, 리시버 쪽이 뒷 번호) |
-| include | 사본을 다른 폴더에 쓰면 상대 경로 include 를 절대 경로로 바꿈 |
-| 제한 | 떼려는 인스턴스가 top 덱 파일에 있어야 함 (include 파일 안이면 거부) |
+| port 번호 | **lane 마다 IN(홀수) → OUT(짝수)**: P1/P2 = ca0, P3/P4 = ca1 ... 짝 없는 port 는 뒤에 |
+| IN / OUT | 자극원(PWL 등)이 붙어 있던 쪽이 IN. 자극원이 없으면 단계 분석에서 앞쪽이 IN |
+| lane 이름 | net 이름의 마지막 토큰으로 양 끝을 짝지음 (`die_ca0` ↔ `mdie_ca0` → `ca0`). 안 되면 인스턴스 이름 (`x_drv_ca0` ↔ `x_rcv_ca0`) |
+| port 표 | `<덱>.fd.ports.json` 에 port 마다 lane, IN/OUT, net, 인스턴스. 덱의 P 줄 주석에도 같은 내용 |
+| include | 떼려는 인스턴스가 include 파일 안에 있으면 **그 파일도 `이름.fd.inc` 로 복사**해서 거기서 주석 처리하고, top 덱의 include 를 사본으로 바꿈 (중간 include 도 같이). 원본은 그대로. 다른 폴더에 쓰면 나머지 상대 경로 include 는 절대 경로로 |
 
 | 옵션 | 기본 | |
 |---|---|---|
@@ -562,6 +564,30 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ x_rcv_ca0 port 0
 | `--z0` | `50` | port 임피던스 |
 
 `.lin` 줄은 S-parameter/BBS 변환 비교 도구에서 PrimeSim 으로 확인한 표기 그대로입니다 (따옴표 포함).
+
+**돌리고 IL / RL / PSXT 보기**
+
+```bash
+primesim-dm ports /proj/sim/deck.sp --pick '^x_drv_' --pick '^x_rcv_' --run
+```
+
+`--run` 은 덱을 저장한 뒤 `primesim_sub -spice -cpu 4 -i <덱>` 으로 돌리고(`--run-cmd`, `--cpu` 로 변경),
+`.sNp` 가 생겨 크기가 멈출 때까지 기다린 다음(`--wait MIN`, 기본 Ctrl-C 까지) 그림 페이지를 만듭니다.
+직접 돌렸다면:
+
+```bash
+primesim-dm fdview /proj/sim/deck_fd.s16p            # 옆의 deck.fd.ports.json 을 자동으로 읽음
+primesim-dm fdview /proj/sim/deck_fd.s16p --at 8g    # 8 GHz 값 표를 터미널에도
+```
+
+| 곡선 | 계산 |
+|---|---|
+| IL | \|S(OUT, IN)\| |
+| RL | \|S(IN, IN)\| (드라이버 쪽에서 본 반사) |
+| PSXT | victim OUT 에서, 다른 모든 lane 의 IN 으로부터의 power sum: √Σ\|S(OUT_v, IN_a)\|² |
+
+페이지(`deck_fd.html`)는 인터넷 없이 열리는 파일 하나입니다. lane 검색·체크, 그래프에 마우스를 올리면 값,
+클릭하면 그 주파수의 lane 별 IL/RL/PSXT 표(IN/OUT net 이름 포함).
 
 **창 (`--gui`)**: 인스턴스마다 port 가 될 net 이 아래에 나옵니다. 기본은 양 끝 IO 블록만 보이게
 (`IO blocks at the ends only`). 클릭·Ctrl·Shift·검색으로 고르고 `Take out selected`, 스윕 값은 위 칸에서,
@@ -1068,13 +1094,14 @@ primesim_dm/
   termqt.py      terminate --gui: Qt 창
   ports.py       ports: IO 모델을 떼고 port 를 단 주파수 영역 덱 사본
   portsqt.py     ports --gui: Qt 창
+  fdview.py      fdview: .sNp + port 표 -> lane 별 IL / RL / PSXT 페이지
   qtcompat.py    PyQt5/6, PySide2/6 중 설치된 것 사용 (chanxt 와 같음)
   references.py  기준 패턴/옵션 파일 경로 ← 여기만 고치면 됩니다
   cli.py         lint / terminate / graph
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 297개
+tests/           unittest (표준 라이브러리), 303개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 
