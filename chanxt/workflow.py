@@ -10,7 +10,7 @@ from .project import (
     ModelSpec,
     PortMap,
     Project,
-    auto_regex,
+    auto_parse,
     parse_names,
     refresh_auto_scenarios,
     regex_for,
@@ -31,10 +31,9 @@ def unique_alias(project: Project, path: str) -> str:
 def map_ports(spec: ModelSpec, network: Network, loc_alias: Dict[str, str]) -> None:
     """Fill ``spec.ports`` from the port names using the model's name rule."""
     if spec.name_rule == "auto":
-        regex = auto_regex(network.port_names)[1]
+        spec.ports = auto_parse(network.port_names, loc_alias)
     else:
-        regex = regex_for(spec)
-    spec.ports = parse_names(network.port_names, regex, loc_alias)
+        spec.ports = parse_names(network.port_names, regex_for(spec), loc_alias)
     spec.port_names = list(network.port_names)
 
 

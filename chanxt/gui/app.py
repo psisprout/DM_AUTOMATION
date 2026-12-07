@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import re
 import sys
 import traceback
 from typing import Dict, List, Optional, Sequence
@@ -532,6 +533,10 @@ class MainWindow(QtWidgets.QMainWindow):
         left.addLayout(row)
         self.btn_save_snp = QtWidgets.QPushButton("Save connected model as .sNp...")
         left.addWidget(self.btn_save_snp)
+        self.btn_diagram = QtWidgets.QPushButton("Diagram (connections && terminations)...")
+        self.btn_diagram.setToolTip("Draw the selected model: its parts, connections and what "
+                                    "every port of it gets in a scenario")
+        left.addWidget(self.btn_diagram)
         self.btn_portmap = QtWidgets.QPushButton("Port mapping...")
         self.btn_portmap.setToolTip("Net and side of each port - only needed when the port "
                                     "names do not say so")
@@ -570,6 +575,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_connect.clicked.connect(lambda: self.on_connect(None))
         self.btn_edit_conn.clicked.connect(lambda: self.on_connect(self._current_model()))
         self.btn_save_snp.clicked.connect(self.on_save_snp)
+        self.btn_diagram.clicked.connect(self.on_diagram)
         self.check_analyse.toggled.connect(self._on_analyse_toggled)
         self.btn_role_sig.clicked.connect(lambda: self._set_roles(ROLE_SIGNAL))
         self.btn_role_term.clicked.connect(lambda: self._set_roles(ROLE_TERM))
@@ -663,6 +669,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._status(msg)
         if lines:
             QtWidgets.QMessageBox.information(self, "Connected", msg + "\n\n" + "\n".join(lines))
+
+    def on_diagram(self) -> None:
+        spec = self._current_model()
+        if spec is None or spec.alias not in self.networks:
+            self._warn("Diagram", "Select a loaded model first.")
+            return
+        _exec(DiagramDialog(self, spec.alias))
 
     def on_save_snp(self) -> None:
         spec = self._current_model()
@@ -2503,9 +2516,11 @@ class ConnectDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout()
         self.btn_remove = small_button("Remove selected", "Delete key does the same")
         self.btn_clear = small_button("Clear all")
+        self.btn_preview = small_button("Preview diagram...", "Draw the parts with these connections")
         self.lbl_links = hint("")
         row.addWidget(self.btn_remove)
         row.addWidget(self.btn_clear)
+        row.addWidget(self.btn_preview)
         row.addWidget(self.lbl_links, 1)
         lay.addLayout(row)
 
@@ -2533,6 +2548,7 @@ class ConnectDialog(QtWidgets.QDialog):
         self.check_hide.toggled.connect(lambda *_: self._apply_hidden())
         self.btn_remove.clicked.connect(self.remove_selected)
         self.btn_clear.clicked.connect(self.clear_links)
+        self.btn_preview.clicked.connect(self.preview)
         QtWidgets.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Delete), self.table,
                             activated=self.remove_selected)
         bb.accepted.connect(self.on_ok)
@@ -2729,6 +2745,14 @@ class ConnectDialog(QtWidgets.QDialog):
         self._apply_hidden()
         if rows:
             self.lbl_links.setText(f"removed {len(rows)} connection(s)")
+
+    def preview(self) -> None:
+        parts = self.parts()
+        if not parts:
+            self.main._status("tick the models to connect first")
+            return
+        name = self.edit_name.text().strip() or "connected"
+        _exec(DiagramDialog(self.main, name, parts=parts, links=[list(x) for x in self.links]))
 
     def clear_links(self) -> None:
         self.links = []
@@ -3241,6 +3265,211 @@ class TdrPanel(QtWidgets.QWidget):
         if not path:
             return
         self.tdr.write_csv(list(self.curves.values()), path)
+        self.main._status(f"saved {path}")
+
+
+class ZoomView(QtWidgets.QGraphicsView):
+    """Ctrl + wheel zooms, drag pans."""
+
+    def __init__(self, scene, parent=None) -> None:
+        super().__init__(scene, parent)
+        self.setDragMode(QtWidgets.QGraphicsView.ScrollHandDrag)
+        self.setRenderHint(QtGui.QPainter.Antialiasing)
+        self.setRenderHint(QtGui.QPainter.TextAntialiasing)
+        self.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorUnderMouse)
+
+    def wheelEvent(self, ev) -> None:
+        if ev.modifiers() & QtCore.Qt.ControlModifier:
+            f = 1.15 if ev.angleDelta().y() > 0 else 1 / 1.15
+            self.scale(f, f)
+            ev.accept()
+        else:
+            super().wheelEvent(ev)
+
+
+class DiagramDialog(QtWidgets.QDialog):
+    """How a model is put together: parts, connections and what each end gets.
+
+    One row per net.  The coloured text at a free end is what the analysis
+    does with that port in the chosen scenario; red marks a port that faces
+    another part but is not connected to it.
+    """
+
+    def __init__(self, main: "MainWindow", alias: str, parts=None, links=None) -> None:
+        super().__init__(main)
+        from .. import diagram as dg
+
+        self.dg = dg
+        self.main = main
+        self.alias = alias
+        self.parts, self.links = parts, links
+        self.setWindowTitle(f"Diagram - {alias}" + (" (preview)" if parts is not None else ""))
+        self.resize(1300, 860)
+        lay = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Scenario"))
+        self.combo_scen = QtWidgets.QComboBox()
+        self.combo_scen.addItem("(none)")
+        self.combo_scen.addItems([s.name for s in main.project.scenarios])
+        if main.project.scenarios:
+            self.combo_scen.setCurrentIndex(1)
+        row.addWidget(self.combo_scen)
+        row.addWidget(QtWidgets.QLabel("Show nets"))
+        self.edit_filter = QtWidgets.QLineEdit()
+        self.edit_filter.setPlaceholderText("dq     DQS*     re:^CA\\d")
+        self.edit_filter.setMaximumWidth(220)
+        row.addWidget(self.edit_filter)
+        self.check_problems = QtWidgets.QCheckBox("Only rows with a red (not connected) end")
+        row.addWidget(self.check_problems)
+        row.addStretch(1)
+        for text, slot in (("Fit", self.fit), ("100 %", self.actual), ("Save SVG...", self.save_svg),
+                           ("Save PNG...", self.save_png)):
+            b = small_button(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        lay.addLayout(row)
+        c = dg.COLORS
+        legend = "   ".join(f'<span style="color:{c[k]}">■ {t}</span>' for k, t in (
+            ("in", "IN"), ("out", "OUT"), ("idle", "idle drop (scenario load)"),
+            ("quiet", "quiet net (Z0)"), ("term", "termination load"),
+            ("nonet", "signal without net (Z0)"), ("dangling", "faces another part, NOT connected"),
+            ("wire", "connection")))
+        lab = QtWidgets.QLabel(legend + "   ·   Ctrl + wheel zooms, drag pans, hover a port for details")
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        self.lbl_summary = QtWidgets.QLabel("")
+        self.lbl_summary.setStyleSheet("font-weight:600")
+        lay.addWidget(self.lbl_summary)
+        self.scene = QtWidgets.QGraphicsScene(self)
+        self.view = ZoomView(self.scene)
+        lay.addWidget(self.view, 1)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self.redraw)
+        self.edit_filter.textChanged.connect(lambda *_: self._timer.start())
+        self.combo_scen.currentIndexChanged.connect(lambda *_: self.redraw())
+        self.check_problems.toggled.connect(lambda *_: self.redraw())
+        self.diagram = None
+        self.redraw()
+        QtCore.QTimer.singleShot(0, self.fit)
+
+    def _scenario(self):
+        return self.main.project.scenario(self.combo_scen.currentText())
+
+    def build(self):
+        d = self.dg.for_model(self.main.project, self.main.networks, self.alias, self._scenario(),
+                              self.edit_filter.text(), links=self.links, parts=self.parts)
+        if self.check_problems.isChecked():
+            bad = {p.net or p.name for p in d.ports if p.status == "dangling"}
+            names = sorted(bad)
+            pattern = "re:^(" + "|".join(re.escape(n) for n in names) + ")$" if names else "re:^$"
+            d2 = self.dg.for_model(self.main.project, self.main.networks, self.alias,
+                                   self._scenario(), pattern, links=self.links, parts=self.parts)
+            d2.summary = d.summary + "   (showing the rows with a red end)"
+            d = d2
+        return d
+
+    def redraw(self) -> None:
+        d = self.diagram = self.build()
+        dg = self.dg
+        sc = self.scene
+        sc.clear()
+        font = QtGui.QFont()
+        font.setPixelSize(11)
+        bold = QtGui.QFont(font)
+        bold.setBold(True)
+        bold.setPixelSize(13)
+        sc.addRect(0, 0, d.width, d.height, QtGui.QPen(QtCore.Qt.NoPen), QtGui.QBrush(QtGui.QColor("#ffffff")))
+        for y, h in d.bands:
+            sc.addRect(0, y, d.width, h, QtGui.QPen(QtCore.Qt.NoPen), QtGui.QBrush(QtGui.QColor("#f3f5f8")))
+
+        def text(s, x, y, color, anchor="start", f=font, tip=""):
+            it = QtWidgets.QGraphicsSimpleTextItem(s)
+            it.setFont(f)
+            it.setBrush(QtGui.QBrush(QtGui.QColor(color)))
+            r = it.boundingRect()
+            dx = {"start": 0, "middle": -r.width() / 2, "end": -r.width()}[anchor]
+            it.setPos(x + dx, y - r.height() / 2)
+            if tip:
+                it.setToolTip(tip)
+            sc.addItem(it)
+            return it
+
+        text(d.title, 12, 20, "#1d2330", f=bold)
+        text(d.summary, 12, 40, "#5d6677")
+        box_pen = QtGui.QPen(QtGui.QColor("#4a5568"))
+        box_pen.setWidthF(1.5)
+        for b in d.boxes:
+            sc.addRect(b.x, b.y, b.w, b.h, box_pen)
+            text(f"{b.title}  ({b.sub})", b.x + b.w / 2, b.y - 10, "#1d2330", "middle")
+        wire_pen = QtGui.QPen(QtGui.QColor(dg.COLORS["wire"]))
+        wire_pen.setWidthF(1.2)
+        for w in d.wires:
+            ln = sc.addLine(w.x1, w.y1, w.x2, w.y2, wire_pen)
+            ln.setToolTip(w.tip)
+        for p in d.ports:
+            col = dg.COLORS["wire"] if p.status == "connected" else dg.COLORS[p.kind]
+            name_col = dg.COLORS["dangling"] if p.status == "dangling" else "#1d2330"
+            if p.edge == "L":
+                text(p.name, p.x + 6, p.y, name_col, "start", tip=p.tip)
+            else:
+                text(p.name, p.x - 6, p.y, name_col, "end", tip=p.tip)
+            mk = sc.addRect(p.x - 3, p.y - 3, 6, 6, QtGui.QPen(QtCore.Qt.NoPen),
+                            QtGui.QBrush(QtGui.QColor(col)))
+            mk.setToolTip(p.tip)
+            if p.status != "connected":
+                pen = QtGui.QPen(QtGui.QColor(col))
+                pen.setWidthF(1.2)
+                ox = p.x - 14 if p.edge == "L" else p.x + 14
+                sc.addLine(p.x, p.y, ox, p.y, pen)
+                if p.edge == "L":
+                    text(p.text, ox - 4, p.y, col, "end", tip=p.tip)
+                else:
+                    text(p.text, ox + 4, p.y, col, "start", tip=p.tip)
+        sc.setSceneRect(0, 0, d.width, d.height)
+        self.lbl_summary.setText(d.summary)
+        self.lbl_summary.setStyleSheet("font-weight:600" + (";color:#d62728" if d.counts.get("dangling")
+                                                            else ""))
+
+    def fit(self) -> None:
+        r = self.scene.sceneRect()
+        if r.isEmpty():
+            return
+        self.view.resetTransform()
+        vw = max(1, self.view.viewport().width())
+        k = min(1.0, vw / r.width())
+        self.view.scale(k, k)  # fit the width; scroll down through the nets
+        self.view.centerOn(r.center().x(), 0)
+
+    def actual(self) -> None:
+        self.view.resetTransform()
+
+    def save_svg(self, path: Optional[str] = None) -> None:
+        if not path:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Save diagram", os.path.join(os.getcwd(), f"{self.alias}_diagram.svg"), "SVG (*.svg)")
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(self.dg.to_svg(self.diagram))
+        self.main._status(f"saved {path}")
+
+    def save_png(self, path: Optional[str] = None) -> None:
+        if not path:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Save diagram", os.path.join(os.getcwd(), f"{self.alias}_diagram.png"), "PNG (*.png)")
+        if not path:
+            return
+        r = self.scene.sceneRect()
+        img = QtGui.QImage(int(r.width() * 2), int(r.height() * 2), QtGui.QImage.Format_ARGB32)
+        img.fill(QtGui.QColor("#ffffff"))
+        painter = QtGui.QPainter(img)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setRenderHint(QtGui.QPainter.TextAntialiasing)
+        self.scene.render(painter, QtCore.QRectF(0, 0, img.width(), img.height()), r)
+        painter.end()
+        img.save(path)
         self.main._status(f"saved {path}")
 
 

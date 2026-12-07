@@ -42,11 +42,24 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
   이름 앞뒤로 각각 3개, 합쳐서 4개까지의 고정 토큰 중 하나를 side로 봅니다.
   몇 가지 값이 반복되는 토큰은 끝(refdes)으로 보고, 포트마다 바뀌는 토큰은 핀으로 보고 버립니다.
   무엇을 찾았는지는 *Port mapping...* 창에 `<net>_<side>_<x>_<x>`처럼 표시됩니다(`<x>`는 버린 토큰).
+* side를 찾을 때 VDD/VSS/NC 같은 전원·NC 포트는 빼고 봅니다. `VSS_bga_1 … VSS_bga_50`처럼 번호 붙은 ball이 많아도 신호 포트 기준으로 찾고,
+  그 다음 전원 포트도 실제 side 토큰을 찾아 다시 읽습니다(`VSS_bga_17` → net VSS, side bga). 그래서 VSS ball도 auto-match로 짝지어집니다.
 * 이름으로 net을 못 뽑는 파일(`P1`, `P2` …)만 *Port mapping...* 창에서 채우면 됩니다(net 이름 붙여넣기, 위치로 채우기, 정규식).
 * 같은 쪽 끝에 refdes가 여러 개면(SoC `U1` 옆에 커넥터 `J1` 포트가 같이 잡힌 경우 등) side alias `J1=U1`로 묶어 주세요.
 
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
+
+**다이어그램 (Diagram...)** - 1번 탭에서 고른 모델이 어떻게 구성됐는지 그림으로 보여 줍니다(Connect 창의 *Preview diagram...*도 같음).
+
+* net 하나가 한 줄입니다. PKG+보드면 `DQ0`가 die → bga ─ ball → dram으로 한 줄에 이어지고, 연결은 회색 선입니다.
+* 모델의 포트로 남은 끝에는 고른 시나리오에서 분석이 그 포트를 어떻게 다루는지 색으로 적힙니다:
+  IN(초록), OUT(파랑), idle drop 부하(보라), quiet net → Z0(회색), Termination 부하(갈색: Short to GND, Open, R …), net 없는 Signal → Z0(주황).
+* **빨강**: 다른 part를 향한 쪽(PKG의 ball 쪽, 보드의 ball 쪽)인데 연결되지 않은 포트입니다. 빠진 연결을 찾을 때 씁니다.
+  *Only rows with a red end*로 그런 줄만 볼 수 있습니다.
+* 같은 net 이름이면 연결이 없어도 같은 줄에 놓여서, 빠진 연결이 양쪽 빨간 끝으로 바로 보입니다.
+* *Show nets*로 net 검색(`dq`, `DQS*`, `re:^CA\d`), Ctrl+휠 확대, 드래그 이동, 포트에 마우스를 올리면 상세 정보가 나옵니다. SVG / PNG로 저장할 수 있습니다.
+* 연결 모델이 아닌 모델은 상자 하나에 포트를 side별로 왼쪽/오른쪽에 그려서 Termination과 IN/OUT을 확인하는 데 씁니다.
 
 **PKG + 보드 연결 (Connect models...)** - 1번 탭 모델 목록 아래 *Connect models...*로 여러 모델을 포트끼리 이어 한 모델로 만듭니다.
 
@@ -76,6 +89,9 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 * 기준 임피던스: 첫 번째 part의 Z0로 맞춥니다. 다른 Z0 파일은 자동으로 재정규화합니다.
 * *Edit connections...*로 나중에 연결을 고칠 수 있고, *Save connected model as .sNp...*로 결과를 Touchstone 파일로 저장할 수 있습니다.
   프로젝트에는 연결 목록만 저장되고, 열 때 part 파일에서 다시 계산합니다.
+* 연결 안 된 포트는 Connect 단계에서 종단하지 않습니다. 새 모델의 포트로 남고, 다른 포트처럼 1~3번 탭 설정으로 처리됩니다.
+  (Termination 포트는 그 부하, Signal 포트는 시나리오의 IN/OUT, idle 부하, 또는 Z0.)
+  보드와 붙어야 할 PKG ball이 연결에서 빠지면 그 자리가 Z0 / short / open으로 계산되니 아래 다이어그램으로 확인하세요.
 * 계산: 모든 part를 block-diagonal S로 놓고, 연결된 포트 C와 나머지 K에 대해
   `S' = S_KK + S_KC (I − P S_CC)⁻¹ P S_CK` (P는 연결 쌍을 맞바꾸는 행렬). 독립적인 nodal 해석(노드 병합 + Kron 축소)과 비교해 검증했습니다.
 
@@ -223,6 +239,7 @@ chanxt/
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
   tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
+  diagram.py      모델 구성 그림(파트, 연결, 포트별 처리) 레이아웃 + SVG
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
   workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
   cli.py          GUI 없는 실행

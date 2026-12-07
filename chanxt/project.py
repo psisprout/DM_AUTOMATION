@@ -470,6 +470,11 @@ def auto_regex(names: list[str]) -> Tuple[str, str]:
     that pairs the most ports into nets on two or more sides wins, ties going
     to the layout that drops fewer tokens.
     """
+    # power / ground / NC ports become terminations; their numbered balls
+    # (VSS_bga_1 .. VSS_bga_50) would otherwise read as fifty "sides"
+    signal = [nm for nm in names if not _is_default_load(nm)]
+    if len(signal) >= 2:
+        names = signal
     n = len(names)
     best, best_score = ("<net> only", NAME_RULES["NET"]), None
     for front, back in _layouts():
@@ -491,6 +496,42 @@ def auto_regex(names: list[str]) -> Tuple[str, str]:
             parts = [f"<{r}>" for r in front] + ["<net>"] + [f"<{r}>" for r in back]
             best, best_score = ("_".join(parts), regex), score
     return best
+
+
+def _is_default_load(name: str) -> bool:
+    return any(re.search(p, name, re.I) for p, _ in DEFAULT_LOAD_RULES)
+
+
+def auto_parse(names: list[str], loc_alias: Dict[str, str]) -> list[PortMap]:
+    """:func:`auto_regex`'s layout for every name, and a second look at the
+    names it leaves without one of the real sides.
+
+    ``VSS_bga_1`` under ``<net>_<side>`` reads as side ``1``; the first
+    layout that finds a real side in it (``<net>_<side>_<x>``: VSS / bga)
+    is taken instead, so it can pair and auto-match like the signals.
+    """
+    regex = auto_regex(names)[1]
+    maps = parse_names(names, regex, loc_alias)
+    by_net: Dict[str, set] = {}
+    for m in maps:
+        if m.loc:
+            by_net.setdefault(m.net, set()).add(m.loc)
+    real = {loc for locs in by_net.values() if len(locs) >= 2 for loc in locs}
+    real -= {loc for loc in real if loc.isdigit()}
+    if len(real) < 2:
+        return maps
+    rxs = None
+    for i, (nm, m) in enumerate(zip(names, maps)):
+        if m.loc in real:
+            continue
+        if rxs is None:
+            rxs = [re.compile(_layout_regex(f, b)) for f, b in _layouts()]
+        for rx in rxs:
+            hit = rx.match(nm.strip())
+            if hit and hit.group("loc") in real:
+                maps[i] = parse_names([nm], rx.pattern, loc_alias)[0]
+                break
+    return maps
 
 
 def auto_name_rule(names: list[str]) -> str:

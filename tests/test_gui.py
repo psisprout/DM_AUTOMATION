@@ -429,6 +429,29 @@ class GuiTests(unittest.TestCase):
         dlg2 = ConnectDialog(w2, w2.project.models[2])
         self.assertEqual(len(dlg2.links), 3)
         self.assertEqual(dlg2.parts(), ["package", "brd"])
+        # the diagram: one row per net, a wire per connection, nothing dangling
+        from chanxt.gui.app import DiagramDialog
+
+        w2.list_models.setCurrentRow(2)
+        dd = DiagramDialog(w2, "ch")
+        self.assertEqual(dd.diagram.counts["connections"], 3)
+        self.assertEqual(dd.diagram.counts["nets"], 3)
+        self.assertEqual(dd.diagram.counts["dangling"], 0)
+        self.assertEqual(len(dd.diagram.boxes), 2)
+        dd.edit_filter.setText("DQ1")
+        dd.redraw()
+        self.assertEqual(dd.diagram.counts["nets"], 1)
+        svg = os.path.join(self.tmp.name, "d.svg")
+        png = os.path.join(self.tmp.name, "d.png")
+        dd.save_svg(svg)
+        dd.save_png(png)
+        self.assertTrue(os.path.getsize(svg) > 500 and os.path.getsize(png) > 1000)
+        # a preview from the Connect dialog with one connection taken out
+        dlg2.links = dlg2.links[1:]
+        pv = DiagramDialog(w2, "ch", parts=dlg2.parts(), links=dlg2.links)
+        self.assertEqual(pv.diagram.counts["dangling"], 2)
+        pv.check_problems.setChecked(True)
+        self.assertEqual(pv.diagram.counts["nets"], 1)
 
     # -- TDR ---------------------------------------------------------------
 

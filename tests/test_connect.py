@@ -240,3 +240,69 @@ class Workflow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiagramAndMapping(unittest.TestCase):
+    def setUp(self):
+        from chanxt.project import default_scenario
+
+        f = np.linspace(1e8, 1e10, 11)
+        nets_ = ["DQ0", "DQ1", "DQS0_t", "DQS0_c"]
+        pkg_names = [f"{n}_{s}" for s in ("die", "bga") for n in nets_] + [
+            f"VSS_bga_{i}" for i in range(1, 41)] + ["NC1_bga"]
+        brd_names = [f"{n}_{s}" for s in ("ball", "dram") for n in nets_] + [
+            f"VSS_ball_{i}" for i in range(1, 41)]
+        self.pkg = net_from_y(f, rc_y(f, len(pkg_names), 1), pkg_names)
+        self.brd = net_from_y(f, rc_y(f, len(brd_names), 2), brd_names)
+        self.p = Project()
+        self.N = {"pkg": self.pkg, "brd": self.brd}
+        for a, n in self.N.items():
+            add_model(self.p, n, a)
+        self.nets_ = nets_
+        self.default_scenario = default_scenario
+
+    def test_numbered_power_balls_do_not_break_side_detection(self):
+        from chanxt.diagram import ports_of
+
+        got = dict((n, (net, side)) for n, net, side in ports_of(self.p, "pkg", self.N))
+        self.assertEqual(got["DQ0_die"], ("DQ0", "die"))
+        self.assertEqual(got["DQS0_t_bga"], ("DQS0_t", "bga"))
+        self.assertEqual(got["VSS_bga_17"], ("VSS", "bga"))  # re-read: a real side in it
+        brd = dict((n, (net, side)) for n, net, side in ports_of(self.p, "brd", self.N))
+        pairs = match_pairs([(n, *brd[n]) for n in brd], "ball",
+                            [(n, *got[n]) for n in got], "bga", similar=False)
+        self.assertEqual(len(pairs), 4 + 40)  # VSS balls pair in file order too
+
+    def test_diagram(self):
+        from chanxt import diagram
+
+        links = [["pkg", f"{n}_bga", "brd", f"{n}_ball"] for n in self.nets_ if n != "DQ1"]
+        spec, net, _ = add_combined(self.p, self.N, "ch", ["pkg", "brd"], links)
+        for m in self.p.models[:2]:
+            m.analyse = False
+        self.p.scenarios = [self.default_scenario(self.p)]
+        d = diagram.for_model(self.p, self.N, "ch", self.p.scenarios[0])
+        by = {(p.part, p.name): p for p in d.ports}
+        # DQ0 runs die -> bga -> ball -> dram on one row
+        row = {by[(0, "DQ0_die")].y, by[(0, "DQ0_bga")].y, by[(1, "DQ0_ball")].y, by[(1, "DQ0_dram")].y}
+        self.assertEqual(len(row), 1)
+        self.assertEqual(by[(0, "DQ0_die")].edge, "L")
+        self.assertEqual(by[(1, "DQ0_dram")].edge, "R")
+        # DQ1 was not connected: both inner ends are red, on the same row
+        self.assertEqual(by[(0, "DQ1_bga")].status, "dangling")
+        self.assertEqual(by[(1, "DQ1_ball")].status, "dangling")
+        self.assertEqual(by[(0, "DQ1_bga")].y, by[(1, "DQ1_ball")].y)
+        # unconnected power balls face the board: red, shorted (their default load)
+        self.assertEqual(by[(0, "VSS_bga_3")].status, "dangling")
+        self.assertIn("Short", by[(0, "VSS_bga_3")].text)
+        self.assertEqual(by[(0, "NC1_bga")].text, "not connected → Open")
+        # the outer ends say what the scenario does with them
+        self.assertIn(by[(0, "DQ0_die")].text, ("IN", "OUT"))
+        self.assertEqual(d.counts["connections"], 3)
+        svg = diagram.to_svg(d)
+        self.assertTrue(svg.startswith("<svg") and "not connected" in svg)
+        # a single model: its own ports, sides left and right, no wires
+        one = diagram.for_model(self.p, self.N, "brd")
+        self.assertEqual((len(one.boxes), len(one.wires)), (1, 0))
+        self.assertEqual({p.edge for p in one.ports if p.name.endswith("_dram")}, {"R"})
+        self.assertEqual({p.edge for p in one.ports if p.name.endswith("_ball")}, {"L"})
