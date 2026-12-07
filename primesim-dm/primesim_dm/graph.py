@@ -914,6 +914,8 @@ def viewer_state(g):
         nets.append({"id": "n%d" % j, "label": net.label,
                      "hidden": bool(net.hidden), "degree": net.degree,
                      "red": bool(net.floating), "nets": net.nets[:24],
+                     # every name, for the ports pick (a bus can be wide)
+                     "all": net.nets if len(net.nets) > 24 else None,
                      "loads": [{"name": l["name"], "kind": l["kind"],
                                 "value": l["value"], "where": l["where"]}
                                for l in net.loads[:24]],
@@ -1022,6 +1024,15 @@ body.editing #scene .node.lift { cursor: grabbing; opacity: 0.85; }
 #band { fill: rgba(47,111,181,0.10); stroke: #2f6fb5; stroke-width: 1.2;
         stroke-dasharray: 4 3; display: none; }
 #scene .node.sel rect { stroke: #2f6fb5; stroke-width: 2.8; }
+#scene .node.port-in rect { stroke: #1f7a4d; stroke-width: 3.2; }
+#scene .node.port-out rect { stroke: #c0612b; stroke-width: 3.2; }
+#scene .node.dropbox { opacity: 0.45; }
+#scene .node.dropbox rect.box { fill: #f6dede; stroke: #c0392b; stroke-dasharray: 5 3; }
+#scene .ptag { font: bold 11px system-ui, sans-serif; }
+#scene .ptag.in { fill: #1f7a4d; } #scene .ptag.out { fill: #c0612b; }
+#scene .ptag.drop { fill: #c0392b; }
+#editbar .sep { margin-left: 10px; color: #667; font-size: 12px; }
+#portinfo { color: #1f7a4d; }
 #scene .node.sel rect.box { fill: #dcebff; }
 #selinfo { color: #2f6fb5; }
 #hideinfo { color: #b06a00; }
@@ -2424,8 +2435,137 @@ EDITOR_JS = r"""
     select(cur); relayout(); window.__fit();
   };
 
+
+  // ---- ports: which nets get a port, which instances leave the deck ----
+  // Kept apart from the layout: a layout is how the picture is arranged,
+  // this is what the frequency-domain copy of the deck is made of
+  // (primesim-dm ports deck.sp --from <name>.pick.json).
+  var portOf = {};                      // net node id -> {role, nets}
+  var dropped = {};                     // box id -> true
+  function netsOf(n) { return (n.all || n.nets || [n.label]).slice(); }
+  function tag(id, text, cls) {
+    var el = document.getElementById(id), n = byId[id];
+    if (!el || !n) return;
+    var old = el.querySelector('.ptag');
+    if (old) old.remove();
+    if (!text) return;
+    var t = document.createElementNS(SVGNS, 'text');
+    t.setAttribute('class', 'ptag ' + cls);
+    t.setAttribute('x', (n.x + n.w + 4).toFixed(1));
+    t.setAttribute('y', (n.y + 11).toFixed(1));
+    t.textContent = text;
+    el.appendChild(t);
+  }
+  function paintPorts() {
+    var nin = 0, nout = 0, nd = 0;
+    D.nets.forEach(function (n) {
+      var el = document.getElementById(n.id), p = portOf[n.id];
+      if (!el) return;
+      el.classList.toggle('port-in', !!p && p.role === 'IN');
+      el.classList.toggle('port-out', !!p && p.role === 'OUT');
+      tag(n.id, p ? p.role + (p.nets.length > 1 ? ' x' + p.nets.length : '')
+          : '', p ? p.role.toLowerCase() : '');
+      if (p && p.role === 'IN') nin += p.nets.length;
+      if (p && p.role === 'OUT') nout += p.nets.length;
+    });
+    D.boxes.forEach(function (b) {
+      var el = document.getElementById(b.id);
+      if (!el) return;
+      el.classList.toggle('dropbox', !!dropped[b.id]);
+      tag(b.id, dropped[b.id] ? 'drop' : '', 'drop');
+      if (dropped[b.id]) nd += 1;
+    });
+    document.getElementById('portinfo').textContent =
+      (nin || nout || nd) ? 'ports: ' + nin + ' IN, ' + nout + ' OUT' +
+      (nd ? ', ' + nd + ' dropped' : '') : '';
+  }
+  function setPort(role) {
+    var ids = selNetIds();
+    if (!ids.length) { alert('select one or more nets first'); return; }
+    ids.forEach(function (id) {
+      if (role) portOf[id] = { role: role, nets: netsOf(byId[id]) };
+      else delete portOf[id];
+    });
+    paintPorts();
+  }
+  document.getElementById('pin').onclick = function () { setPort('IN'); };
+  document.getElementById('pout').onclick = function () { setPort('OUT'); };
+  document.getElementById('pnone').onclick = function () { setPort(null); };
+  document.getElementById('pdrop').onclick = function () {
+    var ids = selIds();
+    if (!ids.length) { alert('select one or more instances first'); return; }
+    ids.forEach(function (id) { dropped[id] = true; });
+    paintPorts();
+  };
+  document.getElementById('pkeep').onclick = function () {
+    selIds().forEach(function (id) { delete dropped[id]; });
+    paintPorts();
+  };
+  function portsJSON() {
+    var ins = [], outs = [], drop = [];
+    D.nets.forEach(function (n) {
+      var p = portOf[n.id];
+      if (!p) return;
+      (p.role === 'IN' ? ins : outs).push.apply(
+        p.role === 'IN' ? ins : outs, p.nets);
+    });
+    D.boxes.forEach(function (b) { if (dropped[b.id]) drop.push(b.name); });
+    return JSON.stringify({ version: 1, deck: D.name, 'in': ins, out: outs,
+                            drop: drop.sort() }, null, 2) + '\n';
+  }
+  document.getElementById('psave').onclick = function () {
+    var text = portsJSON(), got = JSON.parse(text);
+    if (!got['in'].length && !got.out.length) {
+      alert('no net is marked IN or OUT yet'); return; }
+    var blob = new Blob([text], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (D.name || 'deck') + '.pick.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  };
+  function applyPorts(text, where) {
+    var got;
+    try { got = JSON.parse(text); } catch (err) {
+      alert(where + ' is not JSON: ' + err.message); return; }
+    portOf = {}; dropped = {};
+    var role = {};
+    (got['in'] || []).forEach(function (n) { role[n] = 'IN'; });
+    (got.out || []).forEach(function (n) { role[n] = 'OUT'; });
+    var found = {};
+    D.nets.forEach(function (n) {
+      netsOf(n).forEach(function (name) {
+        if (!role[name]) return;
+        found[name] = true;
+        var p = portOf[n.id] = portOf[n.id] || { role: role[name], nets: [] };
+        if (p.role === role[name]) p.nets.push(name);
+      });
+    });
+    var names = {};
+    (got.drop || []).forEach(function (n) { names[n] = true; });
+    D.boxes.forEach(function (b) { if (names[b.name]) dropped[b.id] = true; });
+    var lost = Object.keys(role).filter(function (n) { return !found[n]; });
+    paintPorts();
+    if (lost.length) alert(lost.length + ' net(s) of ' + where +
+      ' are not on this page: ' + lost.slice(0, 10).join(', '));
+  }
+  var pfile = document.getElementById('ploadfile');
+  document.getElementById('pload').onclick = function () { pfile.click(); };
+  pfile.addEventListener('change', function () {
+    var f = pfile.files && pfile.files[0];
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () { applyPorts(String(r.result), f.name); };
+    r.readAsText(f);
+    pfile.value = '';
+  });
+  window.__portsJSON = portsJSON;
+  window.__applyPorts = applyPorts;
+  window.__paintPorts = paintPorts;
+
   window.__relayout = relayout;
   relayout();
+  paintPorts();
 })();
 """
 
@@ -2479,6 +2619,15 @@ def render_html(g, title="deck connectivity", header=(), layout=None):
     <button id="save">save layout.json</button>
     <button id="copy">copy</button>
     <button id="revert">revert</button>
+    <span class="sep">ports:</span>
+    <button id="pin" title="the selected nets are IN ports - the driver end (ports --from)">port IN</button>
+    <button id="pout" title="the selected nets are OUT ports - the receiver / ODT end">port OUT</button>
+    <button id="pnone" title="no port on the selected nets">no port</button>
+    <button id="pdrop" title="leave the selected instances out of the new deck altogether (a power model tied in, ...)">drop</button>
+    <button id="pkeep" title="put the selected instances back into the new deck">keep</button>
+    <button id="psave" title="save the IN / OUT nets and the dropped instances for: primesim-dm ports deck.sp --from deck.pick.json">save pick.json</button>
+    <button id="pload" title="read a pick.json back onto this page">load pick\u2026</button>
+    <input id="ploadfile" type="file" accept=".json,application/json" hidden>
   </span>
 </div>
 <div id="status">
@@ -2487,6 +2636,7 @@ def render_html(g, title="deck connectivity", header=(), layout=None):
   <span id="selinfo"></span>
   <span id="hideinfo"></span>
   <span id="findinfo"></span>
+  <span id="portinfo"></span>
 </div>
 <div id="stage">
 %(svg)s

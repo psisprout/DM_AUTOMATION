@@ -479,6 +479,13 @@ class HtmlTest(unittest.TestCase):
             self.assertIn(control, html)
         self.assertIn("2 element(s)", html)
 
+    def test_html_can_pick_ports(self):
+        html = graph_mod.render_html(self.graph(), title="t.sp")
+        for control in ('id="pin"', 'id="pout"', 'id="pnone"', 'id="pdrop"',
+                        'id="pkeep"', 'id="psave"', 'id="pload"'):
+            self.assertIn(control, html)
+        self.assertIn("'.pick.json'", html)
+
     def test_html_needs_no_network(self):
         # these run where there is no pip and no internet; a viewer that
         # fetches a library is a viewer that shows a blank page

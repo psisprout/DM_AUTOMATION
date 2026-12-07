@@ -66,23 +66,25 @@ class Plan(object):
         self.pairs = []         # [(in net, out net, how)]
         self.unpaired = []      # nets with no partner
         self.warnings = []
+        self.dropped = []       # left out by hand, whatever they are
 
 
 class _Net(object):
     """The deck as nets and elements, with the big blocks of the channel."""
 
-    def __init__(self, deck, rails, analysis=None):
+    def __init__(self, deck, rails, analysis=None, drop=()):
         self.deck = deck
+        self.drop = set(drop)       # not in the new deck at all
         self.signal = stages._signal_nets(deck, rails)
         self.a = analysis or stages.analyze(deck, rails=rails)
-        self.hubs = set(self.a.hubs)
+        self.hubs = set(self.a.hubs) - self.drop
         self.by_name = dict((el.name, el) for el in deck.elements)
         self.order = dict((el.name, i) for i, el in enumerate(deck.elements))
 
     def users(self, net):
         seen, out = set(), []
         for el, _k in self.deck.net_users.get(net, ()):
-            if el.name not in seen:
+            if el.name not in seen and el.name not in self.drop:
                 seen.add(el.name)
                 out.append(el)
         return out
@@ -146,7 +148,7 @@ def lane_key(name):
 
 
 def node_plan(deck, ins, outs, pairs=(), keep=(),
-              rails=graph_mod.DEFAULT_RAILS, analysis=None):
+              rails=graph_mod.DEFAULT_RAILS, analysis=None, drop=()):
     """Ports on the nets ``ins`` (the driver end) and ``outs`` (the
     receiver end), with what lies beyond each taken out.
 
@@ -161,15 +163,23 @@ def node_plan(deck, ins, outs, pairs=(), keep=(),
     with ``mdie_ca0``), else by the names of what was taken out
     (``x_drv_ca0`` with ``r_odt_ca0``); ``pairs`` - ``[(in, out)]`` - fix
     any by hand.
+
+    ``drop`` names instances to leave out of the new deck whatever they
+    are (a power model tied in with the signals): they are commented out,
+    and the search above goes on as if they were not there.
     """
     ins, outs = list(ins), list(outs)
+    names = set(el.name for el in deck.elements)
+    unknown = [d for d in drop if d not in names]
+    if unknown:
+        raise PortsError("nothing called %s to drop" % ", ".join(unknown))
     if not ins and not outs:
         raise PortsError("pick at least one IN or OUT net")
     both = set(ins) & set(outs)
     if both:
         raise PortsError("%s cannot be both IN and OUT" % ", ".join(sorted(
             both)))
-    g = _Net(deck, rails, analysis)
+    g = _Net(deck, rails, analysis, drop)
     for n in ins + outs:
         if n not in deck.net_users:
             raise PortsError("no net called %s" % n)
@@ -211,6 +221,8 @@ def node_plan(deck, ins, outs, pairs=(), keep=(),
     removed = set()
     for n in beyond:
         removed.update(beyond[n])
+    pl.dropped = [e for e in sorted(g.drop, key=g.order.get)
+                  if e not in removed]
     pl.stimuli = [e for e in sorted(removed, key=g.order.get)
                   if stages.is_stimulus(g.by_name[e])]
     pl.removed = [e for e in sorted(removed, key=g.order.get)
@@ -281,8 +293,9 @@ def node_candidates(deck, rails=graph_mod.DEFAULT_RAILS, analysis=None):
         {"net", "outside", "with", "role", "block", "stage", "driven",
          "end"}
 
-    ``end`` says the block is at either end of the stage chain - where the
-    IO of a frequency-domain run usually is.
+    ``end`` says it looks like a lane end - a source drives what is beyond,
+    or that is a repeated lane block (a driver, a receiver) or only R/C/L
+    (an ODT) - where the IO of a frequency-domain run usually is.
 
     ``with`` names the other nets the same outside part sits on (the
     second half of a differential driver), which go in together.
@@ -328,14 +341,17 @@ def node_candidates(deck, rails=graph_mod.DEFAULT_RAILS, analysis=None):
                               if w != e and w not in c["with"]]
                 c["driven"] = c["driven"] or driven
     cands = list(found.values())
-    ends = set()
-    blocks = [st for st in g.a.stages if any(h in g.hubs for h in st)]
-    if blocks:
-        ends = set(blocks[0]) | set(blocks[-1])
+    # an end is told by what is beyond it, not by which block it meets:
+    # lanes of different depth (DQ through a memory RDL, CA not) end on
+    # different blocks
+    lane_els = set(e for k in g.a.lane_stages for e in g.a.stages[k - 1])
     for c in cands:
         c["outside"].sort(key=g.order.get)
         c["stage"] = place.get(c["block"])
-        c["end"] = c["block"] in ends
+        kinds = [g.by_name[e].kind for e in c["outside"]]
+        c["end"] = c["driven"] or any(e in lane_els for e in c["outside"]) \
+            or ("R" in kinds and all(k in stages.PASSIVE_KINDS
+                                     for k in kinds))      # an ODT, not a decap
     if any(c["driven"] for c in cands):
         for c in cands:
             c["role"] = "IN" if c["driven"] else "OUT"
@@ -457,7 +473,7 @@ def build(deck, pl, out_path, fstart=None, fstop=None, points=None, z0=None,
     out_dir = os.path.dirname(out_path)
     by_name = dict((el.name, el) for el in deck.elements)
     cut = {}                                  # file -> set(first lines)
-    for name in pl.removed + pl.stimuli:
+    for name in pl.removed + pl.stimuli + pl.dropped:
         el = by_name[name]
         cut.setdefault(os.path.abspath(el.path), set()).add(el.line)
     copies = OrderedDict([(top, out_path)])   # original -> copy
@@ -542,6 +558,9 @@ def _add_block(text, deck, pl, top, copies, fstart, fstop, points, z0, base):
     if pl.stimuli:
         block.append("* sources   : %s (fed only what was taken out)"
                      % stages._names(pl.stimuli))
+    if pl.dropped:
+        block.append("* dropped   : %s (left out by hand)"
+                     % stages._names(pl.dropped))
     if trans:
         block.append("* .tran     : commented out (line %s)"
                      % ", ".join(str(t) for t in trans))
@@ -649,3 +668,25 @@ def left_alone_note(left):
             "and PSXT / VTF crosstalk count only lanes with ports - give "
             "them ports too to see them as aggressors"
             % (len(left), stages._names([n for n, _m in left])))
+
+
+def load_pick(path):
+    """``{"in": [...], "out": [...], "drop": [...], "pairs": [[in, out]]}``
+    from the file the graph page's *save pick.json* writes."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise PortsError("cannot read %s: %s" % (path, exc))
+    if not isinstance(raw, dict):
+        raise PortsError("%s: expected an object at the top level" % path)
+    out = {}
+    for key in ("in", "out", "drop", "pairs"):
+        got = raw.get(key) or []
+        if not isinstance(got, list):
+            raise PortsError("%s: '%s' should be a list" % (path, key))
+        out[key] = got
+    out["pairs"] = [tuple(p) for p in out["pairs"]
+                    if isinstance(p, list) and len(p) == 2]
+    return out

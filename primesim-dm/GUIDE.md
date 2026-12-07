@@ -72,6 +72,17 @@ primesim-dm ports /proj/sim/lpddr.sp --gui
 
 IN 노드와 OUT 노드에 port를 달고, 그 바깥(드라이버+PWL, ODT R/C, 수신 모델)을 뗀 사본 `lpddr.fd.sp`를 만듭니다. 원본은 그대로입니다.
 
+**그래프에서 고르기 (추천)**
+
+```bash
+primesim-dm graph /proj/sim/lpddr.sp -o lpddr.html
+primesim-dm ports /proj/sim/lpddr.sp --from lpddr.pick.json
+```
+
+그래프 페이지에서 `edit layout`을 누르고 net을 골라 `port IN` / `port OUT`을 누릅니다. 새 덱에서 뺄 인스턴스(전원 모델 등)는 골라서 `drop`을 누릅니다. 그다음 `save pick.json`으로 저장합니다.
+
+**창에서 고르기** (`--gui`)
+
 1. IN 노드(드라이버 쪽)를 골라 `Set IN`, OUT 노드(ODT 쪽)를 골라 `Set OUT` (`As suggested`면 자동)
 2. 오른쪽 lane 표에서 IN/OUT 짝 확인. 틀리면 IN 하나 OUT 하나 골라 `Pair these`
 3. 위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)

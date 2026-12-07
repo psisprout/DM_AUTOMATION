@@ -29,9 +29,10 @@ COLS = ["net", "set", "likely", "block", "beyond it (taken out)"]
 
 class PortsWindow(QtWidgets.QMainWindow):
     def __init__(self, deck, out_path, rails=None, sweep=None, settings=None,
-                 overwrite=False):
+                 overwrite=False, pick=None):
         super(PortsWindow, self).__init__()
         self.deck = deck
+        self.drop = []
         self.rails = rails if rails is not None else \
             list(ports_mod.graph_mod.DEFAULT_RAILS)
         self.out_path = out_path
@@ -52,6 +53,8 @@ class PortsWindow(QtWidgets.QMainWindow):
         self._build(sweep)
         self._fill()
         self._load()
+        if pick:
+            self._take_pick(pick)
         self._refresh()
 
     # ---- layout ---------------------------------------------------------
@@ -77,10 +80,10 @@ class PortsWindow(QtWidgets.QMainWindow):
         b = QtWidgets.QPushButton("Add matches")
         b.clicked.connect(lambda: self.select_matches(add=True))
         row.addWidget(b)
-        self.ends = QtWidgets.QCheckBox("ends of the chain only")
-        self.ends.setToolTip("nets on the blocks at either end of the stage "
-                             "chain - where a frequency-domain run's IO is")
-        self.ends.setChecked(any(c["end"] for c in self.cands))
+        self.ends = QtWidgets.QCheckBox("lane ends only")
+        self.ends.setToolTip("nets with a driver, a receiver or an ODT "
+                             "beyond them - not the PDN and the like")
+        self.ends.setChecked(False)
         self.ends.toggled.connect(lambda _on: self._on_find())
         row.addWidget(self.ends)
         self.findinfo = QtWidgets.QLabel("")
@@ -321,6 +324,21 @@ class PortsWindow(QtWidgets.QMainWindow):
                       if p[0] not in drop and p[1] not in drop]
         self._changed()
 
+    def _take_pick(self, pick):
+        """IN / OUT / drop as the graph page saved them."""
+        ok = lambda n: n in self.deck.net_users and self.signal(n)
+        self.ins = [n for n in pick.get("in", []) if ok(n)]
+        self.outs = [n for n in pick.get("out", []) if ok(n)
+                     and n not in self.ins]
+        self.pairs = [tuple(p) for p in pick.get("pairs", [])
+                      if p[0] in self.ins and p[1] in self.outs]
+        names = set(el.name for el in self.deck.elements)
+        self.drop = [d for d in pick.get("drop", []) if d in names]
+        for n in self.ins + self.outs:
+            if n not in self.rows:
+                self._row(n)
+        self._changed()
+
     def _changed(self):
         self._keep()
         self._on_find()
@@ -337,7 +355,7 @@ class PortsWindow(QtWidgets.QMainWindow):
         try:
             pl = ports_mod.node_plan(self.deck, self.ins, self.outs,
                                      pairs=self.pairs, rails=self.rails,
-                                     analysis=self.analysis)
+                                     analysis=self.analysis, drop=self.drop)
             files = ports_mod.build(self.deck, pl, path or self.out_path,
                                     **self.sweep())
         except (ports_mod.PortsError, ValueError) as exc:
@@ -388,10 +406,12 @@ class PortsWindow(QtWidgets.QMainWindow):
                                   ("\nnote: " + note if note else "") +
                                   "\n\n" + tail)
         self.count.setText("%d port(s), %d lane(s), %d unpaired, %d "
-                           "element(s) out"
+                           "element(s) out%s"
                            % (len(pl.ports), len(pl.pairs),
                               len(pl.unpaired),
-                              len(pl.removed) + len(pl.stimuli)))
+                              len(pl.removed) + len(pl.stimuli),
+                              ", %d dropped" % len(pl.dropped)
+                              if pl.dropped else ""))
 
     # ---- keeping the work -------------------------------------------------
     def _key(self):
@@ -399,7 +419,7 @@ class PortsWindow(QtWidgets.QMainWindow):
 
     def _keep(self):
         self.settings.setValue(self._key(), json.dumps(
-            {"in": self.ins, "out": self.outs,
+            {"in": self.ins, "out": self.outs, "drop": self.drop,
              "pairs": [list(p) for p in self.pairs]}))
         self.settings.sync()
 
@@ -418,6 +438,8 @@ class PortsWindow(QtWidgets.QMainWindow):
         self.pairs = [tuple(p) for p in got.get("pairs", [])
                       if len(p) == 2 and p[0] in self.ins
                       and p[1] in self.outs]
+        names = set(el.name for el in self.deck.elements)
+        self.drop = [d for d in got.get("drop", []) if d in names]
         for n in self.ins + self.outs:
             if n not in self.rows:
                 self._row(n)
@@ -458,11 +480,11 @@ class PortsWindow(QtWidgets.QMainWindow):
         return self.write(path) if path else None
 
 
-def run(deck, out_path, rails=None, sweep=None, overwrite=False):
+def run(deck, out_path, rails=None, sweep=None, overwrite=False, pick=None):
     """Open the window and return when it is closed."""
     app = QtWidgets.QApplication.instance() or \
         QtWidgets.QApplication(sys.argv[:1])
     win = PortsWindow(deck, out_path, rails=rails, sweep=sweep,
-                      overwrite=overwrite)
+                      overwrite=overwrite, pick=pick)
     win.show()
     return exec_(app)

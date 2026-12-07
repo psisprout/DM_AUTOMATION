@@ -122,6 +122,48 @@ class TestPlan(Base):
         with self.assertRaises(ports.PortsError):
             ports.node_plan(self.dk, [], [])
 
+    def test_drop(self):
+        pl = ports.node_plan(self.dk, ["die_ca0"], ["mdie_ca0"],
+                             drop=["x_pkgpower", "x_rcv_ca0"])
+        # dropped by hand, whatever a port would have taken out anyway
+        self.assertEqual(pl.dropped, ["x_pkgpower", "x_rcv_ca0"])
+        self.assertNotIn("x_rcv_ca0", pl.removed)
+        text = ports.write(self.dk, pl, os.path.join(self.dir, "d.sp"))
+        self.assertIn("*fd* x_pkgpower bumpep0", text)
+        self.assertIn("* dropped   : x_pkgpower, x_rcv_ca0 (left out by hand)",
+                      text)
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, ["die_ca0"], [], drop=["x_nope"])
+        # dropping the block a node meets leaves no channel on it
+        with self.assertRaises(ports.PortsError):
+            ports.node_plan(self.dk, ["die_ca0"], [], drop=["x_rdl_ch0"])
+
+    def test_lanes_of_different_depth_are_all_ends(self):
+        # DQ goes through a memory RDL, CA does not: their far ends meet
+        # different blocks, and both are still lane ends
+        lines = []
+        dq = ["dq%d" % i for i in range(4)]
+        ca = ["ca%d" % i for i in range(4)]
+        for s in dq + ca:
+            lines += ["v_%s in_%s 0 PWL(0 0 1n 1)" % (s, s),
+                      "x_drv_%s in_%s die_%s vddq 0 drv" % (s, s, s),
+                      "r_odt_%s mdie_%s 0 60" % (s, s)]
+        lines.append("x_soc %s soc" % " ".join(
+            "die_%s ball_%s" % (s, s) for s in dq + ca))
+        lines.append("x_mempkg %s mpkg" % " ".join(
+            ["ball_%s rdl_%s" % (s, s) for s in dq] +
+            ["ball_%s mdie_%s" % (s, s) for s in ca]))
+        lines.append("x_memrdl %s mrdl" % " ".join(
+            "rdl_%s mdie_%s" % (s, s) for s in dq))
+        dk = deck.read([self._extra("\n".join(lines) + "\n")],
+                       follow_includes=False)
+        cands = dict((c["net"], c) for c in ports.node_candidates(dk))
+        for s in dq + ca:
+            self.assertTrue(cands["mdie_" + s]["end"], s)
+            self.assertEqual(cands["mdie_" + s]["role"], "OUT")
+        self.assertEqual(cands["mdie_dq0"]["block"], "x_memrdl")
+        self.assertEqual(cands["mdie_ca0"]["block"], "x_mempkg")
+
     def test_lane_key(self):
         self.assertEqual(ports.lane_key("die_ca0"), "ca0")
         self.assertEqual(ports.lane_key("pad_dq_3"), "dq_3")
@@ -434,6 +476,21 @@ class TestCli(Base):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertNotEqual(cli.main(["fdview", snp, "--odt", "60"]), 0)
         self.assertIn("--ron", err.getvalue())
+
+    def test_from_a_graph_pick(self):
+        pick = os.path.join(self.dir, "w.pick.json")
+        with open(pick, "w") as fh:
+            fh.write('{"version": 1, "in": ["die_ca0"], "out": ["mdie_ca0"],'
+                     ' "drop": ["x_pkgpower"]}')
+        code, out = self.run_cli("--from", pick, "--in", "die_ca1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("3 port(s)", out)
+        self.assertIn("dropped by hand: x_pkgpower", out)
+        with open(pick, "w") as fh:
+            fh.write('{"in": "die_ca0"}')
+        code, out = self.run_cli("--from", pick, "--overwrite")
+        self.assertNotEqual(code, 0)
+        self.assertIn("should be a list", out)
 
     def test_ends_left_with_models_are_noted(self):
         code, out = self.run_cli("--in", "die_ca0", "--out", "mdie_ca0")

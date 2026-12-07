@@ -79,6 +79,11 @@ margin-bottom:8px;border-bottom:1px solid var(--line)}}
 <h2 id="4-ports-주파수-영역">4. ports (주파수 영역)</h2>
 <pre><code>primesim-dm ports /proj/sim/lpddr.sp --gui</code></pre>
 <p>IN 노드와 OUT 노드에 port를 달고, 그 바깥(드라이버+PWL, ODT R/C, 수신 모델)을 뗀 사본 <code>lpddr.fd.sp</code>를 만듭니다. 원본은 그대로입니다.</p>
+<p><strong>그래프에서 고르기 (추천)</strong></p>
+<pre><code>primesim-dm graph /proj/sim/lpddr.sp -o lpddr.html
+primesim-dm ports /proj/sim/lpddr.sp --from lpddr.pick.json</code></pre>
+<p>그래프 페이지에서 <code>edit layout</code>을 누르고 net을 골라 <code>port IN</code> / <code>port OUT</code>을 누릅니다. 새 덱에서 뺄 인스턴스(전원 모델 등)는 골라서 <code>drop</code>을 누릅니다. 그다음 <code>save pick.json</code>으로 저장합니다.</p>
+<p><strong>창에서 고르기</strong> (<code>--gui</code>)</p>
 <ol><li>IN 노드(드라이버 쪽)를 골라 <code>Set IN</code>, OUT 노드(ODT 쪽)를 골라 <code>Set OUT</code> (<code>As suggested</code>면 자동)</li><li>오른쪽 lane 표에서 IN/OUT 짝 확인. 틀리면 IN 하나 OUT 하나 골라 <code>Pair these</code></li><li>위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)</li><li><code>Save deck</code> → PrimeSim으로 돌리면 Touchstone(<code>.sNp</code>) 생성</li></ol>
 <p>창 없이: <code>--in &#x27;die_ca0$&#x27; --out &#x27;mdie_ca0$&#x27;</code> (net 이름 앞에서부터), 짝 직접 지정은 <code>--pair die_ca0=mdie_ca0</code>, 범위는 <code>--fstart 10meg --fstop 40g</code></p>
 <p>port는 lane마다 IN → OUT 순서입니다 (P1/P2 = ca0, P3/P4 = ca1 ...). 어느 port가 어느 net인지는 덱의 P 줄 주석과 <code>lpddr.fd.ports.json</code>에 있습니다.</p>

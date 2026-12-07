@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 312개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 316개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -525,6 +525,18 @@ net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다
 각 노드에서 **채널 반대편에 있는 것**(드라이버와 그 PWL, ODT 의 R/C, 수신 모델 ...)을 떼고 그 노드에 port 를 단
 **덱 사본**을 만듭니다. 원본 덱은 건드리지 않습니다.
 
+**그래프에서 고르기 (추천)**: 그래프 페이지에서 노드와 뺄 인스턴스를 고르고, 그 파일로 덱을 만듭니다.
+
+```bash
+primesim-dm graph /proj/sim/deck.sp -o deck.html
+#   페이지에서 edit layout → net 선택 → port IN / port OUT, 인스턴스 선택 → drop → save pick.json
+primesim-dm ports /proj/sim/deck.sp --from deck.pick.json
+```
+
+- `port IN` / `port OUT`: 고른 net(묶인 bus 면 그 안의 net 전부)에 port. 초록 = IN, 주황 = OUT
+- `drop`: 고른 인스턴스(전원 모델 등)를 새 덱에서 **아예 뺌**(주석 처리). 바깥을 찾을 때도 없는 것으로 봄. `hide` 는 그림에서만 숨기는 것이라 다름
+- `load pick…` 으로 저장한 선택을 다시 불러옴. `--from` 에 `--in`/`--out`/`--drop NAME` 을 더 붙일 수 있음. `--gui --from` 이면 창에 불러옴
+
 ```bash
 primesim-dm ports /proj/sim/deck.sp                                  # port 를 달 만한 노드 목록과 각각 떼는 것
 primesim-dm ports /proj/sim/deck.sp --in 'die_ca[01]$' --out 'mdie_ca[01]$'
@@ -552,6 +564,7 @@ P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ ca0 OUT  was x_rcv_ca0, r_odt_ca0
 | 노드 고르기 | `--in` / `--out` 은 net 이름을 **앞에서부터** 맞춤 (`die_ca` 는 `mdie_ca0` 와 안 맞음). 목록의 노드가 우선이고, 없으면 아무 신호 net |
 | 떼는 것 | 노드에 붙은 것 중 **큰 블록(패키지·보드 모델 등)으로 이어지지 않는 것**과, 그 뒤로 신호 net 을 따라 닿는 모든 것. 전원·bias·접지·드라이버 전원(`--analyze --explain` 과 같은 판단)에서 멈춤. 반대쪽 노드로 이어지는 것도 채널로 봄 |
 | 안 떼기 | `--keep REGEX` 로 맞는 소자는 남김 (예: 채널의 pad C) |
+| 빼기 | `--drop NAME` 이나 그래프의 `drop`: 그 인스턴스는 무엇이든 주석 처리 (`* dropped :` 줄에 남음) |
 | 차동 | p/n 각각 single-ended port. 차동 드라이버는 **p/n 노드를 둘 다** 골라야 뗌 (하나만 고르면 경고) |
 | 기준 | 전부 접지(`0`) |
 | port 번호 | **lane 마다 IN(홀수) → OUT(짝수)**: P1/P2 = ca0, P3/P4 = ca1 ... 짝 없는 port 는 뒤에 |
@@ -1129,7 +1142,7 @@ primesim_dm/
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 312개
+tests/           unittest (표준 라이브러리), 316개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

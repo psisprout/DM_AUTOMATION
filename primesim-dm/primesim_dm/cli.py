@@ -316,12 +316,24 @@ def cmd_ports(args):
             from . import portsqt
         except ImportError as exc:
             return _err("%s" % exc)
+        pick0 = None
+        if args.from_:
+            try:
+                pick0 = ports_mod.load_pick(args.from_)
+            except ports_mod.PortsError as exc:
+                return _err(str(exc))
         return portsqt.run(dk, out, rails=rails, sweep=sweep,
-                           overwrite=args.overwrite)
+                           overwrite=args.overwrite, pick=pick0)
 
     analysis = stages_mod.analyze(dk, rails=rails)
     cands = ports_mod.node_candidates(dk, rails=rails, analysis=analysis)
-    if args.list or not (args.pick or args.in_ or args.out):
+    pick = {"in": [], "out": [], "drop": [], "pairs": []}
+    if args.from_:
+        try:
+            pick = ports_mod.load_pick(args.from_)
+        except ports_mod.PortsError as exc:
+            return _err(str(exc))
+    if args.list or not (args.pick or args.in_ or args.out or args.from_):
         if not cands:
             print("no net here where the channel meets an IO model or a "
                   "termination")
@@ -340,7 +352,7 @@ def cmd_ports(args):
                   "(instances), or --gui")
         return 0
 
-    ins, outs = [], []
+    ins, outs = list(pick["in"]), list(pick["out"])
     try:
         if args.pick:
             rxs = [re.compile(p_, re.I) for p_ in args.pick]
@@ -350,7 +362,9 @@ def cmd_ports(args):
             if not names:
                 return _err("--pick %s matches no instance beyond a port "
                             "net; --list shows them" % " ".join(args.pick))
-            ins, outs = ports_mod.instance_nets(dk, names, rails, analysis)
+            i_, o_ = ports_mod.instance_nets(dk, names, rails, analysis)
+            ins += [n for n in i_ if n not in ins]
+            outs += [n for n in o_ if n not in outs]
         for which, pats, into in (("--in", args.in_, ins),
                                   ("--out", args.out, outs)):
             if not pats:
@@ -360,14 +374,15 @@ def cmd_ports(args):
                 return _err("%s %s matches no signal net" % (
                     which, " ".join(pats)))
             into += [n for n in got if n not in into]
-        pairs = []
+        pairs = list(pick["pairs"])
         for p_ in args.pair or ():
             if "=" not in p_:
                 return _err("--pair wants IN=OUT, got %s" % p_)
             pairs.append(tuple(x.strip() for x in p_.split("=", 1)))
         pl = ports_mod.node_plan(dk, ins, outs, pairs=pairs,
                                  keep=args.keep or (), rails=rails,
-                                 analysis=analysis)
+                                 analysis=analysis,
+                                 drop=pick["drop"] + (args.drop or []))
     except (ports_mod.PortsError, re.error) as exc:
         return _err(str(exc))
     try:
@@ -395,6 +410,8 @@ def cmd_ports(args):
               "commented out)" % path)
     print("wrote %s  (what each port is)" % ports_mod.map_path(out))
     print(ports_mod.ports_table(pl))
+    if pl.dropped:
+        print("dropped by hand: %s" % stages_mod._names(pl.dropped))
     note = ports_mod.left_alone_note(ports_mod.left_alone(dk, cands, pl))
     if note:
         print("note: " + note)
@@ -684,6 +701,14 @@ def build_parser():
     s.add_argument("--pair", action="append", metavar="IN=OUT",
                    help="pair two nets into a lane by hand, where the names "
                         "do not tell (repeatable)")
+    s.add_argument("--from", dest="from_", metavar="PICK.json",
+                   help="the IN / OUT nets and the instances to drop, as "
+                        "the graph page's 'save pick.json' wrote them "
+                        "(graph -o deck.html, edit layout, port IN / port "
+                        "OUT / drop)")
+    s.add_argument("--drop", action="append", metavar="NAME",
+                   help="leave this instance out of the new deck whatever "
+                        "it is (repeatable)")
     s.add_argument("--keep", action="append", metavar="REGEX",
                    help="never take out elements matching this, even "
                         "beyond a port")
