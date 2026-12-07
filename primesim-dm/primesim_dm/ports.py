@@ -527,6 +527,11 @@ def _rewrite(orig, copy, firsts, redirect, is_top):
             out.append(MARK + line)
             continue
         m = _INCLUDE.match(line)
+        if m and not spice.include_target(spice.strip_comments(line)) and \
+                not re.match(r"\s*\.(?:hdl|vec|load)\b", line, re.I):
+            # .lib odt_40 inside a library opens a section, and a bare
+            # .lib tt selects one: neither names a file
+            m = None
         if m and (orig, n) in redirect:
             line = "%s'%s'%s" % (m.group(1), redirect[(orig, n)], m.group(5))
         elif m and moved and not os.path.isabs(m.group(3)):

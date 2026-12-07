@@ -292,6 +292,60 @@ class TestIncludes(unittest.TestCase):
             self.assertNotIn("*fd*", fh.read())
 
 
+class TestLibSections(unittest.TestCase):
+    """A termination inside an .inc that a .lib section brings in."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.dir, "lib", "odt"))
+        with open(os.path.join(self.dir, "lib", "term.lib"), "w") as fh:
+            fh.write(".lib odt_40\n.inc 'odt/odt40.inc'\n.endl odt_40\n"
+                     ".lib odt_60\n.inc 'odt/odt60.inc'\n.endl odt_60\n"
+                     ".lib tt\n.lib 'corner.lib' tt\n.endl tt\n")
+        with open(os.path.join(self.dir, "lib", "corner.lib"), "w") as fh:
+            fh.write(".lib tt\n.param k=1\n.endl tt\n")
+        for v in (40, 60):
+            with open(os.path.join(self.dir, "lib", "odt",
+                                   "odt%d.inc" % v), "w") as fh:
+                fh.write("r_odt far0 0 %d\nc_die far0 0 0.5p\n" % v)
+        self.top = os.path.join(self.dir, "top.sp")
+        with open(self.top, "w") as fh:
+            fh.write("* t\n.lib 'lib/term.lib' odt_40\n"
+                     ".lib 'lib/term.lib' tt\n"
+                     "v1 in 0 PWL(0 0 1n 1)\nx_drv in near vdd 0 drv\n"
+                     "x_ch near far0 a b c d e f ch\n.end\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def test_sections_are_not_paths(self):
+        dk = deck.read([self.top])
+        pl = ports.node_plan(dk, ["near"], ["far0"])
+        self.assertEqual(pl.removed, ["x_drv", "r_odt", "c_die"])
+        os.makedirs(os.path.join(self.dir, "fd"))
+        out = os.path.join(self.dir, "fd", "top.fd.sp")
+        files = ports.build(dk, pl, out)
+        lib = os.path.join(self.dir, "fd", "term.fd.lib")
+        inc = os.path.join(self.dir, "fd", "odt40.fd.inc")
+        self.assertEqual(list(files), [out, lib, inc])
+        top = files[out].splitlines()
+        self.assertIn(".lib '%s' odt_40" % lib, top)
+        # the other call of the same file is not the copied one
+        self.assertIn(".lib '%s' tt" % os.path.join(self.dir, "lib",
+                                                     "term.lib"), top)
+        lines = files[lib].splitlines()
+        # section lines stay as they are
+        for kept in (".lib odt_40", ".endl odt_40", ".lib odt_60",
+                     ".endl odt_60", ".lib tt", ".endl tt"):
+            self.assertIn(kept, lines)
+        self.assertIn(".inc '%s'" % inc, lines)
+        self.assertIn(".inc '%s'" % os.path.join(self.dir, "lib", "odt",
+                                                 "odt60.inc"), lines)
+        self.assertIn(".lib '%s' tt" % os.path.join(self.dir, "lib",
+                                                     "corner.lib"), lines)
+        self.assertIn("*fd* r_odt far0 0 40", files[inc].splitlines())
+
+
 class TestView(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
