@@ -155,6 +155,65 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(w.analysis.slot("lp5_revA", "READ", "XT", "DRAM", "DQ5"))
         self.assertTrue(w.box_idle.isHidden())  # no multi-drop here
 
+    def test_settings_per_model(self):
+        w = self._loaded()  # lp5_revA and lp5_revB: the same port names
+        self.assertEqual(w.scope, "")
+        self.assertEqual([w.scope_combos[0].itemData(i) for i in range(3)], ["", "lp5_revA", "lp5_revB"])
+        # tab 1, revB only: DQ7 becomes a termination there, revA keeps it as signal
+        set_combo(w.scope_combos[0], "lp5_revB")
+        self.assertEqual(w.scope, "lp5_revB")
+        self.assertEqual(w.scope_combos[2].currentData(), "lp5_revB")  # same on tabs 2 and 3
+        self._pick(w.pick_role, "re:^DQ7_")
+        w._set_roles(ROLE_TERM)
+        p = w.project
+        self.assertEqual(p.role_of_port("DQ7_SoC", "lp5_revB"), ROLE_TERM)
+        self.assertEqual(p.role_of_port("DQ7_SoC", "lp5_revA"), "signal")
+        self.assertEqual(self._cell(w.pick_role, "DQ7_SoC", 4), "this model")
+        # tab 3, revB only: short them
+        self.assertIn("DQ7_SoC", w.pick_term.rows)
+        self._pick(w.pick_term, "re:^DQ7_")
+        set_combo(w.term_editor.combo, "short")
+        w.on_term_apply()
+        self.assertEqual(p.load_of_port("DQ7_SoC", "lp5_revB").type, "short")
+        self.assertEqual(p.load_of_port("DQ7_SoC").type, "z0")
+        # tab 2, revB only: DQ5 does not drive in WRITE there
+        set_combo(w.combo_scen, "WRITE")
+        self._pick(w.pick_dir, "DQ5_SoC")
+        w._set_dirs("")
+        wr = p.scenario("WRITE")
+        self.assertEqual(p.dir_of(wr, "DQ5_SoC", "lp5_revB"), "")
+        self.assertEqual(p.dir_of(wr, "DQ5_SoC", "lp5_revA"), "in")
+        self.assertIn("this model", self._cell(w.pick_dir, "DQ5_SoC", 3 + p.scenarios.index(wr)))
+        self.assertTrue(w.compute())
+        a = w.analysis
+        self.assertTrue(a.slot("lp5_revA", "WRITE", "XT", "DRAM", "DQ7"))
+        self.assertEqual(a.slot("lp5_revB", "WRITE", "XT", "DRAM", "DQ7"), [])
+        self.assertEqual(a.slot("lp5_revB", "WRITE", "XT", "DRAM", "DQ5"), [])
+        self.assertTrue(a.slot("lp5_revA", "WRITE", "XT", "DRAM", "DQ5"))
+        # the shared view says which models have their own setting
+        set_combo(w.scope_combos[0], "")
+        self.assertIn("own: lp5_revB", self._cell(w.pick_role, "DQ7_SoC", 4))
+        # back to the shared setting, and saved / reopened
+        set_combo(w.scope_combos[1], "lp5_revB")
+        self._pick(w.pick_dir, "DQ5_SoC")
+        w._set_dirs(None)
+        self.assertEqual(p.dir_of(wr, "DQ5_SoC", "lp5_revB"), "in")
+        path = os.path.join(self.tmp.name, "scoped.json")
+        w._save(path)
+        from chanxt.project import Project
+
+        q = Project.load(path)
+        self.assertEqual(q.role_of_port("DQ7_DRAM", "lp5_revB"), ROLE_TERM)
+        self.assertEqual(q.load_of_port("DQ7_DRAM", "lp5_revB").type, "short")
+        self.assertEqual(q.role_of_port("DQ7_DRAM", "lp5_revA"), "signal")
+        # renaming / removing a model carries / drops its own settings
+        w.list_models.setCurrentRow(1)
+        w.edit_alias.setText("revB2")
+        w.on_rename_model()
+        self.assertEqual(p.role_of_port("DQ7_SoC", "revB2"), ROLE_TERM)
+        w.on_remove_model()
+        self.assertNotIn("revB2", p.model_role)
+
     def test_termination_tab(self):
         w = self._loaded()
         pk = w.pick_term
@@ -169,7 +228,7 @@ class GuiTests(unittest.TestCase):
         w.on_term_apply()
         self.assertEqual(self._cell(pk, "VDDQ_SoC", 3), "C C=10n")
         self.assertAlmostEqual(w.project.load_of_port("VDDQ_DRAM").c, 1e-8)
-        self.assertEqual(self._cell(pk, "VDDQ_DRAM", 4), "this port")
+        self.assertEqual(self._cell(pk, "VDDQ_DRAM", 4), "shared")
         self._pick(pk, "VDDQ_SoC")
         w.on_term_reset()
         self.assertEqual(w.project.load_of_port("VDDQ_SoC").type, "short")

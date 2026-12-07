@@ -106,14 +106,14 @@ def model_z0(net: Network, settings: TdrSettings) -> float:
 
 
 def port_loads(project: Project, net: Network, driven: str, settings: TdrSettings,
-               ) -> Dict[int, TermRule]:
+               model: str = "") -> Dict[int, TermRule]:
     """Load of every port but ``driven`` (by index); Z0 loads are listed too."""
     out = {}
     for i, name in enumerate(net.port_names):
         if name == driven:
             continue
-        if project.role_of_port(name) == ROLE_TERM:
-            out[i] = project.load_of_port(name)
+        if project.role_of_port(name, model) == ROLE_TERM:
+            out[i] = project.load_of_port(name, model)
         else:
             out[i] = TermRule(type="open" if settings.others == "open" else "z0")
     return out
@@ -130,14 +130,14 @@ def driven_ports(project: Project, net: Network, settings: TdrSettings) -> List[
 
 
 def reflection(project: Project, net: Network, port: str, settings: TdrSettings,
-               z0: float) -> np.ndarray:
+               z0: float, model: str = "") -> np.ndarray:
     """S'(f) of ``port`` with every other port loaded, referenced to ``z0``."""
     from .connect import renormalize
 
     if not np.allclose(net.z0, z0):
         net = renormalize(net, z0)
     k = net.port_names.index(port)
-    loads = port_loads(project, net, port, settings)
+    loads = port_loads(project, net, port, settings, model)
     loaded, gammas = [], []
     for i, rule in loads.items():
         g = load_gamma(rule, net.freq, z0)
@@ -195,7 +195,7 @@ def run_builtin(project: Project, networks: Dict[str, Network], settings: TdrSet
         ports = driven_ports(project, net, settings)
         log(f"{alias}: TDR of {len(ports)} port(s), Z0 {z0:g} Ω")
         for port in ports:
-            s11 = reflection(project, net, port, settings, z0)
+            s11 = reflection(project, net, port, settings, z0, alias)
             t, rho = step_response(net.freq, s11, settings.rise_ps * 1e-12, settings.stop_ns * 1e-9)
             out.append(TdrCurve(alias, port, t, 0.5 * (1.0 + rho), z0, "builtin"))
     return out
@@ -269,7 +269,7 @@ def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports:
     probes: Dict[str, str] = {}
     for k, port in enumerate(ports, 1):
         d = net.port_names.index(port)
-        loads = port_loads(project, net, port, settings)
+        loads = port_loads(project, net, port, settings, alias)
         nodes = []
         for i in range(n):
             if i != d and loads[i].type == "short":

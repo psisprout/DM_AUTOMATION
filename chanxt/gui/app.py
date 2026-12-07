@@ -343,6 +343,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._loading = False
         self._matrix = None
         self._bd_rows = []
+        #: tabs 1-3 edit the settings every model shares ("") or one model's own
+        self.scope = ""
+        self.scope_combos: List[QtWidgets.QComboBox] = []
 
         self.tabs = QtWidgets.QTabWidget()
         self.setCentralWidget(self.tabs)
@@ -388,6 +391,54 @@ class MainWindow(QtWidgets.QMainWindow):
         value, ok = QtWidgets.QInputDialog.getText(self, title, label, text=text)
         value = value.strip()
         return value if ok and value else None
+
+    def _scope_row(self) -> QtWidgets.QHBoxLayout:
+        """"Apply to: All models / <model>" - the same choice on tabs 1-3."""
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("<b>Apply to</b>"))
+        cb = QtWidgets.QComboBox()
+        cb.setMinimumWidth(200)
+        cb.setToolTip("All models: the setting every model shares (by port name).\n"
+                      "A model: that model only - it overrides the shared setting for it.")
+        row.addWidget(cb)
+        lab = hint("")
+        row.addWidget(lab, 1)
+        cb._hint = lab
+        cb.currentIndexChanged.connect(lambda _i, c=cb: self._on_scope(c))
+        self.scope_combos.append(cb)
+        return row
+
+    def _fill_scope_combos(self) -> None:
+        models = [m.alias for m in self.project.models if m.analyse]
+        if self.scope not in models:
+            self.scope = ""
+        for cb in self.scope_combos:
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem("All models (shared)", "")
+            for a in models:
+                cb.addItem(f"{a} only", a)
+            cb.setCurrentIndex(cb.findData(self.scope))
+            cb.blockSignals(False)
+            cb._hint.setText(
+                "Settings here apply to every model with these port names; a model's own setting "
+                "(Apply to: that model) wins for it." if not self.scope else
+                f"Only {self.scope}'s ports are listed, and what you set applies to {self.scope} "
+                "only. 'Use the shared setting' undoes it.")
+
+    def _on_scope(self, cb) -> None:
+        self.scope = cb.currentData() or ""
+        self._fill_scope_combos()
+        self._fill_nets_tab()
+        self._fill_dir_tab()
+        self._fill_term_tab()
+
+    def _set_for(self, own: bool, port: str) -> str:
+        """The "Set for" column."""
+        if self.scope:
+            return "this model" if own else "shared"
+        others = self.project.models_with_own(port)
+        return "shared" + (f"  (own: {', '.join(others)})" if others else "")
 
     def _roles_changed(self) -> None:
         """Ports moved between signal and termination: sides and auto scenarios follow."""
@@ -533,7 +584,7 @@ class MainWindow(QtWidgets.QMainWindow):
         left.addLayout(row)
         self.btn_save_snp = QtWidgets.QPushButton("Save connected model as .sNp...")
         left.addWidget(self.btn_save_snp)
-        self.btn_diagram = QtWidgets.QPushButton("Diagram (connections && terminations)...")
+        self.btn_diagram = QtWidgets.QPushButton("Diagram...")
         self.btn_diagram.setToolTip("Draw the selected model: its parts, connections and what "
                                     "every port of it gets in a scenario")
         left.addWidget(self.btn_diagram)
@@ -550,16 +601,20 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(lw)
 
         right = QtWidgets.QVBoxLayout()
+        right.addLayout(self._scope_row())
         right.addWidget(QtWidgets.QLabel(
             "<b>Pick ports, then press Signal or Termination.</b>  Signal ports are analysed "
             "(IN/OUT on tab 2); termination ports get a load (tab 3)."))
-        self.pick_role = PortPicker(["Role"])
+        self.pick_role = PortPicker(["Role", "Set for"])
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("Selected ports ->"))
         self.btn_role_sig = QtWidgets.QPushButton("Signal")
         self.btn_role_term = QtWidgets.QPushButton("Termination")
+        self.btn_role_shared = small_button("Use the shared setting",
+                                            "Forget this model's own role for the selected ports")
         row.addWidget(self.btn_role_sig)
         row.addWidget(self.btn_role_term)
+        row.addWidget(self.btn_role_shared)
         row.addStretch(1)
         right.addLayout(row)
         right.addWidget(self.pick_role, 1)
@@ -579,6 +634,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.check_analyse.toggled.connect(self._on_analyse_toggled)
         self.btn_role_sig.clicked.connect(lambda: self._set_roles(ROLE_SIGNAL))
         self.btn_role_term.clicked.connect(lambda: self._set_roles(ROLE_TERM))
+        self.btn_role_shared.clicked.connect(lambda: self._set_roles(""))
         return w
 
     def _current_model(self):
@@ -622,6 +678,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "that first (or turn 'Analyse this model' off).")
             return
         self.project.models.remove(spec)
+        self.project.drop_model_settings(spec.alias)
         self.networks.pop(spec.alias, None)
         self._roles_changed()
         self.refresh_all()
@@ -745,23 +802,26 @@ class MainWindow(QtWidgets.QMainWindow):
     def _port_rows(self, ports: List[str], extras_of):
         rows = []
         for port in ports:
-            net, side = self.project.port_info(port)
+            net, side = self.project.port_info(port, self.scope)
             texts, tints = extras_of(port)
             rows.append((port, net, side, texts, tints))
         return rows
 
     def _fill_nets_tab(self) -> None:
         proj = self.project
-        ports = proj.port_names()
+        sc = self.scope
+        ports = proj.port_names(sc)
+        self.btn_role_shared.setVisible(bool(sc))
 
         def extras(port):
-            role = proj.role_of_port(port)
-            return [ROLE_LABELS[role]], [TINT[role]]
+            role = proj.role_of_port(port, sc)
+            own = proj.own_role(port, sc) if sc else False
+            return [ROLE_LABELS[role], self._set_for(own, port)], [TINT[role], TINT[DIR_IN] if own else None]
 
         self.pick_role.set_rows(self._port_rows(ports, extras))
-        n_sig = sum(proj.role_of_port(p) == ROLE_SIGNAL for p in ports)
-        no_net = [p for p in ports if proj.role_of_port(p) == ROLE_SIGNAL
-                  and not proj.port_info(p)[0]]
+        n_sig = sum(proj.role_of_port(p, sc) == ROLE_SIGNAL for p in ports)
+        no_net = [p for p in ports if proj.role_of_port(p, sc) == ROLE_SIGNAL
+                  and not proj.port_info(p, sc)[0]]
         text = f"{len(ports)} ports: {n_sig} signal, {len(ports) - n_sig} termination."
         if no_net:
             text += (f"   ⚠ {len(no_net)} signal port(s) have no net ({', '.join(no_net[:4])}"
@@ -774,10 +834,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self._status("select some ports first (search + Enter, or Ctrl/Shift-click)")
             return
         for p in ports:
-            self.project.set_port_role(p, role)
+            if role:
+                self.project.set_port_role(p, role, self.scope)
+            elif self.scope:
+                self.project.clear_port_role(p, self.scope)
         self._roles_changed()
         self._fill_nets_tab()
-        self._status(f"{len(ports)} port(s) -> {ROLE_LABELS[role]}")
+        self._fill_dir_tab()
+        self._fill_term_tab()
+        where = f" in {self.scope}" if self.scope else " (all models)"
+        self._status(f"{len(ports)} port(s) -> {ROLE_LABELS[role] if role else 'shared setting'}{where}")
 
     # ==================================================================
     # tab 2: signal ports - IN / OUT per scenario
@@ -790,6 +856,7 @@ class MainWindow(QtWidgets.QMainWindow):
         outer.addLayout(lay, 1)
 
         mid = QtWidgets.QVBoxLayout()
+        mid.addLayout(self._scope_row())
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("<b>Scenario</b>"))
         self.combo_scen = QtWidgets.QComboBox()
@@ -810,7 +877,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_out = QtWidgets.QPushButton("OUT")
         self.btn_none = QtWidgets.QPushButton("Neither")
         self.btn_none.setToolTip("Not driving and not received: an idle drop, or a quiet net")
-        for b in (self.btn_in, self.btn_out, self.btn_none):
+        self.btn_dir_shared = small_button("Use the shared setting",
+                                           "Forget this model's own IN/OUT of the selected ports "
+                                           "in this scenario")
+        for b in (self.btn_in, self.btn_out, self.btn_none, self.btn_dir_shared):
             row.addWidget(b)
         row.addStretch(1)
         mid.addLayout(row)
@@ -894,6 +964,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_in.clicked.connect(lambda: self._set_dirs(DIR_IN))
         self.btn_out.clicked.connect(lambda: self._set_dirs(DIR_OUT))
         self.btn_none.clicked.connect(lambda: self._set_dirs(""))
+        self.btn_dir_shared.clicked.connect(lambda: self._set_dirs(None))
         self.btn_idle.clicked.connect(self.on_set_idle)
         self.spin_gbps.valueChanged.connect(self._on_speed)
         self.btn_net_gbps.clicked.connect(lambda: self._set_net_speed(True))
@@ -919,7 +990,9 @@ class MainWindow(QtWidgets.QMainWindow):
         """One column per scenario; the chosen one is what the buttons edit."""
         proj = self.project
         scens = proj.scenarios
-        ports = [p for p in proj.port_names() if proj.role_of_port(p) == ROLE_SIGNAL]
+        sc = self.scope
+        self.btn_dir_shared.setVisible(bool(sc))
+        ports = [p for p in proj.port_names(sc) if proj.role_of_port(p, sc) == ROLE_SIGNAL]
         t = self.pick_dir.table
         t.setColumnCount(3 + len(scens))
         t.setHorizontalHeaderLabels(["Port", "Net", "Side"] + [s.name for s in scens])
@@ -927,13 +1000,15 @@ class MainWindow(QtWidgets.QMainWindow):
         bold = QtGui.QFont()
         bold.setBold(True)
         for c, s in enumerate(scens, 3):
-            t.setColumnWidth(c, 90)
+            t.setColumnWidth(c, 130 if sc else 90)
             head = t.horizontalHeaderItem(c)
             head.setFont(bold if s is cur else QtGui.QFont())
 
         def extras(port):
-            dirs = [s.ports.get(port, "") for s in scens]
-            return [DIR_LABELS[d] for d in dirs], [TINT.get(d) for d in dirs]
+            dirs = [proj.dir_of(s, port, sc) for s in scens]
+            own = [bool(sc) and proj.own_dir(s, port, sc) for s in scens]
+            texts = [(DIR_LABELS[d] or ("neither" if o else "")) + ("  (this model)" if o else "") for d, o in zip(dirs, own)]
+            return texts, [TINT.get(d) for d in dirs]
 
         self.pick_dir.set_rows(self._port_rows(ports, extras))
         enabled = cur is not None
@@ -942,7 +1017,7 @@ class MainWindow(QtWidgets.QMainWindow):
             b.setEnabled(enabled)
         self.lbl_dir_target.setText(f"Selected ports -> in <b>{cur.name}</b>:" if cur else
                                     "Add a scenario first ->")
-        multi = any(len(sides) > 2 for sides in proj.signal_nets().values())
+        multi = any(len(sides) > 2 for sides in proj.signal_nets(sc).values())
         self.box_idle.setVisible(multi)
         if cur is not None:
             self.idle_editor.set_rule(cur.idle if cur.idle.type in LOAD_TYPES else TermRule(type="z0"))
@@ -955,8 +1030,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.lbl_dir_check.setText("No scenario yet: press Add..., or the LPDDR5X preset.")
             return
         no_in, two_in, no_out, ok = [], [], [], 0
-        for net, sides in self.project.signal_nets().items():
-            dirs = [s.ports.get(p, "") for ports in sides.values() for p in ports]
+        sc = self.scope
+        for net, sides in self.project.signal_nets(sc).items():
+            dirs = [self.project.dir_of(s, p, sc) for ports in sides.values() for p in ports]
             n_in, n_out = dirs.count(DIR_IN), dirs.count(DIR_OUT)
             if n_in == 0 and n_out:
                 no_in.append(net)
@@ -980,10 +1056,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self._status("select some ports first (search + Enter, or Ctrl/Shift-click)")
             return
         for p in ports:
-            self.project.set_port_dir(s, p, direction)
+            if direction is None:
+                if self.scope:
+                    self.project.clear_port_dir(s, p, self.scope)
+            else:
+                self.project.set_port_dir(s, p, direction, self.scope)
         self.mark_stale()
         self._on_scen_changed()
-        self._status(f"{s.name}: {len(ports)} port(s) -> {DIR_LABELS[direction] or 'neither'}")
+        what = "shared setting" if direction is None else (DIR_LABELS[direction] or "neither")
+        where = f" in {self.scope}" if self.scope else " (all models)"
+        self._status(f"{s.name}: {len(ports)} port(s) -> {what}{where}")
 
     def on_scen_add(self) -> None:
         name = self._ask_text("Add scenario", "Name (e.g. WRITE, READ, TX):")
@@ -1093,6 +1175,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_term_tab(self) -> QtWidgets.QWidget:
         w = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(w)
+        lay.addLayout(self._scope_row())
         lay.addWidget(QtWidgets.QLabel(
             "<b>Pick termination ports, choose a load, press Apply.</b>  Only ports marked "
             "Termination on tab 1 are listed."))
@@ -1120,18 +1203,28 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _fill_term_tab(self) -> None:
         proj = self.project
-        ports = [p for p in proj.port_names() if proj.role_of_port(p) == ROLE_TERM]
+        sc = self.scope
+        ports = [p for p in proj.port_names(sc) if proj.role_of_port(p, sc) == ROLE_TERM]
+        self.btn_term_reset.setText("Use the shared setting" if sc else "Back to default")
 
         def extras(port):
-            load = proj.load_of_port(port)
-            return [load.describe(), "this port" if port in proj.port_load else "default"], [None, None]
+            load = proj.load_of_port(port, sc)
+            if sc and proj.own_load(port, sc):
+                by, tint = "this model", TINT[DIR_IN]
+            elif port in proj.port_load:
+                by, tint = self._set_for(False, port), None
+            else:
+                others = proj.models_with_own(port)
+                by = "default" + (f"  (own: {', '.join(others)})" if others and not sc else "")
+                tint = None
+            return [load.describe(), by], [None, tint]
 
         self.pick_term.set_rows(self._port_rows(ports, extras))
 
     def _term_selection_to_editor(self) -> None:
         ports = self.pick_term.selected()
         if len(ports) == 1:
-            self.term_editor.set_rule(self.project.load_of_port(ports[0]))
+            self.term_editor.set_rule(self.project.load_of_port(ports[0], self.scope))
 
     def on_term_apply(self) -> None:
         ports = self.pick_term.selected()
@@ -1143,14 +1236,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self._status("the load needs a value")
             return
         for p in ports:
-            self.project.set_port_load(p, rule)
+            self.project.set_port_load(p, rule, self.scope)
         self.mark_stale()
         self._fill_term_tab()
         self._status(f"{len(ports)} port(s) -> {rule.describe()}")
 
     def on_term_reset(self) -> None:
         for p in self.pick_term.selected():
-            self.project.clear_port_load(p)
+            self.project.clear_port_load(p, self.scope)
         self.mark_stale()
         self._fill_term_tab()
 
@@ -2025,6 +2118,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ==================================================================
 
     def refresh_all(self) -> None:
+        self._fill_scope_combos()
         self._fill_model_list()
         self._fill_nets_tab()
         self._fill_dir_tab()
@@ -2175,7 +2269,8 @@ class PortMapDialog(QtWidgets.QDialog):
         self._loading = False
 
     def _fill_role(self, i: int, pm) -> None:
-        role = self.project.role_of_port(self.table.item(i, 1).text())
+        spec = self._spec()
+        role = self.project.role_of_port(self.table.item(i, 1).text(), spec.alias if spec else "")
         it = ro_item(ROLE_LABELS[role])
         if role == ROLE_SIGNAL and not (pm.net and pm.loc):
             it.setBackground(BAD)
@@ -3077,7 +3172,9 @@ class TdrPanel(QtWidgets.QWidget):
         if scen is None:
             return
         cur = set(self.tdr.TdrSettings.from_dict(self.project.tdr).ports)
-        self._set_driven(cur | {p for p, d in scen.ports.items() if d == DIR_IN})
+        proj = self.project
+        ins = {name for m, _, name, _, _ in proj.ports() if proj.dir_of(scen, name, m.alias) == DIR_IN}
+        self._set_driven(cur | ins)
 
     def _browse(self) -> None:
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "TDR working directory",

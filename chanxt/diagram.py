@@ -92,15 +92,15 @@ class Diagram:
 
 
 def treatment(project: Project, name: str, net: str, scen: Optional[Scenario],
-              active: set) -> Tuple[str, str]:
+              active: set, model: str = "") -> Tuple[str, str]:
     """(colour key, text) for a port of the analysed model, as the analysis treats it."""
-    if project.role_of_port(name) == ROLE_TERM:
-        return "term", project.load_of_port(name).describe()
+    if project.role_of_port(name, model) == ROLE_TERM:
+        return "term", project.load_of_port(name, model).describe()
     if not net:
         return "nonet", "signal, no net: Z0"
     if scen is None:
         return "signal", "signal"
-    d = scen.ports.get(name)
+    d = project.dir_of(scen, name, model)
     if d == DIR_IN:
         return "in", "IN"
     if d == DIR_OUT:
@@ -144,12 +144,13 @@ class _UF:
 def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[Tuple[str, str, str]]],
           links: Sequence[Sequence[str]], scenario: Optional[Scenario] = None,
           final_nets: Optional[Dict[str, Tuple[str, str]]] = None, pattern: str = "",
-          title: str = "") -> Diagram:
+          title: str = "", model: str = "") -> Diagram:
     """Lay out ``parts`` (aliases) with their ports (name, net, side) and ``links``.
 
     ``final_nets`` gives (net, side) of each port of the joined model by its
     final name, when that model exists; otherwise the parts' own mapping is
     used.  ``pattern`` keeps only the nets with a port matching it.
+    ``model`` is the alias whose own settings apply (besides the shared ones).
     """
     n_parts = len(parts)
     pidx = {a: i for i, a in enumerate(parts)}
@@ -185,7 +186,7 @@ def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[
     active = set()
     if scenario is not None:
         for key in free:
-            if scenario.ports.get(final[key]) == DIR_IN:
+            if project.dir_of(scenario, final[key], model) == DIR_IN:
                 active.add(net_of_final(key)[0])
 
     # which edge of its box each port sits on
@@ -271,7 +272,7 @@ def build(project: Project, parts: Sequence[str], port_lists: Sequence[Sequence[
             status[key] = ("connected", "", "")
             continue
         net, _ = net_of_final(key)
-        kind, text = treatment(project, final[key], net, scenario, active)
+        kind, text = treatment(project, final[key], net, scenario, active, model)
         faces = (edge[key] == "R" and key[0] < n_parts - 1) or (edge[key] == "L" and key[0] > 0)
         if faces:
             status[key] = ("dangling", "dangling", "not connected → " + text)
@@ -372,7 +373,7 @@ def for_model(project: Project, networks, alias: str, scenario: Optional[Scenari
             parts, links = [alias], []
     lists = [ports_of(project, a, networks) for a in parts]
     title = alias + (f" = {' + '.join(parts)}" if len(parts) > 1 else "")
-    return build(project, parts, lists, links or [], scenario, final_nets, pattern, title)
+    return build(project, parts, lists, links or [], scenario, final_nets, pattern, title, alias)
 
 
 # ----------------------------------------------------------------------

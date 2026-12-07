@@ -47,6 +47,16 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 * 이름으로 net을 못 뽑는 파일(`P1`, `P2` …)만 *Port mapping...* 창에서 채우면 됩니다(net 이름 붙여넣기, 위치로 채우기, 정규식).
 * 같은 쪽 끝에 refdes가 여러 개면(SoC `U1` 옆에 커넥터 `J1` 포트가 같이 잡힌 경우 등) side alias `J1=U1`로 묶어 주세요.
 
+**Apply to: 전체 모델 / 모델별 설정** - 1~3번 탭 위의 *Apply to*로 설정을 어디에 적용할지 고릅니다(세 탭이 같은 값을 씁니다).
+
+* *All models (shared)*: 포트 이름 기준으로 모든 모델이 같이 쓰는 설정입니다(revA/revB처럼 같은 보드의 버전 비교에 편함).
+* *<모델> only*: 그 모델의 포트만 나오고, 여기서 정한 Signal/Termination, IN/OUT, 부하는 **그 모델에만** 적용됩니다.
+  그 모델에서는 shared 설정보다 우선합니다. PKG, 보드, PKG+보드처럼 포트 이름이 겹치는 모델을 따로 잡을 때 씁니다.
+* *Set for* 칸: 모델 보기에서는 `this model`(그 모델 자체 설정) / `shared`, 전체 보기에서는 자체 설정을 가진 모델이 `own: pkg`처럼 표시됩니다.
+  2번 탭은 칸에 `(this model)`이 붙습니다.
+* *Use the shared setting*: 고른 포트의 모델 자체 설정을 지우고 shared 설정을 따르게 합니다.
+* 모델 이름을 바꾸면 자체 설정도 따라가고, 모델을 지우면 같이 지워집니다. 분석, TDR, 다이어그램 모두 모델별 설정을 씁니다.
+
 **1 · Ports: signal / termination** - 모델(`.sNp`)을 추가하고, 포트를 골라 **Signal** 또는 **Termination**을 누릅니다.
 VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Termination이고, 나머지는 Signal입니다.
 

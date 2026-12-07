@@ -149,7 +149,7 @@ class Analysis:
         for i, pm in enumerate(spec.ports):
             name = net.port_names[i]
             net_name, loc = pm.net.strip(), pm.loc.strip()
-            role = proj.role_of_port(name)
+            role = proj.role_of_port(name, spec.alias)
             # a signal port needs a net; its side is optional (it only names
             # crosstalk NEXT or FEXT) - without one the port name stands in
             if role == ROLE_SIGNAL:
@@ -179,7 +179,7 @@ class Analysis:
             if p.role == ROLE_SIGNAL:
                 out.append(TermRule(type="signal" if p.net else "z0"))
             else:
-                load = self.project.load_of_port(p.name)
+                load = self.project.load_of_port(p.name, md.alias)
                 out.append(load if load.type != "signal" else TermRule(type="z0"))
         return out
 
@@ -245,8 +245,9 @@ class Analysis:
         no_in, two_in = [], []
         for net in sorted(ports, key=natural_key):
             have = ports[net]
-            ins = [loc for loc in self._ordered(have) if scen.ports.get(have[loc].name) == DIR_IN]
-            outs = [loc for loc in self._ordered(have) if scen.ports.get(have[loc].name) == DIR_OUT]
+            dir_of = self.project.dir_of
+            ins = [loc for loc in self._ordered(have) if dir_of(scen, have[loc].name, md.alias) == DIR_IN]
+            outs = [loc for loc in self._ordered(have) if dir_of(scen, have[loc].name, md.alias) == DIR_OUT]
             if not ins:
                 if outs:
                     no_in.append(net)

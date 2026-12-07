@@ -113,6 +113,7 @@ def rename_model(project: Project, networks: Dict[str, Network], spec: ModelSpec
             if link[2] == old:
                 link[2] = new
     spec.alias = new
+    project.rename_model_settings(old, new)
 
 
 def load_networks(project: Project, overrides: Optional[Dict[str, str]] = None,

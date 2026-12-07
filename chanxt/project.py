@@ -133,6 +133,9 @@ class Scenario:
     idle: TermRule = field(default_factory=lambda: TermRule(type="z0"))
     #: still the automatic "first side drives" filling, untouched by the user
     auto: bool = False
+    #: model alias -> port -> "in" / "out" / "" (neither): one model's own
+    #: setting, over ``ports`` (which every model shares)
+    model_ports: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -142,6 +145,9 @@ class Project:
     locations: list[str] = field(default_factory=list)
     port_role: Dict[str, str] = field(default_factory=dict)  # set by hand
     port_load: Dict[str, TermRule] = field(default_factory=dict)  # set by hand
+    #: one model's own role / load of a port, over the shared ones above
+    model_role: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    model_load: Dict[str, Dict[str, TermRule]] = field(default_factory=dict)
     scenarios: list[Scenario] = field(default_factory=list)
     default_gbps: float = 8.533
     net_gbps: Dict[str, float] = field(default_factory=dict)  # nets at another speed
@@ -171,10 +177,13 @@ class Project:
             for i, pm in enumerate(m.ports):
                 yield m, i, names[i] if i < len(names) else f"P{i + 1}", pm.net, pm.loc
 
-    def port_names(self) -> list[str]:
-        """Every port name once, in file order of the first model that has it."""
+    def port_names(self, model: str = "") -> list[str]:
+        """Every port name once, in file order of the first model that has it
+        (only ``model``'s ports when given)."""
         out, seen = [], set()
-        for _, _, name, _, _ in self.ports():
+        for m, _, name, _, _ in self.ports():
+            if model and m.alias != model:
+                continue
             if name not in seen:
                 seen.add(name)
                 out.append(name)
@@ -186,46 +195,109 @@ class Project:
                 return kind
         return None
 
-    def role_of_port(self, port: str) -> str:
+    # Every setting below has two levels: shared by all models (keyed by
+    # port name), and ``model``'s own, which wins for that model.  Passing
+    # model="" reads / writes the shared level.
+
+    def role_of_port(self, port: str, model: str = "") -> str:
+        own = self.model_role.get(model, {}).get(port) if model else None
+        if own in (ROLE_SIGNAL, ROLE_TERM):
+            return own
         manual = self.port_role.get(port)
         if manual in (ROLE_SIGNAL, ROLE_TERM):
             return manual
         return ROLE_TERM if self.default_load_type(port) else ROLE_SIGNAL
 
-    def set_port_role(self, port: str, role: str) -> None:
+    def set_port_role(self, port: str, role: str, model: str = "") -> None:
+        if model:
+            own = self.model_role.setdefault(model, {})
+            own.pop(port, None)
+            if role != self.role_of_port(port):
+                own[port] = role
+            if not own:
+                self.model_role.pop(model, None)
+            return
         default = ROLE_TERM if self.default_load_type(port) else ROLE_SIGNAL
         if role == default:
             self.port_role.pop(port, None)
         else:
             self.port_role[port] = role
 
-    def load_of_port(self, port: str) -> TermRule:
+    def load_of_port(self, port: str, model: str = "") -> TermRule:
         """The load of a termination port (Z0 when nothing says otherwise)."""
+        own = self.model_load.get(model, {}).get(port) if model else None
+        if own is not None:
+            return own
         rule = self.port_load.get(port)
         if rule is not None:
             return rule
         return TermRule(type=self.default_load_type(port) or "z0")
 
-    def set_port_load(self, port: str, rule: TermRule) -> None:
-        self.port_load[port] = TermRule(type=rule.type, r=rule.r, l=rule.l, c=rule.c)
+    def set_port_load(self, port: str, rule: TermRule, model: str = "") -> None:
+        copy_ = TermRule(type=rule.type, r=rule.r, l=rule.l, c=rule.c)
+        if model:
+            self.model_load.setdefault(model, {})[port] = copy_
+        else:
+            self.port_load[port] = copy_
 
-    def clear_port_load(self, port: str) -> None:
-        self.port_load.pop(port, None)
+    def clear_port_load(self, port: str, model: str = "") -> None:
+        if model:
+            own = self.model_load.get(model, {})
+            own.pop(port, None)
+            if not own:
+                self.model_load.pop(model, None)
+        else:
+            self.port_load.pop(port, None)
 
-    def port_info(self, port: str) -> Tuple[str, str]:
-        """(net, side) of a port name, from the first model that has it."""
-        for _, _, name, net, loc in self.ports():
-            if name == port:
+    def clear_port_role(self, port: str, model: str) -> None:
+        """``model`` follows the shared role of ``port`` again."""
+        own = self.model_role.get(model, {})
+        own.pop(port, None)
+        if not own:
+            self.model_role.pop(model, None)
+
+    def own_role(self, port: str, model: str) -> bool:
+        """``model`` sets this port's role itself."""
+        return port in self.model_role.get(model, {})
+
+    def own_load(self, port: str, model: str) -> bool:
+        return port in self.model_load.get(model, {})
+
+    def models_with_own(self, port: str) -> list[str]:
+        """Models that set anything of this port themselves."""
+        out = [a for a, d in self.model_role.items() if port in d]
+        out += [a for a, d in self.model_load.items() if port in d and a not in out]
+        for s in self.scenarios:
+            out += [a for a, d in s.model_ports.items() if port in d and a not in out]
+        return out
+
+    def port_info(self, port: str, model: str = "") -> Tuple[str, str]:
+        """(net, side) of a port name, from ``model`` or the first model that has it."""
+        for m, _, name, net, loc in self.ports():
+            if name == port and (not model or m.alias == model):
                 return net, loc
         return "", ""
 
+    def drop_model_settings(self, model: str) -> None:
+        self.model_role.pop(model, None)
+        self.model_load.pop(model, None)
+        for s in self.scenarios:
+            s.model_ports.pop(model, None)
+
+    def rename_model_settings(self, old: str, new: str) -> None:
+        for d in [self.model_role, self.model_load] + [s.model_ports for s in self.scenarios]:
+            if old in d:
+                d[new] = d.pop(old)
+
     # -- nets ------------------------------------------------------------
 
-    def signal_nets(self) -> Dict[str, Dict[str, List[str]]]:
-        """net -> side -> port names, over the signal ports of every model."""
+    def signal_nets(self, model: str = "") -> Dict[str, Dict[str, List[str]]]:
+        """net -> side -> port names, over the signal ports of every model (or ``model``)."""
         out: Dict[str, Dict[str, List[str]]] = {}
-        for _, _, name, net, loc in self.ports():
-            if net and self.role_of_port(name) == ROLE_SIGNAL:
+        for m, _, name, net, loc in self.ports():
+            if model and m.alias != model:
+                continue
+            if net and self.role_of_port(name, m.alias) == ROLE_SIGNAL:
                 names = out.setdefault(net, {}).setdefault(loc, [])
                 if name not in names:
                     names.append(name)
@@ -240,8 +312,8 @@ class Project:
     def sync_locations(self) -> None:
         """Keep ``locations`` (sides of signal ports) in the user's order."""
         used = []
-        for _, _, name, net, loc in self.ports():
-            if loc and net and loc not in used and self.role_of_port(name) == ROLE_SIGNAL:
+        for m, _, name, net, loc in self.ports():
+            if loc and net and loc not in used and self.role_of_port(name, m.alias) == ROLE_SIGNAL:
                 used.append(loc)
         kept = [x for x in self.locations if x in used]
         self.locations = kept + [x for x in used if x not in kept]
@@ -262,19 +334,43 @@ class Project:
                 return s
         return None
 
-    def set_port_dir(self, scenario: Scenario, port: str, direction: str) -> None:
-        if direction in (DIR_IN, DIR_OUT):
+    def dir_of(self, scenario: Scenario, port: str, model: str = "") -> str:
+        """"in", "out" or "" for ``port`` of ``model`` in ``scenario``."""
+        own = scenario.model_ports.get(model, {}) if model else {}
+        if port in own:
+            return own[port]
+        return scenario.ports.get(port, "")
+
+    def set_port_dir(self, scenario: Scenario, port: str, direction: str, model: str = "") -> None:
+        direction = direction if direction in (DIR_IN, DIR_OUT) else ""
+        if model:
+            own = scenario.model_ports.setdefault(model, {})
+            own.pop(port, None)
+            if direction != scenario.ports.get(port, ""):
+                own[port] = direction
+            if not own:
+                scenario.model_ports.pop(model, None)
+        elif direction:
             scenario.ports[port] = direction
         else:
             scenario.ports.pop(port, None)
         scenario.auto = False
 
+    def own_dir(self, scenario: Scenario, port: str, model: str) -> bool:
+        return port in scenario.model_ports.get(model, {})
+
+    def clear_port_dir(self, scenario: Scenario, port: str, model: str) -> None:
+        own = scenario.model_ports.get(model, {})
+        own.pop(port, None)
+        if not own:
+            scenario.model_ports.pop(model, None)
+
     def fill_by_side(self, scenario: Scenario) -> None:
         """Ports on the first side drive, ports on the other sides receive."""
         first = self.locations[0] if self.locations else ""
         scenario.ports = {}
-        for _, _, name, net, loc in self.ports():
-            if net and loc and self.role_of_port(name) == ROLE_SIGNAL:
+        for m, _, name, net, loc in self.ports():
+            if net and loc and self.role_of_port(name, m.alias) == ROLE_SIGNAL:
                 scenario.ports[name] = DIR_IN if loc == first else DIR_OUT
 
     # -- persistence ---------------------------------------------------
@@ -301,9 +397,12 @@ class Project:
             "locations": list(self.locations),
             "port_role": dict(self.port_role),
             "port_load": {k: _term_dict(v) for k, v in self.port_load.items()},
+            "model_role": {a: dict(d) for a, d in self.model_role.items()},
+            "model_load": {a: {k: _term_dict(v) for k, v in d.items()}
+                           for a, d in self.model_load.items()},
             "scenarios": [
                 {"name": s.name, "ports": dict(s.ports), "idle_term": _term_dict(s.idle),
-                 "auto": s.auto}
+                 "auto": s.auto, "model_ports": {a: dict(d) for a, d in s.model_ports.items()}}
                 for s in self.scenarios
             ],
             "speed": {"default_gbps": self.default_gbps, "nets": dict(self.net_gbps)},
@@ -335,10 +434,14 @@ class Project:
         p.locations = list(d.get("locations", []))
         p.port_role = dict(d.get("port_role", {}))
         p.port_load = {k: _term_from(v) for k, v in d.get("port_load", {}).items()}
+        p.model_role = {a: dict(v) for a, v in d.get("model_role", {}).items()}
+        p.model_load = {a: {k: _term_from(t) for k, t in v.items()}
+                        for a, v in d.get("model_load", {}).items()}
         p.scenarios = [
             Scenario(name=s["name"], ports=dict(s.get("ports", {})),
                      idle=_term_from(s["idle_term"]) if "idle_term" in s else TermRule(type="z0"),
-                     auto=bool(s.get("auto", False)))
+                     auto=bool(s.get("auto", False)),
+                     model_ports={a: dict(v) for a, v in s.get("model_ports", {}).items()})
             for s in d.get("scenarios", [])
         ]
         speed = d.get("speed", {})
