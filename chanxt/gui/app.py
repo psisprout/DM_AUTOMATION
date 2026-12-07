@@ -2247,6 +2247,10 @@ class PortMapDialog(QtWidgets.QDialog):
         self.combo_rule.setItemText(0, "Auto-detect")
         if spec.name_rule == "custom":
             regex = spec.name_regex
+        elif spec.name_rule == "auto" and spec.combined:
+            regex = ""
+            self.combo_rule.setItemText(0, "Auto - from the parts (each port keeps its part's "
+                                           "side; a connected path takes the last part's net name)")
         elif spec.name_rule == "auto" and net is not None:
             found, regex = auto_regex(net.port_names)
             self.combo_rule.setItemText(0, f"Auto-detect (found {found})")
@@ -2319,10 +2323,16 @@ class PortMapDialog(QtWidgets.QDialog):
             spec.name_rule = rule
             spec.name_regex = self.edit_regex.text().strip() if rule == "custom" else ""
             try:
-                map_ports(spec, net, self.project.loc_alias)
+                map_ports(spec, net, self.project.loc_alias, self.project, self.main.networks)
             except Exception as exc:  # a bad custom regex
                 self.main._warn("Cannot apply the rule", str(exc))
                 return
+        # connected models built from a re-mapped part follow it
+        for m in self.project.models:
+            if m.combined and m.name_rule == "auto" and m.alias in self.main.networks and \
+                    any(t.alias in m.parts for t in targets):
+                map_ports(m, self.main.networks[m.alias], self.project.loc_alias, self.project,
+                          self.main.networks)
         self.project.sync_locations()
         self.fill()
 

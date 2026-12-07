@@ -28,8 +28,87 @@ def unique_alias(project: Project, path: str) -> str:
     return alias
 
 
-def map_ports(spec: ModelSpec, network: Network, loc_alias: Dict[str, str]) -> None:
-    """Fill ``spec.ports`` from the port names using the model's name rule."""
+def inherited_ports(project: Project, spec: ModelSpec,
+                    networks: Dict[str, Network]) -> Optional[List[PortMap]]:
+    """Net and side of each port of a connected model, taken from its parts.
+
+    The names of a joined model mix the parts' naming (``sa0_die1_1310_t1``
+    from the package, ``U1100_A3_DQ0`` from the board), so reading them again
+    as one list finds no single layout.  Each port keeps its part's side
+    instead, and everything one connection path joins (a package net, the
+    board net its balls are wired to) takes one net name - the last part's
+    (the board's) - so the two ends of a line pair up as IN and OUT.
+    """
+    if any(a not in networks for a in spec.parts):
+        return None
+    specs = {m.alias: m for m in project.models}
+    lists = []
+    for a in spec.parts:
+        net = networks[a]
+        part = specs.get(a)
+        maps = list(part.ports) if part is not None and len(part.ports) == net.nports else \
+            auto_parse(net.port_names, project.loc_alias)
+        lists.append(list(zip(net.port_names, maps)))
+    pidx = {a: i for i, a in enumerate(spec.parts)}
+    parent: Dict[tuple, tuple] = {}
+
+    def find(a):
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    connected = set()
+    for a, pa, b, pb in spec.links:
+        if a in pidx and b in pidx:
+            ka, kb = (pidx[a], pa), (pidx[b], pb)
+            union(ka, kb)
+            connected |= {ka, kb}
+    first: Dict[tuple, tuple] = {}
+    for i, plist in enumerate(lists):
+        for name, pm in plist:
+            find((i, name))
+            if pm.net:
+                head = first.setdefault((i, pm.net), (i, name))
+                union(head, (i, name))
+    # the net name of each path: from the last part that names it
+    name_of: Dict[tuple, Tuple[int, str]] = {}
+    for i, plist in enumerate(lists):
+        for name, pm in plist:
+            if pm.net:
+                root = find((i, name))
+                if root not in name_of or i > name_of[root][0]:
+                    name_of[root] = (i, pm.net)
+    out = []
+    for i, plist in enumerate(lists):
+        for name, pm in plist:
+            if (i, name) in connected:
+                continue
+            got = name_of.get(find((i, name)))
+            out.append(PortMap(net=got[1] if got else pm.net, loc=pm.loc))
+    return out
+
+
+def map_ports(spec: ModelSpec, network: Network, loc_alias: Dict[str, str],
+              project: Optional[Project] = None,
+              networks: Optional[Dict[str, Network]] = None) -> None:
+    """Fill ``spec.ports`` from the port names using the model's name rule.
+
+    A connected model on the Auto rule takes its map from its parts
+    (:func:`inherited_ports`) when ``project`` and ``networks`` are given.
+    """
+    if spec.combined and spec.name_rule == "auto" and project is not None and networks:
+        got = inherited_ports(project, spec, networks)
+        if got is not None and len(got) == network.nports:
+            spec.ports = got
+            spec.port_names = list(network.port_names)
+            return
     if spec.name_rule == "auto":
         spec.ports = auto_parse(network.port_names, loc_alias)
     else:
@@ -86,7 +165,7 @@ def add_combined(project: Project, networks: Dict[str, Network], alias: str,
     if not new and spec.alias != alias:
         rename_model(project, networks, spec, alias)
     spec.ports = []
-    map_ports(spec, net, project.loc_alias)
+    map_ports(spec, net, project.loc_alias, project, networks)
     if new:
         project.models.append(spec)
     networks[spec.alias] = net
@@ -129,7 +208,9 @@ def load_networks(project: Project, overrides: Optional[Dict[str, str]] = None,
 
     def settle(spec: ModelSpec, net: Network) -> None:
         spec.port_names = list(net.port_names)
-        if not spec.ports:
+        if spec.combined and spec.name_rule == "auto":
+            map_ports(spec, net, project.loc_alias, project, nets)  # always from the parts
+        elif not spec.ports:
             map_ports(spec, net, project.loc_alias)
         elif len(spec.ports) != net.nports:
             msg = (f"{spec.alias}: saved map has {len(spec.ports)} ports, file has "

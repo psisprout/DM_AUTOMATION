@@ -99,6 +99,12 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 * 기준 임피던스: 첫 번째 part의 Z0로 맞춥니다. 다른 Z0 파일은 자동으로 재정규화합니다.
 * *Edit connections...*로 나중에 연결을 고칠 수 있고, *Save connected model as .sNp...*로 결과를 Touchstone 파일로 저장할 수 있습니다.
   프로젝트에는 연결 목록만 저장되고, 열 때 part 파일에서 다시 계산합니다.
+* 연결 모델의 포트 net / side는 이름을 다시 읽지 않고 **각 part의 매핑을 그대로 이어받습니다**
+  (PKG의 `sa0_die1_1310_t1`은 side `die1`, 보드의 `U1100_B3_DQ0`은 side `U1100`).
+  PKG와 보드는 이름 규칙이 달라서 섞어 읽으면 `DM0`, `N`, `P` 같은 토큰을 side로 잘못 잡기 때문입니다.
+  연결로 이어진 경로는 net 이름 하나로 묶이고, **마지막 part(보드)의 net 이름**을 씁니다(PKG `sa0` ↔ 보드 `DQ0` → 양 끝 모두 `DQ0`).
+  그래서 die 쪽과 U1100 쪽이 같은 net의 IN/OUT으로 짝지어집니다. part의 Port mapping을 고치면 연결 모델도 따라 바뀌고,
+  예전 버전으로 저장한 프로젝트도 열 때 다시 계산됩니다. 연결 모델의 Port mapping에서 규칙을 직접 고르면 그 규칙을 씁니다.
 * 연결 안 된 포트는 Connect 단계에서 종단하지 않습니다. 새 모델의 포트로 남고, 다른 포트처럼 1~3번 탭 설정으로 처리됩니다.
   (Termination 포트는 그 부하, Signal 포트는 시나리오의 IN/OUT, idle 부하, 또는 Z0.)
   보드와 붙어야 할 PKG ball이 연결에서 빠지면 그 자리가 Z0 / short / open으로 계산되니 아래 다이어그램으로 확인하세요.

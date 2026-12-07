@@ -306,3 +306,57 @@ class DiagramAndMapping(unittest.TestCase):
         self.assertEqual((len(one.boxes), len(one.wires)), (1, 0))
         self.assertEqual({p.edge for p in one.ports if p.name.endswith("_dram")}, {"R"})
         self.assertEqual({p.edge for p in one.ports if p.name.endswith("_ball")}, {"L"})
+
+
+class JoinedPortMap(unittest.TestCase):
+    """Package names and board names mix in a joined model: keep each part's map."""
+
+    def setUp(self):
+        f = np.linspace(1e8, 1e10, 11)
+        self.bnets = ["DQ0", "DQ1", "DM0", "DM1", "WCK0_P", "WCK0_N"]
+        pk = [f"sa{k}_die1_{1310 + k}_t1" for k in range(6)] + [f"sa{k}_bga_n{30 + k}_t1" for k in range(6)]
+        bd = [f"U1_A{k}_{n}" for k, n in enumerate(self.bnets)] + [
+            f"U1100_B{k}_{n}" for k, n in enumerate(self.bnets)]
+        self.N = {"pkg": net_from_y(f, rc_y(f, 12, 1), pk), "brd": net_from_y(f, rc_y(f, 12, 2), bd)}
+        self.p = Project()
+        for a, n in self.N.items():
+            add_model(self.p, n, a)
+        self.links = [["pkg", f"sa{k}_bga_n{30 + k}_t1", "brd", f"U1_A{k}_{n}"]
+                      for k, n in enumerate(self.bnets)]
+
+    def test_sides_and_nets_come_from_the_parts(self):
+        from chanxt.project import auto_parse, default_scenario
+
+        spec, net, _ = add_combined(self.p, self.N, "ch", ["pkg", "brd"], self.links)
+        # read again as one list, the mixed names give nonsense sides
+        self.assertNotEqual({m.loc for m in auto_parse(net.port_names, {})}, {"die1", "U1100"})
+        self.assertEqual({m.loc for m in spec.ports}, {"die1", "U1100"})
+        got = dict(zip(net.port_names, spec.ports))
+        # the package die port takes the board's net name, so both ends pair up
+        self.assertEqual((got["sa2_die1_1312_t1"].net, got["sa2_die1_1312_t1"].loc), ("DM0", "die1"))
+        self.assertEqual((got["U1100_B4_WCK0_P"].net, got["U1100_B4_WCK0_P"].loc), ("WCK0_P", "U1100"))
+        for m in self.p.models[:2]:
+            m.analyse = False
+        self.p.sync_locations()
+        self.p.scenarios = [default_scenario(self.p)]
+        a = Analysis(self.p, dict(self.N, ch=net)).build()
+        self.assertEqual({k.obs for k in a.keys("ch")}, {"die1", "U1100"})
+        ils = sorted(a.label(k) for k in a.keys("ch") if k.kind == "IL")
+        self.assertEqual(len(ils), 6)
+        self.assertIn("DEFAULT IL | DQ0 die1→U1100", ils)
+
+    def test_an_old_saved_map_is_redone_on_open(self):
+        spec, net, _ = add_combined(self.p, self.N, "ch", ["pkg", "brd"], self.links)
+        from chanxt.project import auto_parse
+
+        spec.ports = auto_parse(net.port_names, {})  # what an earlier version saved
+        with tempfile.TemporaryDirectory() as tmp:
+            for a, n in self.N.items():
+                n.path = os.path.join(tmp, f"{a}.s12p")
+                write_touchstone(n, n.path)
+                self.p.models[[m.alias for m in self.p.models].index(a)].path = n.path
+            path = os.path.join(tmp, "p.json")
+            self.p.save(path)
+            q = Project.load(path)
+            load_networks(q, log=lambda *_: None)
+            self.assertEqual({m.loc for m in q.models[2].ports}, {"die1", "U1100"})
