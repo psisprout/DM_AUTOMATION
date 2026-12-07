@@ -628,11 +628,31 @@ class ExportTests(unittest.TestCase):
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))
         self.assertEqual([x["alias"] for x in data["models"]], ["revA", "revB"])
-        self.assertEqual(len(data["panels"]), 8)  # (IL, PSXT) x (WRITE, READ) x 2 models
-        traces = sum(len(p["traces"]) for p in data["panels"])
-        self.assertEqual(traces, 2 * len(self.keys))
-        first = data["panels"][0]["traces"][0]
-        self.assertEqual(len(first["y"]), len(data["models"][0]["freq"]))
+        # the windows it opens with: (IL, PSXT) x (WRITE, READ) x 2 models
+        self.assertEqual(len(data["panes"]), 8)
+        self.assertEqual(sum(len(p["items"]) for p in data["panes"]), 2 * len(self.keys))
+        # every curve of both models is in the page, not just the selection
+        n_all = len(set(self.a.keys("revA")) | set(self.a.keys("revB")))
+        self.assertEqual(len(data["keys"]), n_all)
+        self.assertGreater(n_all, len(self.keys))
+        self.assertEqual(len(data["series"]), len(self.a.keys("revA")) + len(self.a.keys("revB")))
+        ids = {d["id"] for d in data["keys"]}
+        for p in data["panes"]:
+            for sid in p["items"]:
+                self.assertIn(sid.split("|", 1)[1], ids)
+        # y is int16 of dB x 100, x float32 GHz: decode and compare
+        import base64
+        k, m, xi, b64 = data["series"][0]
+        key = next(kk for kk in self.a.keys(data["models"][m]["alias"])
+                   if export.key_id(kk) == data["keys"][k]["id"])
+        y = np.frombuffer(base64.b64decode(b64), dtype="<i2") / 100.0
+        ref = self.a.curve(data["models"][m]["alias"], key)
+        np.testing.assert_allclose(y, ref, atol=0.006)
+        x = np.frombuffer(base64.b64decode(data["xs"][xi]), dtype="<f4")
+        self.assertEqual(len(x), len(y))
+        # only the selection, when asked
+        small = export.build_report(self.a, self.keys, ["revA", "revB"], include_all=False)
+        self.assertEqual(len(small["keys"]), len(self.keys))
 
     def test_cli(self):
         proj = os.path.join(self.tmp.name, "p.json")

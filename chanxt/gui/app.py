@@ -1840,7 +1840,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lay = QtWidgets.QVBoxLayout(w)
         box = QtWidgets.QGroupBox("HTML plot report")
         g = QtWidgets.QGridLayout(box)
-        g.addWidget(QtWidgets.QLabel("Separate graphs per"), 0, 0)
+        g.addWidget(QtWidgets.QLabel("Plots to open with"), 0, 0)
         row = QtWidgets.QHBoxLayout()
         self.split_checks = {}
         for d in export.SPLIT_DIMS:
@@ -1848,8 +1848,8 @@ class MainWindow(QtWidgets.QMainWindow):
             cb.setChecked(d == "metric")
             self.split_checks[d] = cb
             row.addWidget(cb)
-        row.addWidget(QtWidgets.QLabel("   (unticked dimensions are overlaid; models differ by line style, "
-                                       "curves by colour)"))
+        row.addWidget(QtWidgets.QLabel("   (the tab 4 selection, one plot per ticked dimension; "
+                                       "in the page you add / remove curves and plots freely)"))
         row.addStretch(1)
         g.addLayout(row, 0, 1, 1, 3)
         g.addWidget(QtWidgets.QLabel("Title"), 1, 0)
@@ -1863,6 +1863,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.check_open = QtWidgets.QCheckBox("Open in the browser after saving")
         self.check_open.setChecked(True)
         g.addWidget(self.check_open, 3, 1)
+        self.check_all_curves = QtWidgets.QCheckBox("Put every curve in the page (pick them there)")
+        self.check_all_curves.setChecked(True)
+        self.check_all_curves.setToolTip("Off: only the tab 4 selection goes in (a smaller file)")
+        g.addWidget(self.check_all_curves, 4, 1)
         self.btn_html = QtWidgets.QPushButton("Save HTML report")
         self.btn_html.setMinimumHeight(30)
         g.addWidget(self.btn_html, 3, 2, 1, 2)
@@ -1907,7 +1911,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _store_output_options(self) -> None:
         self.tdr_panel.store()
         self.project.plot = {"split_by": self._split(), "freqs": self.edit_freqs.text().strip(),
-                             "title": self.edit_title.text().strip()}
+                             "title": self.edit_title.text().strip(),
+                             "all_curves": self.check_all_curves.isChecked()}
 
     def _restore_output_options(self) -> None:
         self.tdr_panel.restore()
@@ -1915,6 +1920,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for d, cb in self.split_checks.items():
             cb.setChecked(d in plot.get("split_by", ["metric"]))
         self.edit_freqs.setText(str(plot.get("freqs", "")))
+        self.check_all_curves.setChecked(bool(plot.get("all_curves", True)))
         if plot.get("title"):
             self.edit_title.setText(str(plot["title"]))
 
@@ -1927,7 +1933,10 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def on_save_html(self) -> None:
-        if not self._ready_for_output():
+        if self.check_all_curves.isChecked():
+            if not self._ensure_computed():
+                return
+        elif not self._ready_for_output():
             return
         path = self.edit_html.text().strip()
         if not path:
@@ -1938,8 +1947,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._store_output_options()
         self._busy(True)
         try:
-            export.write_html(path, self.analysis, self.selected, self._models_in_view(),
-                              self._split(), self.edit_title.text().strip() or None)
+            models = self._models_in_view() or list(self.analysis.models)
+            export.write_html(path, self.analysis, self.selected, models,
+                              self._split(), self.edit_title.text().strip() or None,
+                              include_all=self.check_all_curves.isChecked())
         except OSError as exc:
             self._busy(False)
             self._warn("Cannot write the report", str(exc))

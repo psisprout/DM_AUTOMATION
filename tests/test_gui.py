@@ -264,7 +264,14 @@ class GuiTests(unittest.TestCase):
         data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
                                     page, re.S).group(1))
         self.assertEqual([m["alias"] for m in data["models"]], ["lp5_revA", "lp5_revB"])
-        self.assertIn("WRITE XT · lp5_revA", [p["title"] for p in data["panels"]])
+        self.assertIn("WRITE XT · lp5_revA", [p["title"] for p in data["panes"]])
+        self.assertGreater(len(data["keys"]), len(w.selected))  # every curve is in the page
+        w.check_all_curves.setChecked(False)
+        w.on_save_html()
+        with open(html, encoding="utf-8") as fh:
+            small = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                         fh.read(), re.S).group(1))
+        self.assertEqual(len(small["keys"]), len(w.selected))
 
         # save, reopen: the selection comes back
         proj = os.path.join(self.tmp.name, "p.json")

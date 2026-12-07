@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import datetime
 import json
@@ -17,14 +18,6 @@ WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 SPLIT_DIMS = ("metric", "model", "victim", "loc")
 SPLIT_LABELS = {"metric": "Metric", "model": "Model", "victim": "Victim net", "loc": "Location"}
 
-#: colour per curve (models of the same curve share it); 20 distinguishable hues
-PALETTE = [
-    "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2",
-    "#17becf", "#bcbd22", "#7f7f7f", "#393b79", "#ad494a", "#637939", "#e6550d",
-    "#7b4173", "#3182bd", "#31a354", "#843c39", "#d6616b", "#636363",
-]
-#: line style per model
-DASHES = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
 
 
 # ----------------------------------------------------------------------
@@ -77,8 +70,66 @@ def _r(v: float) -> float:
 
 
 # ----------------------------------------------------------------------
-# HTML
+# HTML: a plot builder page
 # ----------------------------------------------------------------------
+#
+# Every curve goes into the page; the page has plot windows, and the user
+# adds curves to a window from a searchable list, removes them, and sets each
+# trace's colour, width and dash.  Colours follow one fixed palette in the
+# order curves sit in a window, models differ by dash.
+#
+# Data (``D`` in the page):
+#   xs      x arrays, base64 little-endian float32
+#   keys    one per curve: l = label, g = facet values, n = marker x (Nyquist)
+#   series  [key index, model index, x index, base64 int16 of y * 100]
+#   panes   the windows the page opens with: {title, items: [series id]}
+
+
+def _b64_f32(x) -> str:
+    return base64.b64encode(np.asarray(x, dtype="<f4").tobytes()).decode("ascii")
+
+
+def _b64_i16(y) -> str:
+    """``y * 100`` as int16; NaN (or anything unplottable) as -32768."""
+    y = np.asarray(y, dtype=float)
+    q = np.clip(np.round(y * 100.0), -32767, 32767)
+    q[~np.isfinite(y)] = -32768
+    return base64.b64encode(q.astype("<i2").tobytes()).decode("ascii")
+
+
+def series_id(model: str, key_id: str) -> str:
+    """Stable name of one trace; saved layouts refer to traces by it."""
+    return f"{model}|{key_id}"
+
+
+def key_id(key: Key) -> str:
+    return "|".join(key)
+
+
+def plot_page_data(title: str, *, xlabel: str, ylabel: str, facets: Sequence[str],
+                   models: Sequence[dict], xs: Sequence, keys: Sequence[dict],
+                   series: Sequence[tuple], panes: Sequence[dict], meta: str = "",
+                   marker_label: str = "") -> dict:
+    """The page data; ``series`` are (key index, model index, x index, y array)."""
+    return {
+        "v": 2,
+        "title": title,
+        "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "meta": meta,
+        "xlabel": xlabel,
+        "ylabel": ylabel,
+        "marker": marker_label,
+        "facets": list(facets),
+        "models": list(models),
+        "xs": [_b64_f32(x) for x in xs],
+        "keys": list(keys),
+        "series": [[k, m, x, _b64_i16(y)] for k, m, x, y in series],
+        "panes": list(panes),
+    }
+
+
+def _metric(key: Key) -> str:
+    return f"PS{key.aggr}" if key.kind == "PSXT_TYPE" else key.kind
 
 
 def build_report(
@@ -87,74 +138,73 @@ def build_report(
     models: Sequence[str],
     split_by: Sequence[str] = ("metric",),
     title: str = "Channel S-parameter report",
+    include_all: bool = True,
 ) -> dict:
-    """The data the HTML page draws: panels of traces."""
+    """Page data: every curve of ``models`` (or only ``keys``), with the
+    windows to open with built from ``keys`` split by ``split_by``."""
     split_by = [d for d in SPLIT_DIMS if d in split_by]
-    model_idx = {m: i for i, m in enumerate(models)}
-    colour: Dict[Key, str] = {}
-    panels: Dict[tuple, dict] = {}
-    metrics: List[str] = []
+    all_keys: List[Key] = []
+    seen = set()
+    source = []
+    if include_all:
+        for m in models:
+            source += analysis.keys(m)
+    source += list(keys)
+    for key in source:
+        if key not in seen:
+            seen.add(key)
+            all_keys.append(key)
+    from .select import sort_keys
+
+    all_keys = sort_keys(analysis, all_keys)
+    kidx = {k: i for i, k in enumerate(all_keys)}
+    key_rows = []
+    for key in all_keys:
+        key_rows.append({
+            "id": key_id(key),
+            "l": analysis.label(key),
+            "g": [key.scen, _metric(key), key.obs],
+            "n": round(analysis.nyquist_hz(key) / 1e9, 6),
+        })
+    series = []
+    for mi, m in enumerate(models):
+        for key in all_keys:
+            if analysis.item(m, key) is not None:
+                series.append((kidx[key], mi, mi, analysis.curve(m, key)))
+
+    panes: Dict[tuple, dict] = {}
     for key in keys:
         for m in models:
             if analysis.item(m, key) is None:
                 continue
-            dims = {
-                "metric": metric_name(key),
-                "model": m,
-                "victim": key.victim,
-                "loc": key.obs,
-            }
+            dims = {"metric": metric_name(key), "model": m, "victim": key.victim, "loc": key.obs}
             pkey = tuple(dims[d] for d in split_by)
-            panel = panels.get(pkey)
-            if panel is None:
-                title_ = " · ".join(pkey) if pkey else "All selected curves"
-                panel = panels[pkey] = {"title": title_, "nyq": set(), "traces": []}
-            if key not in colour:
-                colour[key] = PALETTE[len(colour) % len(PALETTE)]
-            lab = analysis.label(key)
-            met = metric_name(key)
-            if met not in metrics:
-                metrics.append(met)
-            y = np.round(analysis.curve(m, key), 3)
-            panel["nyq"].add(round(analysis.nyquist_hz(key) / 1e9, 6))
-            panel["traces"].append({
-                "m": model_idx[m],
-                "name": lab + (f"  [{m}]" if len(models) > 1 else ""),
-                "label": lab,
-                "metric": met,
-                "c": colour[key],
-                "d": DASHES[model_idx[m] % len(DASHES)],
-                "y": y.tolist(),
-            })
-    out_panels = []
-    for p in panels.values():
-        p["nyq"] = sorted(p["nyq"])
-        out_panels.append(p)
+            pane = panes.get(pkey)
+            if pane is None:
+                pane = panes[pkey] = {"title": " · ".join(pkey) if pkey else "Selected curves",
+                                      "items": []}
+            pane["items"].append(series_id(m, key_id(key)))
     proj = analysis.project
-    return {
-        "title": title,
-        "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "split_by": [SPLIT_LABELS[d] for d in split_by],
-        "models": [
-            {
-                "alias": m,
-                "path": analysis.models[m].network.path,
-                "dash": DASHES[model_idx[m] % len(DASHES)],
-                "freq": np.round(analysis.models[m].freq / 1e9, 9).tolist(),
-            }
-            for m in models
-        ],
-        "metrics": metrics,
-        "panels": out_panels,
-        "speed": {
-            "default_gbps": proj.default_gbps,
-            "nets": dict(proj.net_gbps),
-        },
-    }
+    meta = f"Nyquist from {proj.default_gbps:g} Gbps"
+    if proj.net_gbps:
+        meta += " (" + ", ".join(f"{n} {g:g}" for n, g in sorted(proj.net_gbps.items())) + ")"
+    return plot_page_data(
+        title,
+        xlabel="Frequency (GHz)",
+        ylabel="dB",
+        facets=["Scenario", "Metric", "Observed at"],
+        models=[{"alias": m, "path": analysis.models[m].network.path} for m in models],
+        xs=[analysis.models[m].freq / 1e9 for m in models],
+        keys=key_rows,
+        series=series,
+        panes=list(panes.values()) or [{"title": "Plot 1", "items": []}],
+        meta=meta,
+        marker_label="Nyquist",
+    )
 
 
 def render_html(data: dict) -> str:
-    with open(os.path.join(WEB, "report_template.html"), encoding="utf-8") as fh:
+    with open(os.path.join(WEB, "plot_template.html"), encoding="utf-8") as fh:
         page = fh.read()
     with open(os.path.join(WEB, "plotly.min.js"), encoding="utf-8") as fh:
         plotly = fh.read().replace("</script", "<\\/script")
@@ -166,9 +216,10 @@ def render_html(data: dict) -> str:
 
 
 def write_html(path: str, analysis: Analysis, keys: Sequence[Key], models: Sequence[str],
-               split_by: Sequence[str] = ("metric",), title: Optional[str] = None) -> str:
+               split_by: Sequence[str] = ("metric",), title: Optional[str] = None,
+               include_all: bool = True) -> str:
     data = build_report(analysis, keys, models, split_by,
-                        title or os.path.splitext(os.path.basename(path))[0])
+                        title or os.path.splitext(os.path.basename(path))[0], include_all)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(render_html(data))
     return path

@@ -210,7 +210,8 @@ class Spice(unittest.TestCase):
         tdr.write_html(ref, h, settings=self.st)
         with open(h, encoding="utf-8") as fh:
             page = fh.read()
-        self.assertIn('"port": "A_SoC"', page)
+        self.assertIn('"l":"A_SoC (builtin)"', page)
+        self.assertIn('"title":"All ports"', page)
         self.assertNotIn("__DATA__", page)
         c = os.path.join(self.tmp.name, "tdr.csv")
         tdr.write_csv(ref, c)

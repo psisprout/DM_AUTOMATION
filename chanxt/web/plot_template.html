@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --ink: #1d2330; --muted: #5d6677; --line: #dde1e8;
+    --accent: #1f5fbf; --accent-soft: #e3ecfa; --chip: #eef1f6; --hit: #e8f1e3; --grid: #e6e9ef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14171c; --card: #1c2027; --ink: #e4e8ef; --muted: #98a2b3; --line: #2e343e;
+      --accent: #6ea2f0; --accent-soft: #233350; --chip: #262b34; --hit: #23331f; --grid: #2b313b;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14171c; --card: #1c2027; --ink: #e4e8ef; --muted: #98a2b3; --line: #2e343e;
+    --accent: #6ea2f0; --accent-soft: #233350; --chip: #262b34; --hit: #23331f; --grid: #2b313b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 13px/1.45 -apple-system, "Segoe UI", Roboto, "Noto Sans KR", Arial, sans-serif; }
+  header { padding: 10px 16px 4px; }
+  h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  .meta { color: var(--muted); }
+  .bar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--line);
+         padding: 6px 16px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .bar label { white-space: nowrap; }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 9px;
+           cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  select, input[type=text], input[type=search], input[type=number] {
+    background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
+  .wrap { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 12px; padding: 12px 16px 40px;
+          align-items: start; }
+  .wrap.noside { grid-template-columns: minmax(0, 1fr); }
+  .wrap.noside aside { display: none; }
+  aside { position: sticky; top: 52px; background: var(--card); border: 1px solid var(--line);
+          border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+          max-height: calc(100vh - 64px); min-width: 0; }
+  .target { background: var(--accent-soft); border-radius: 4px; padding: 4px 8px; }
+  .target b { color: var(--accent); }
+  #q { width: 100%; }
+  .facet { display: flex; flex-wrap: wrap; gap: 3px 4px; align-items: center; }
+  .facet > b { color: var(--muted); font-weight: 600; margin-right: 2px; font-size: 12px; }
+  .chip { background: var(--chip); border: 1px solid var(--line); border-radius: 11px; padding: 0 7px;
+          cursor: pointer; user-select: none; font-size: 12px; }
+  .chip.off { opacity: .4; text-decoration: line-through; }
+  .acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  #list { overflow-y: auto; border-top: 1px solid var(--line); min-height: 120px; flex: 1; }
+  .row { display: flex; gap: 6px; align-items: flex-start; padding: 2px 4px; cursor: pointer;
+         border-bottom: 1px solid var(--line); }
+  .row:hover { background: var(--chip); }
+  .row.in { background: var(--hit); }
+  .row input { margin-top: 3px; pointer-events: none; }
+  .row .lab { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .row .ms { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  main { display: grid; gap: 12px; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); min-width: 0; }
+  .card { background: var(--card); border: 2px solid var(--line); border-radius: 6px; padding: 6px; min-width: 0; }
+  .card.active { border-color: var(--accent); }
+  .cx-head { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .cx-head .cx-ttl { flex: 1; min-width: 80px; font-weight: 600; }
+  .cx-head input[type=number] { width: 56px; }
+  .cx-head .cx-del { margin-left: auto; }
+  .cx-plot { height: var(--h, 440px); }
+  .cx-plot .cx-empty { height: 100%; display: flex; align-items: center; justify-content: center;
+                 color: var(--muted); text-align: center; padding: 20px; border: 1px dashed var(--line);
+                 border-radius: 4px; }
+  details { margin-top: 4px; }
+  summary { cursor: pointer; color: var(--muted); }
+  .cx-traces { max-height: 220px; overflow-y: auto; }
+  .cx-tr { display: flex; gap: 6px; align-items: center; padding: 1px 0; }
+  .cx-tr .cx-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cx-tr.cx-hid .cx-nm { opacity: .45; text-decoration: line-through; }
+  .cx-tr input[type=color] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--line); background: none; }
+  .cx-tr select { padding: 0 2px; font-size: 12px; }
+  .cx-x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
+  .cx-x:hover { color: #d33; }
+  @media (max-width: 900px) {
+    .wrap { grid-template-columns: minmax(0, 1fr); }
+    aside { position: static; max-height: 60vh; }
+    main { grid-template-columns: minmax(0, 1fr) !important; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="meta" id="meta"></div>
+</header>
+<div class="bar">
+  <button class="primary" id="newpane">+ New plot</button>
+  <button id="toggleside" title="Show / hide the curve list">Curve list</button>
+  <label>Columns <select id="cols"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+  <label>Height <select id="height"><option value="320">S</option><option value="440" selected>M</option><option value="620">L</option><option value="820">XL</option></select></label>
+  <label><input type="checkbox" id="markers" checked> <span id="markerlab">Markers</span></label>
+  <label title="Auto: a legend on plots with up to 12 traces (the trace list under each plot always shows them)">Legend <select id="legend"><option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option></select></label>
+  <label>Theme <select id="theme"><option value="">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  <span class="muted">Layout</span>
+  <button id="savelayout" title="Download the windows and styles as JSON (load it into another report)">Save</button>
+  <button id="loadlayout">Load</button>
+  <button id="resetlayout" title="Back to the windows this report opened with">Reset</button>
+  <input type="file" id="layoutfile" accept=".json,application/json" hidden>
+</div>
+<div class="wrap" id="wrap">
+  <aside>
+    <div class="target">Adding to: <b id="target"></b></div>
+    <input type="search" id="q" placeholder="DQ3   or   XT DQ3 CA   or   /PSXT.*DQ[0-3]$/">
+    <div id="facets"></div>
+    <div class="acts">
+      <button id="addshown" title="Add every listed curve to the plot">Add listed</button>
+      <button id="remshown" title="Remove every listed curve from the plot">Remove listed</button>
+      <span class="muted" id="nshown"></span>
+    </div>
+    <div class="muted" style="font-size:12px">Click a curve to add it to / remove it from the plot. Shift-click adds the run since the last click.</div>
+    <div id="list"></div>
+  </aside>
+  <main id="panes"></main>
+</div>
+<script type="application/json" id="data">/*__DATA__*/</script>
+<script>/*__PLOTLY__*/</script>
+<script>
+(function () {
+  "use strict";
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var PALETTE = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2",
+                 "#17becf", "#bcbd22", "#7f7f7f", "#393b79", "#ad494a", "#637939", "#e6550d",
+                 "#7b4173", "#3182bd", "#31a354", "#843c39", "#d6616b", "#636363"];
+  var DASHES = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"];
+  var WIDTHS = [0.5, 1, 1.5, 2, 2.5, 3, 4];
+  var LIST_PAGE = 400;
+  var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) {
+    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"}[c]; }); };
+
+  // ---------------------------------------------------------------- data
+  var SID = [];          // series index -> stable id
+  var BYID = {};         // stable id -> series index
+  var KEYSER = D.keys.map(function () { return []; });  // key -> series indices
+  D.series.forEach(function (s, i) {
+    var id = D.models[s[1]].alias + "|" + D.keys[s[0]].id;
+    SID.push(id); BYID[id] = i; KEYSER[s[0]].push(i);
+  });
+  var xcache = {}, ycache = {};
+  function bytes(b64) {
+    var bin = atob(b64), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u.buffer;
+  }
+  function xs(i) { return xcache[i] || (xcache[i] = Array.prototype.slice.call(new Float32Array(bytes(D.xs[i])))); }
+  function ys(si) {
+    if (ycache[si]) return ycache[si];
+    var q = new Int16Array(bytes(D.series[si][3])), out = new Array(q.length);
+    for (var i = 0; i < q.length; i++) out[i] = q[i] === -32768 ? null : q[i] / 100;
+    return (ycache[si] = out);
+  }
+  var SEARCH = D.keys.map(function (k) { return (k.l + " " + k.g.join(" ")).toLowerCase(); });
+
+  // ---------------------------------------------------------------- state
+  var STORE = "chanxt-plots:" + D.title + ":" + D.generated;
+  var uid = 0;
+  function pane(title, items) {
+    return { id: ++uid, title: title, items: (items || []).filter(function (id) { return id in BYID; })
+             .map(function (id) { return { id: id }; }), ymin: "", ymax: "" };
+  }
+  function initial() {
+    return { panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
+             markers: true, legend: "auto", theme: "", side: true };
+  }
+  var S = initial();
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE) || "null");
+    if (saved && saved.panes) S = fromLayout(saved).state;
+  } catch (e) { /* private window or blocked storage: start fresh */ }
+  if (!S.panes.length) S.panes.push(pane("Plot 1"));
+  var active = S.panes[0].id;
+  var facetOn = D.facets.map(function () { return {}; });
+  var modelOn = D.models.map(function () { return true; });
+
+  function toLayout() {
+    return { chanxt_layout: 1, cols: S.cols, h: S.h, markers: S.markers, legend: S.legend, theme: S.theme,
+             side: S.side,
+             panes: S.panes.map(function (p) {
+               return { title: p.title, ymin: p.ymin, ymax: p.ymax, items: p.items.map(function (t) {
+                 var o = { id: t.id };
+                 ["color", "width", "dash", "hidden"].forEach(function (k) { if (t[k] !== undefined) o[k] = t[k]; });
+                 return o; }) };
+             }) };
+  }
+  function fromLayout(L) {
+    var missing = 0, st = { cols: L.cols || 2, h: L.h || 440, markers: L.markers !== false,
+      legend: L.legend === false ? "off" : (L.legend === true || !L.legend ? "auto" : L.legend), theme: L.theme || "", side: L.side !== false, panes: [] };
+    (L.panes || []).forEach(function (lp) {
+      var p = pane(lp.title || "Plot");
+      p.ymin = lp.ymin || ""; p.ymax = lp.ymax || "";
+      (lp.items || []).forEach(function (t) {
+        if (t.id in BYID) { var o = { id: t.id }; ["color", "width", "dash", "hidden"].forEach(function (k) {
+          if (t[k] !== undefined) o[k] = t[k]; }); p.items.push(o); }
+        else missing++;
+      });
+      st.panes.push(p);
+    });
+    return { state: st, missing: missing };
+  }
+  var saveTimer = null;
+  function flush() {
+    clearTimeout(saveTimer); saveTimer = null;
+    try { localStorage.setItem(STORE, JSON.stringify(toLayout())); } catch (e) { /* not kept */ }
+  }
+  function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 300); }
+  window.addEventListener("pagehide", function () { if (saveTimer) flush(); });
+
+  // ---------------------------------------------------------------- header
+  document.getElementById("title").textContent = D.title;
+  var nser = D.series.length;
+  document.getElementById("meta").textContent = "Generated " + D.generated + " · " + D.keys.length +
+    " curve(s)" + (D.models.length > 1 ? " × " + D.models.length + " models (" + nser + " traces)" : "") +
+    (D.meta ? " · " + D.meta : "") + (D.models.length > 1 ? " · models: " + D.models.map(function (m, i) {
+      return m.alias + " " + DASHES[i % DASHES.length]; }).join(", ") : "");
+  document.getElementById("markerlab").textContent = D.marker || "Markers";
+  if (!D.marker) document.getElementById("markers").parentNode.style.display = "none";
+
+  // ---------------------------------------------------------------- curve list
+  var fdiv = document.getElementById("facets");
+  function facetRow(name, values, on, label) {
+    if (values.length < 2) return;
+    var row = document.createElement("div");
+    row.className = "facet";
+    row.innerHTML = "<b>" + esc(name) + "</b>";
+    values.forEach(function (v) {
+      var c = document.createElement("span");
+      c.className = "chip"; c.textContent = label ? label(v) : (v || "(none)");
+      c.addEventListener("click", function () {
+        on[v] = on[v] === false; c.classList.toggle("off", on[v] === false); listFrom = 0; drawList();
+      });
+      row.appendChild(c);
+    });
+    fdiv.appendChild(row);
+  }
+  D.facets.forEach(function (f, fi) {
+    var vals = [];
+    D.keys.forEach(function (k) { if (vals.indexOf(k.g[fi]) < 0) vals.push(k.g[fi]); });
+    facetRow(f, vals, facetOn[fi]);
+  });
+  var mvals = D.models.map(function (m, i) { return i; });
+  var mon = {};
+  facetRow("Models", mvals, mon, function (i) { return D.models[i].alias; });
+
+  function matcher(q) {
+    q = q.trim();
+    if (!q) return function () { return true; };
+    if (q.length > 2 && q[0] === "/" && q[q.length - 1] === "/") {
+      try { var rx = new RegExp(q.slice(1, -1), "i"); return function (s) { return rx.test(s); }; }
+      catch (e) { /* use words */ }
+    }
+    var words = q.toLowerCase().split(/\s+/);
+    return function (s) { for (var i = 0; i < words.length; i++) if (s.indexOf(words[i]) < 0) return false; return true; };
+  }
+  function modelsOn() { return D.models.map(function (m, i) { return mon[i] !== false; }); }
+  var shown = [], listFrom = 0, lastClick = -1;
+  function filtered() {
+    var m = matcher(document.getElementById("q").value), mo = modelsOn(), out = [];
+    for (var k = 0; k < D.keys.length; k++) {
+      var g = D.keys[k].g, ok = true;
+      for (var f = 0; f < g.length; f++) if (facetOn[f][g[f]] === false) { ok = false; break; }
+      if (!ok || !m(SEARCH[k])) continue;
+      if (!KEYSER[k].some(function (si) { return mo[D.series[si][1]]; })) continue;
+      out.push(k);
+    }
+    return out;
+  }
+  function activePane() { for (var i = 0; i < S.panes.length; i++) if (S.panes[i].id === active) return S.panes[i]; return null; }
+  function keySeries(k) { var mo = modelsOn(); return KEYSER[k].filter(function (si) { return mo[D.series[si][1]]; }); }
+  function inPane(p, k) {
+    if (!p) return false;
+    var ids = {}; p.items.forEach(function (t) { ids[t.id] = 1; });
+    var ss = keySeries(k);
+    return ss.length > 0 && ss.every(function (si) { return ids[SID[si]]; });
+  }
+  function drawList() {
+    shown = filtered();
+    var p = activePane(), list = document.getElementById("list");
+    var ids = {}; if (p) p.items.forEach(function (t) { ids[t.id] = 1; });
+    var end = Math.min(shown.length, listFrom + LIST_PAGE), html = [];
+    for (var r = 0; r < end; r++) {
+      var k = shown[r], ss = keySeries(k), have = ss.filter(function (si) { return ids[SID[si]]; }).length;
+      var ms = D.models.length > 1 ? ss.map(function (si) { return D.models[D.series[si][1]].alias; }).join(", ") : "";
+      html.push('<div class="row' + (have && have === ss.length ? " in" : "") + '" data-r="' + r + '">' +
+        '<input type="checkbox"' + (have === ss.length && have ? " checked" : "") + '>' +
+        '<span class="lab">' + esc(D.keys[k].l) + '</span>' + (ms ? '<span class="ms">' + esc(ms) + "</span>" : "") + "</div>");
+    }
+    if (end < shown.length) html.push('<div class="row" data-more="1"><span class="lab muted">Show ' +
+      Math.min(LIST_PAGE, shown.length - end) + " more of " + (shown.length - end) + " …</span></div>");
+    list.innerHTML = html.join("");
+    document.getElementById("nshown").textContent = shown.length + " curve(s) listed";
+    document.getElementById("target").textContent = p ? p.title : "(no plot - press + New plot)";
+  }
+  document.getElementById("list").addEventListener("click", function (ev) {
+    var row = ev.target.closest(".row"); if (!row) return;
+    if (row.dataset.more) { listFrom += LIST_PAGE; var keep = listFrom; drawList(); listFrom = keep; return; }
+    var r = +row.dataset.r, p = activePane();
+    if (!p) return;
+    if (ev.shiftKey && lastClick >= 0) {
+      var a = Math.min(lastClick, r), b = Math.max(lastClick, r), ks = [];
+      for (var i = a; i <= b; i++) ks.push(shown[i]);
+      addKeys(p, ks);
+    } else {
+      toggleKey(p, shown[r]);
+    }
+    lastClick = r;
+    changed(p);
+  });
+  function addKeys(p, ks) {
+    var ids = {}; p.items.forEach(function (t) { ids[t.id] = 1; });
+    ks.forEach(function (k) { keySeries(k).forEach(function (si) {
+      if (!ids[SID[si]]) { p.items.push({ id: SID[si] }); ids[SID[si]] = 1; } }); });
+  }
+  function removeKeys(p, ks) {
+    var drop = {}; ks.forEach(function (k) { keySeries(k).forEach(function (si) { drop[SID[si]] = 1; }); });
+    p.items = p.items.filter(function (t) { return !drop[t.id]; });
+  }
+  function toggleKey(p, k) { if (inPane(p, k)) removeKeys(p, [k]); else addKeys(p, [k]); }
+  document.getElementById("addshown").addEventListener("click", function () {
+    var p = activePane(); if (!p) return;
+    if (shown.length > 300 && !confirm("Add " + shown.length + " curves to one plot?")) return;
+    addKeys(p, shown); changed(p);
+  });
+  document.getElementById("remshown").addEventListener("click", function () {
+    var p = activePane(); if (!p) return; removeKeys(p, shown); changed(p);
+  });
+  var qTimer = null;
+  document.getElementById("q").addEventListener("input", function () {
+    clearTimeout(qTimer); qTimer = setTimeout(function () { listFrom = 0; lastClick = -1; drawList(); }, 150);
+  });
+
+  // ---------------------------------------------------------------- plot windows
+  var main = document.getElementById("panes");
+  var cards = {};
+  var css = function (v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); };
+
+  function style(p, t, order) {
+    var s = D.series[BYID[t.id]];
+    return { color: t.color || PALETTE[order % PALETTE.length], width: t.width || 1.5,
+             dash: t.dash || DASHES[s[1] % DASHES.length] };
+  }
+  function keyOrder(p) {  // colour = position of the curve (not the model) in the window
+    var order = {}, n = 0;
+    p.items.forEach(function (t) { var k = D.series[BYID[t.id]][0]; if (!(k in order)) order[k] = n++; });
+    return order;
+  }
+  function traceName(si) {
+    var s = D.series[si];
+    return D.keys[s[0]].l + (D.models.length > 1 ? "  [" + D.models[s[1]].alias + "]" : "");
+  }
+  function buildCard(p) {
+    var card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML =
+      '<div class="cx-head"><input type="text" class="cx-ttl" title="Plot title">' +
+      '<span class="muted">Y</span><input type="number" class="cx-ymin" placeholder="min" step="any">' +
+      '<input type="number" class="cx-ymax" placeholder="max" step="any">' +
+      '<button class="cx-dup" title="Copy this plot">Copy</button><button class="cx-clr" title="Remove every curve">Clear</button>' +
+      '<button class="cx-x cx-del" title="Delete this plot">×</button></div>' +
+      '<div class="cx-plot"></div><details class="cx-tl"><summary></summary><div class="cx-traces"></div></details>';
+    var q = function (s) { return card.querySelector(s); };
+    q(".cx-ttl").value = p.title;
+    q(".cx-ymin").value = p.ymin; q(".cx-ymax").value = p.ymax;
+    card.addEventListener("mousedown", function () { setActive(p.id); }, true);
+    q(".cx-ttl").addEventListener("input", function () { p.title = q(".cx-ttl").value; drawList(); render(p); save(); });
+    q(".cx-ymin").addEventListener("change", function () { p.ymin = q(".cx-ymin").value; render(p); save(); });
+    q(".cx-ymax").addEventListener("change", function () { p.ymax = q(".cx-ymax").value; render(p); save(); });
+    q(".cx-clr").addEventListener("click", function () {
+      if (p.items.length && !confirm("Remove every curve from '" + p.title + "'?")) return;
+      p.items = []; changed(p); });
+    q(".cx-del").addEventListener("click", function () {
+      if (p.items.length && !confirm("Delete the plot '" + p.title + "'?")) return;
+      var i = S.panes.indexOf(p); S.panes.splice(i, 1);
+      var el = cards[p.id]; Plotly.purge(el.querySelector(".cx-plot")); el.remove(); delete cards[p.id];
+      if (active === p.id) active = S.panes.length ? S.panes[Math.max(0, i - 1)].id : null;
+      layoutCards(); drawList(); save(); });
+    q(".cx-dup").addEventListener("click", function () {
+      var c = pane(p.title + " (copy)"); c.ymin = p.ymin; c.ymax = p.ymax;
+      c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
+      S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setActive(c.id); layoutCards(); save(); });
+    var tl = q(".cx-traces");
+    tl.addEventListener("input", function (ev) {
+      var row = ev.target.closest(".cx-tr"); if (!row) return;
+      var t = p.items[+row.dataset.i], el = ev.target;
+      if (el.type === "color") t.color = el.value;
+      else if (el.classList.contains("cx-w")) t.width = +el.value;
+      else if (el.classList.contains("cx-d")) t.dash = el.value;
+      render(p, true); save();
+    });
+    tl.addEventListener("click", function (ev) {
+      var row = ev.target.closest(".cx-tr"); if (!row) return;
+      var t = p.items[+row.dataset.i];
+      if (ev.target.classList.contains("cx-rm")) { p.items.splice(+row.dataset.i, 1); changed(p); }
+      else if (ev.target.classList.contains("cx-eye")) { t.hidden = !t.hidden; render(p); save(); }
+      else if (ev.target.classList.contains("cx-rs")) { delete t.color; delete t.width; delete t.dash; render(p); save(); }
+    });
+    q(".cx-tl").open = p.items.length <= 12;
+    return card;
+  }
+  function traceRows(p) {
+    var order = keyOrder(p);
+    return p.items.map(function (t, i) {
+      var si = BYID[t.id], st = style(p, t, order[D.series[si][0]]);
+      var w = WIDTHS.map(function (x) { return "<option" + (x === st.width ? " selected" : "") + ">" + x + "</option>"; }).join("");
+      var d = DASHES.map(function (x) { return "<option" + (x === st.dash ? " selected" : "") + ">" + x + "</option>"; }).join("");
+      return '<div class="cx-tr' + (t.hidden ? " cx-hid" : "") + '" data-i="' + i + '">' +
+        '<input type="color" value="' + st.color + '" title="Colour">' +
+        '<select class="cx-w" title="Width">' + w + '</select><select class="cx-d" title="Line style">' + d + "</select>" +
+        '<span class="cx-nm" title="' + esc(traceName(si)) + '">' + esc(traceName(si)) + "</span>" +
+        '<button class="cx-x cx-eye" title="Show / hide">' + (t.hidden ? "◌" : "●") + "</button>" +
+        '<button class="cx-x cx-rs" title="Back to the theme colour / width / style">↺</button>' +
+        '<button class="cx-x cx-rm" title="Remove from this plot">×</button></div>';
+    }).join("");
+  }
+  function addCard(p) {
+    var card = buildCard(p); cards[p.id] = card; observer.observe(card.querySelector(".cx-plot"));
+  }
+  function layoutCards() {
+    S.panes.forEach(function (p) { main.appendChild(cards[p.id]); });
+    Object.keys(cards).forEach(function (id) { cards[id].classList.toggle("active", +id === active); });
+  }
+  function setActive(id) {
+    if (active === id) return;
+    active = id; lastClick = -1;
+    Object.keys(cards).forEach(function (k) { cards[k].classList.toggle("active", +k === active); });
+    drawList();
+  }
+
+  var visible = {};
+  var observer = new IntersectionObserver(function (es) {
+    es.forEach(function (e) {
+      var card = e.target.closest(".card"), p = null;
+      for (var i = 0; i < S.panes.length; i++) if (cards[S.panes[i].id] === card) p = S.panes[i];
+      if (!p) return;
+      if (e.isIntersecting) { visible[p.id] = true; render(p); }
+      else { visible[p.id] = false; if (e.target.dataset.drawn) { Plotly.purge(e.target); delete e.target.dataset.drawn; } }
+    });
+  }, { rootMargin: "600px" });
+
+  function render(p, keepRows) {
+    var card = cards[p.id]; if (!card) return;
+    var q = function (s) { return card.querySelector(s); };
+    q("summary").textContent = "Traces (" + p.items.length + ") - colour, width, style";
+    if (!keepRows) q(".cx-traces").innerHTML = traceRows(p);
+    if (!visible[p.id]) return;
+    var el = q(".cx-plot");
+    if (!p.items.length) {
+      if (el.dataset.drawn) { Plotly.purge(el); delete el.dataset.drawn; }
+      el.innerHTML = '<div class="cx-empty">Empty plot.<br>Click it to make it the target, then click curves in the list on the left.</div>';
+      return;
+    }
+    if (!el.dataset.drawn) el.innerHTML = "";
+    var order = keyOrder(p), marks = {}, traces = [];
+    p.items.forEach(function (t) {
+      var si = BYID[t.id], s = D.series[si], st = style(p, t, order[s[0]]);
+      if (!t.hidden && D.keys[s[0]].n) marks[D.keys[s[0]].n] = 1;
+      traces.push({ x: xs(s[2]), y: ys(si), type: "scatter", mode: "lines", name: traceName(si),
+        visible: t.hidden ? "legendonly" : true, line: { color: st.color, width: st.width, dash: st.dash },
+        hovertemplate: "%{x:.4g}, %{y:.2f}<extra>" + esc(traceName(si)) + "</extra>" });
+    });
+    var ink = css("--ink"), grid = css("--grid");
+    var y = { title: { text: D.ylabel }, gridcolor: grid, zerolinecolor: grid };
+    var lo = p.ymin === "" ? null : +p.ymin, hi = p.ymax === "" ? null : +p.ymax;
+    if (lo !== null && hi !== null) { y.range = [lo, hi]; y.autorange = false; }
+    else if (lo !== null) { y.autorange = true; y.autorangeoptions = { minallowed: lo }; }
+    else if (hi !== null) { y.autorange = true; y.autorangeoptions = { maxallowed: hi }; }
+    else { y.autorange = true; }
+    var shapes = S.markers ? Object.keys(marks).map(function (x) {
+      return { type: "line", xref: "x", yref: "paper", x0: +x, x1: +x, y0: 0, y1: 1,
+               line: { color: css("--muted"), width: 1, dash: "dot" } }; }) : [];
+    var layout = { title: { text: esc(p.title), font: { size: 13 } }, margin: { l: 56, r: 12, t: 34, b: 42 },
+      paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: ink, size: 11 },
+      xaxis: { title: { text: D.xlabel }, gridcolor: grid, zerolinecolor: grid }, yaxis: y,
+      showlegend: S.legend === "on" || (S.legend === "auto" && traces.length <= 12),
+      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes, uirevision: p.id };
+    Plotly.react(el, traces, layout, { responsive: true, displaylogo: false });
+    el.dataset.drawn = 1;
+  }
+  function changed(p) { render(p); drawList(); save(); }
+
+  // ---------------------------------------------------------------- toolbar
+  function applyView() {
+    main.style.setProperty("--cols", S.cols);
+    document.documentElement.style.setProperty("--h", S.h + "px");
+    document.getElementById("cols").value = String(S.cols);
+    document.getElementById("height").value = String(S.h);
+    document.getElementById("markers").checked = S.markers;
+    document.getElementById("legend").value = S.legend;
+    document.getElementById("theme").value = S.theme;
+    if (S.theme) document.documentElement.setAttribute("data-theme", S.theme);
+    else document.documentElement.removeAttribute("data-theme");
+    document.getElementById("wrap").classList.toggle("noside", !S.side);
+  }
+  function redrawAll() { S.panes.forEach(function (p) { render(p); }); }
+  document.getElementById("newpane").addEventListener("click", function () {
+    var p = pane("Plot " + (S.panes.length + 1)); S.panes.push(p); addCard(p); layoutCards(); setActive(p.id);
+    if (!S.side) { S.side = true; applyView(); }
+    cards[p.id].scrollIntoView({ behavior: "smooth", block: "nearest" }); save();
+  });
+  document.getElementById("toggleside").addEventListener("click", function () {
+    S.side = !S.side; applyView(); setTimeout(redrawAll, 50); save(); });
+  document.getElementById("cols").addEventListener("change", function (e) { S.cols = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
+  document.getElementById("height").addEventListener("change", function (e) { S.h = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
+  document.getElementById("markers").addEventListener("change", function (e) { S.markers = e.target.checked; redrawAll(); save(); });
+  document.getElementById("legend").addEventListener("change", function (e) { S.legend = e.target.value; redrawAll(); save(); });
+  document.getElementById("theme").addEventListener("change", function (e) { S.theme = e.target.value; applyView(); redrawAll(); save(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { if (!S.theme) redrawAll(); });
+
+  function rebuild() {
+    Object.keys(cards).forEach(function (id) { Plotly.purge(cards[id].querySelector(".cx-plot")); cards[id].remove(); });
+    cards = {}; visible = {};
+    if (!S.panes.length) S.panes.push(pane("Plot 1"));
+    active = S.panes[0].id;
+    S.panes.forEach(addCard); applyView(); layoutCards(); drawList(); save();
+  }
+  document.getElementById("savelayout").addEventListener("click", function () {
+    var blob = new Blob([JSON.stringify(toLayout(), null, 1)], { type: "application/json" });
+    var a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = (D.title || "plots").replace(/[^\w.-]+/g, "_") + "_layout.json"; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+  document.getElementById("loadlayout").addEventListener("click", function () { document.getElementById("layoutfile").click(); });
+  document.getElementById("layoutfile").addEventListener("change", function (e) {
+    var f = e.target.files[0]; if (!f) return;
+    f.text().then(function (txt) {
+      var r; try { r = fromLayout(JSON.parse(txt)); } catch (err) { alert("Not a layout file: " + err); return; }
+      S = r.state; rebuild();
+      if (r.missing) alert(r.missing + " trace(s) of the layout are not in this report and were left out.");
+    });
+    e.target.value = "";
+  });
+  document.getElementById("resetlayout").addEventListener("click", function () {
+    if (!confirm("Go back to the plots this report opened with?")) return;
+    S = initial(); rebuild();
+  });
+
+  S.panes.forEach(addCard);
+  applyView(); layoutCards(); drawList();
+  window.chanxtPlots = { state: function () { return S; }, layout: toLayout, active: function () { return active; } };
+})();
+</script>
+</body>
+</html>

@@ -523,73 +523,36 @@ def write_csv(curves: Sequence[TdrCurve], path: str) -> None:
 
 def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",
                settings: Optional[TdrSettings] = None, max_points: int = 4000) -> None:
-    """A self-contained page: all ports overlaid, then one chart per port (models overlaid)."""
-    import json
+    """The plot-builder page (as the S-parameter report): one window per port to start."""
+    from .export import plot_page_data, render_html, series_id
 
-    from .export import WEB
-
-    data = []
+    models: List[str] = []
+    keys: List[dict] = []
+    kidx: Dict[tuple, int] = {}
+    xs, series, panes = [], [], {}
     for c in curves:
+        if c.model not in models:
+            models.append(c.model)
+        kk = (c.port, c.source)
+        if kk not in kidx:
+            kidx[kk] = len(keys)
+            keys.append({"id": f"{c.port}|{c.source}", "l": f"{c.port} ({c.source})",
+                         "g": [c.source], "n": 0})
         step = max(1, len(c.time) // max_points)
-        data.append({"model": c.model, "port": c.port, "src": c.source,
-                     "t": np.round(c.time[::step] * 1e9, 6).tolist(),
-                     "z": np.round(c.ohm[::step], 4).tolist()})
-    info = ""
+        xs.append(c.time[::step] * 1e9)
+        series.append((kidx[kk], models.index(c.model), len(xs) - 1, c.ohm[::step]))
+        panes.setdefault(c.port, []).append(series_id(c.model, keys[kidx[kk]]["id"]))
+    meta = ""
     if settings is not None:
-        info = (f"rise {settings.rise_ps:g} ps (10-90 %), other signal ports "
+        meta = (f"rise {settings.rise_ps:g} ps (10-90 %), other signal ports "
                 f"{'open' if settings.others == 'open' else 'at Z0'}, termination ports with "
                 "their loads; one port driven at a time")
-    with open(os.path.join(WEB, "plotly.min.js"), encoding="utf-8") as fh:
-        plotly = fh.read().replace("</script", "<\\/script")
-    page = _TDR_PAGE.replace("__TITLE__", title).replace("__INFO__", info)
-    page = page.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
-    head, tail = page.split("__PLOTLY__")
+    data = plot_page_data(
+        title, xlabel="Time (ns)", ylabel="Impedance (Ω)", facets=["Engine"],
+        models=[{"alias": m, "path": ""} for m in models], xs=xs, keys=keys, series=series,
+        panes=([{"title": "All ports", "items": [i for v in panes.values() for i in v]}]
+               + [{"title": p, "items": items} for p, items in panes.items()])
+        if panes else [{"title": "Plot 1", "items": []}],
+        meta=meta)
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(head + plotly + tail)
-
-
-_TDR_PAGE = """<!doctype html>
-<html><head><meta charset="utf-8"><title>__TITLE__</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-:root{--bg:#fff;--fg:#1d2330;--muted:#5d6677;--line:#e3e6ec}
-@media (prefers-color-scheme: dark){:root{--bg:#15181e;--fg:#e6e9ef;--muted:#9aa3b2;--line:#2b303a}}
-body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
-h1{font-size:18px;margin:0 0 4px} .muted{color:var(--muted)}
-#find{width:260px;max-width:100%;padding:4px 6px;margin:8px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
-.card{border:1px solid var(--line);border-radius:6px;padding:4px;min-height:300px}
-@media (max-width:480px){.grid{grid-template-columns:1fr}}
-</style>
-<script>__PLOTLY__</script></head><body>
-<h1>__TITLE__</h1><div class="muted">__INFO__</div>
-<input id="find" placeholder="filter ports (words, AND)">
-<div id="all" class="card" style="height:440px"></div>
-<div id="grid" class="grid" style="margin-top:12px"></div>
-<script>
-const D=__DATA__;
-const dark=matchMedia('(prefers-color-scheme: dark)').matches;
-const base={margin:{l:56,r:12,t:30,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',
- font:{color:dark?'#e6e9ef':'#1d2330',size:11},xaxis:{title:'time (ns)',gridcolor:dark?'#2b303a':'#e3e6ec'},
- yaxis:{title:'impedance (Ω)',gridcolor:dark?'#2b303a':'#e3e6ec'},legend:{font:{size:10}}};
-const models=[...new Set(D.map(d=>d.model))];
-const dash=['solid','dash','dot','dashdot','longdash'];
-function tr(d,name){return {x:d.t,y:d.z,type:'scattergl',mode:'lines',name:name,
- line:{dash:dash[models.indexOf(d.model)%dash.length],width:1.4}};}
-function draw(){
- const words=document.getElementById('find').value.toLowerCase().split(/\\s+/).filter(Boolean);
- const sel=D.filter(d=>words.every(w=>(d.port+' '+d.model).toLowerCase().includes(w)));
- Plotly.react('all',sel.map(d=>tr(d,models.length>1?d.port+' · '+d.model:d.port)),
-   Object.assign({},base,{title:{text:'all ports',font:{size:12}}}),{responsive:true});
- const g=document.getElementById('grid'); g.innerHTML='';
- const ports=[...new Set(sel.map(d=>d.port))];
- const io=new IntersectionObserver(es=>es.forEach(e=>{const el=e.target;
-  if(e.isIntersecting&&!el.dataset.on){el.dataset.on=1;
-   Plotly.newPlot(el,sel.filter(d=>d.port===el.dataset.port).map(d=>tr(d,d.model+' ('+d.src+')')),
-   Object.assign({},base,{title:{text:el.dataset.port,font:{size:12}}}),{responsive:true});}
-  else if(!e.isIntersecting&&el.dataset.on){Plotly.purge(el);delete el.dataset.on;}}),{rootMargin:'400px'});
- ports.forEach(p=>{const el=document.createElement('div');el.className='card';el.dataset.port=p;g.appendChild(el);io.observe(el);});
-}
-document.getElementById('find').addEventListener('input',draw);draw();
-</script></body></html>
-"""
+        fh.write(render_html(data))

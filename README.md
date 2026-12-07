@@ -127,13 +127,23 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 **5 · Output**
 
-* **HTML 리포트**(파일 하나로 공유 가능)
-  * *Separate graphs per*: 지표 / 모델 / victim / 위치 중 체크한 차원으로 그래프를 나누고, 나머지는 겹쳐 그립니다.
-  * 같은 곡선은 같은 색이고, **모델은 선 스타일**(실선, 점선 …)로 구분합니다.
-  * 페이지 안 검색창: 단어 AND 검색, 또는 `/정규식/`.
-  * 모델과 지표 on/off, 열 수 / 높이, Nyquist 표시선을 조정할 수 있습니다.
-  * 범례를 클릭하면 같은 곡선의 모든 모델이 함께 숨겨집니다.
-  * 화면 밖 그래프는 그리지 않아서 그래프가 많아도 무겁지 않습니다.
+* **HTML 리포트** - 파일 하나로 공유할 수 있는 **플롯 빌더**입니다.
+  * 기본으로 **모든 곡선**(모든 모델의 IL/RL/PSXT/PSNEXT/PSFEXT/XT)이 페이지에 들어갑니다.
+    4번 탭 선택은 처음 열 때의 그래프 창으로만 쓰입니다(*Plots to open with*에서 체크한 차원별로 창 하나).
+    *Put every curve in the page*를 끄면 선택한 곡선만 넣어 파일이 작아집니다.
+  * **+ New plot**으로 빈 그래프 창을 만들고, 창을 클릭해 대상으로 고른 뒤(파란 테두리, 왼쪽 위 *Adding to*),
+    왼쪽 곡선 목록에서 곡선을 클릭하면 넣고, 다시 클릭하면 뺍니다. Shift-클릭은 마지막 클릭부터 범위 전체를 넣습니다.
+  * 목록은 검색(단어 AND, `/정규식/`)과 Scenario / Metric / Observed at / Models 칩으로 좁히고,
+    *Add listed* / *Remove listed*로 보이는 곡선을 한꺼번에 넣거나 뺍니다.
+  * 색은 기본 테마로 정해집니다: 창 안에서 곡선 순서대로 같은 팔레트(파랑, 빨강, 초록, 주황 …), **모델은 선 스타일**(실선, 점선 …).
+  * 창 아래 *Traces* 목록에서 곡선마다 **색 / 굵기 / 선 스타일**을 바꾸고, 숨기고(●), 테마 값으로 되돌리고(↺), 뺄(×) 수 있습니다.
+    이 목록은 범례 역할도 합니다. 그래프 안 범례는 *Legend: Auto*일 때 곡선 12개 이하인 창에만 나옵니다.
+  * 창마다 제목, Y 최소/최대, *Copy*(창 복제), *Clear*, ×(창 삭제)가 있습니다. 열 수 / 높이 / Nyquist 표시선 / 라이트·다크 테마도 바꿀 수 있습니다.
+  * 만든 창과 스타일은 브라우저에 자동 저장되어 같은 파일을 다시 열면 그대로입니다.
+    *Layout → Save*로 JSON을 받아 두면 다른 리포트(예: revC 모델로 다시 만든 리포트)에서 *Load*로 같은 구성을 불러옵니다.
+    곡선은 이름(모델 + 시나리오/지표/위치/victim/aggressor)으로 찾으므로 없는 곡선만 빠집니다. *Reset*은 처음 구성으로 돌아갑니다.
+  * 화면 밖 그래프는 그리지 않아 창이 많아도 무겁지 않습니다. 곡선 값은 0.01 dB 단위로 압축해 넣습니다.
+  * TDR 리포트(6번 탭 *Save HTML...*)도 같은 페이지입니다(처음 창: 전체 포트 + 포트별).
 * **값 추출**: 주파수를 여러 개 입력(`2.67, 5.33, 800MHz`)하고 *각 곡선의 Nyquist* 열을 넣을 수 있습니다.
   데이터 사이 값은 dB 곡선을 선형 보간하고, 범위 밖은 빈칸입니다. CSV는 Excel에서 바로 열립니다(UTF-8 BOM).
 
@@ -185,7 +195,8 @@ IN/OUT이 아닌 포트(Quiet net, multi-drop의 idle drop)는 계산에서 정�
 
 ```bash
 python -m chanxt.cli project.json --preset "DQ WRITE" --list
-python -m chanxt.cli project.json --html out.html --split metric,model
+python -m chanxt.cli project.json --html out.html --split metric,model   # 모든 곡선 + 선택을 처음 창으로
+python -m chanxt.cli project.json --html small.html --html-selected-only    # 선택한 곡선만
 python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
 ```
@@ -213,7 +224,7 @@ chanxt/
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
   workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
   cli.py          GUI 없는 실행
-  web/            report_template.html, plotly.min.js (v2.35.3, MIT)
+  web/            plot_template.html (플롯 빌더), plotly.min.js (v2.35.3, MIT)
   gui/            qtcompat.py (sparabbs와 동일), widgets.py, app.py
 tests/
   make_fixtures.py  RLC 래더 + 결합 C로 만든 LP5X 유사 채널, multi-drop 채널

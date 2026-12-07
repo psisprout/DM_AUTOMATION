@@ -28,7 +28,10 @@ def main(argv=None) -> int:
                     "(default: the project's last selection, else a basic view)")
     ap.add_argument("--split", help="split panels by: comma list of "
                     + ", ".join(export.SPLIT_DIMS))
-    ap.add_argument("--html", help="write the plot report here")
+    ap.add_argument("--html", help="write the plot report here (every curve; the selection "
+                    "opens as plots)")
+    ap.add_argument("--html-selected-only", action="store_true",
+                    help="put only the selected curves in the HTML (a smaller file)")
     ap.add_argument("--csv", help="write values at frequencies here")
     ap.add_argument("--freqs", help="frequencies for --csv, e.g. '2.67, 5.33 GHz'")
     ap.add_argument("--no-nyquist", action="store_true", help="omit the Nyquist column")
@@ -83,7 +86,8 @@ def main(argv=None) -> int:
         print(f"error: unknown split {bad}; use {', '.join(export.SPLIT_DIMS)}", file=sys.stderr)
         return 2
     if args.html:
-        export.write_html(args.html, analysis, keys, models, [d for d in split if d])
+        export.write_html(args.html, analysis, keys, models, [d for d in split if d],
+                          include_all=not args.html_selected_only)
         print(f"wrote {args.html}")
     if args.csv:
         try:
