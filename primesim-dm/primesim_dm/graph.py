@@ -2391,14 +2391,37 @@ EDITOR_JS = r"""
     }, null, 2) + '\n';
   }
 
-  document.getElementById('save').onclick = function () {
-    var blob = new Blob([layoutJSON()], { type: 'application/json' });
+  // Save a text file.  Where the browser lets a page pick the place
+  // (Chrome, Edge) a save dialog opens; elsewhere it is a download - with
+  // the text inside the link itself, not a blob URL: a blob revoked while
+  // a "where to save?" dialog is still open (Firefox) leaves an empty file.
+  function saveText(name, text, done) {
+    if (window.showSaveFilePicker) {
+      window.showSaveFilePicker({ suggestedName: name, types: [{
+          description: 'JSON', accept: { 'application/json': ['.json'] } }] })
+        .then(function (h) { return h.createWritable(); })
+        .then(function (w) {
+          return w.write(text).then(function () { return w.close(); }); })
+        .then(function () { if (done) done(); }, function (err) {
+          if (err && err.name === 'AbortError') return;   // cancelled
+          download(name, text, done);
+        });
+      return;
+    }
+    download(name, text, done);
+  }
+  function download(name, text, done) {
     var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (D.name || 'deck') + '.layout.json';
+    a.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(text);
+    a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-    changed = false; select(cur);
+    if (done) done();
+  }
+  window.__saveText = saveText;
+
+  document.getElementById('save').onclick = function () {
+    saveText((D.name || 'deck') + '.layout.json', layoutJSON(), function () {
+      changed = false; select(cur); });
   };
 
   document.getElementById('copy').onclick = function () {
@@ -2517,12 +2540,8 @@ EDITOR_JS = r"""
     var text = portsJSON(), got = JSON.parse(text);
     if (!got['in'].length && !got.out.length) {
       alert('no net is marked IN or OUT yet'); return; }
-    var blob = new Blob([text], { type: 'application/json' });
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (D.name || 'deck') + '.pick.json';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    saveText((D.name || 'deck') + '.pick.json', text, function () {
+      document.getElementById('portinfo').textContent += ' - saved'; });
   };
   function applyPorts(text, where) {
     var got;
@@ -2625,7 +2644,7 @@ def render_html(g, title="deck connectivity", header=(), layout=None):
     <button id="pnone" title="no port on the selected nets">no port</button>
     <button id="pdrop" title="leave the selected instances out of the new deck altogether (a power model tied in, ...)">drop</button>
     <button id="pkeep" title="put the selected instances back into the new deck">keep</button>
-    <button id="psave" title="save the IN / OUT nets and the dropped instances for: primesim-dm ports deck.sp --from deck.pick.json">save pick.json</button>
+    <button id="psave" title="save the IN / OUT nets and the dropped instances for: primesim-dm ports deck.sp --from deck.pick.json (Chrome / Edge ask where; Firefox: Settings, Downloads, Always ask where to save files)">save pick.json</button>
     <button id="pload" title="read a pick.json back onto this page">load pick\u2026</button>
     <input id="ploadfile" type="file" accept=".json,application/json" hidden>
   </span>

@@ -535,6 +535,7 @@ primesim-dm ports /proj/sim/deck.sp --from deck.pick.json
 
 - `port IN` / `port OUT`: 고른 net(묶인 bus 면 그 안의 net 전부)에 port. 초록 = IN, 주황 = OUT
 - `drop`: 고른 인스턴스(전원 모델 등)를 새 덱에서 **아예 뺌**(주석 처리). 바깥을 찾을 때도 없는 것으로 봄. `hide` 는 그림에서만 숨기는 것이라 다름
+- `save pick.json`: Chrome/Edge 는 저장 위치를 고르는 창이 뜸. Firefox 는 다운로드로 저장되니, 위치를 고르려면 설정 → 다운로드 → "파일 저장 위치를 항상 묻기"
 - `load pick…` 으로 저장한 선택을 다시 불러옴. `--from` 에 `--in`/`--out`/`--drop NAME` 을 더 붙일 수 있음. `--gui --from` 이면 창에 불러옴
 
 ```bash
