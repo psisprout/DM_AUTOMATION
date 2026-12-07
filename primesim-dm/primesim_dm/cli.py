@@ -14,6 +14,7 @@ import sys
 from . import check as check_mod
 from . import deck as deck_mod
 from . import graph as graph_mod
+from . import ports as ports_mod
 from . import stages as stages_mod
 from . import termgui as termgui_mod
 
@@ -298,6 +299,63 @@ def cmd_graph(args):
     return 0
 
 
+def cmd_ports(args):
+    dk = _read_deck(args)
+    if not dk.files:
+        return _err("could not read any of: %s" % ", ".join(args.deck))
+    rails = list(graph_mod.DEFAULT_RAILS) + (args.rail or [])
+    src = os.path.abspath(args.deck[0])
+    out = os.path.abspath(args.output) if args.output else \
+        os.path.splitext(src)[0] + ".fd.sp"
+    sweep = dict(fstart=args.fstart, fstop=args.fstop, points=args.points,
+                 z0=args.z0)
+
+    if args.gui:
+        try:
+            from . import portsqt
+        except ImportError as exc:
+            return _err("%s" % exc)
+        return portsqt.run(dk, out, rails=rails, sweep=sweep,
+                           overwrite=args.overwrite)
+
+    cands = ports_mod.candidates(dk, rails=rails)
+    if args.list or not args.pick:
+        if not cands:
+            print("no instance here leaves a signal net behind for a port")
+            return 0
+        print("instances a port can replace (* = IO block at an end of the "
+              "chain):")
+        for c in cands:
+            print("  %s %-24s %-14s %s" % ("*" if c["end"] else " ", c["name"],
+                                          c["subckt"], ", ".join(c["nets"])))
+        if not args.list:
+            print("\npick them with --pick REGEX (repeatable), or --gui")
+        return 0
+
+    rxs = [re.compile(p_, re.I) for p_ in args.pick]
+    names = [c["name"] for c in cands
+             if any(rx.search(c["name"]) for rx in rxs)]
+    if not names:
+        return _err("--pick %s matches no instance that leaves a port; "
+                    "--list shows them" % " ".join(args.pick))
+    if os.path.exists(out) and not args.overwrite:
+        return _err("%s exists - pass --overwrite to replace it" % out)
+    try:
+        pl = ports_mod.plan(dk, names, rails)
+        text = ports_mod.write(dk, pl, out, **sweep)
+    except ports_mod.PortsError as exc:
+        return _err(str(exc))
+    parent = os.path.dirname(out)
+    if parent and not os.path.isdir(parent):
+        return _err("folder %s does not exist" % parent)
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    print("wrote %s  (%d port(s), %d instance(s) taken out)"
+          % (out, len(pl.ports), len(pl.removed)))
+    print(ports_mod.ports_table(pl))
+    return 0
+
+
 # ---------------------------------------------------------------- main
 def build_parser():
     p = argparse.ArgumentParser(
@@ -409,6 +467,44 @@ def build_parser():
     s.add_argument("--force", action="store_true",
                    help="proceed even though includes are missing")
     s.set_defaults(func=cmd_terminate)
+
+    s = sub.add_parser("ports",
+                       help="copy the deck for a frequency-domain run: take "
+                            "out the picked IO models and put a port where "
+                            "each one met the channel")
+    s.add_argument("deck", nargs="+")
+    s.add_argument("-o", "--output", metavar="FILE",
+                   help="where the copy goes (default <deck>.fd.sp next to "
+                        "the deck)")
+    s.add_argument("--pick", action="append", metavar="REGEX",
+                   help="instances to take out (instance name, repeatable). "
+                        "Without it, the instances that can be are listed")
+    s.add_argument("--list", action="store_true",
+                   help="list the instances a port can replace and stop")
+    s.add_argument("--gui", action="store_true",
+                   help="pick them in a window (needs PyQt5/6 or PySide2/6)")
+    s.add_argument("--fstart", default=ports_mod.DEFAULTS["fstart"],
+                   help="sweep start (default 1meg)")
+    s.add_argument("--fstop", default=ports_mod.DEFAULTS["fstop"],
+                   help="sweep stop (default 20g)")
+    s.add_argument("--points", type=int, default=ports_mod.DEFAULTS["points"],
+                   help="points per decade (default 100)")
+    s.add_argument("--z0", default=ports_mod.DEFAULTS["z0"],
+                   help="port reference impedance (default 50)")
+    s.add_argument("--overwrite", action="store_true",
+                   help="replace the output if it is there")
+    s.add_argument("--rail", action="append", metavar="REGEX",
+                   help="more supply net names that never get a port")
+    s.add_argument("--no-includes", action="store_true")
+    s.add_argument("--search-dir", action="append")
+    s.add_argument("--opaque", action="append", metavar="REGEX")
+    s.add_argument("--no-default-opaque", action="store_true")
+    s.add_argument("--skip", action="append", metavar="REGEX")
+    s.add_argument("--max-depth", type=int, metavar="N")
+    s.add_argument("--profile", choices=sorted(deck_mod.PROFILES),
+                   default=deck_mod.DEFAULT_PROFILE,
+                   help="which element types to read (see lint --help)")
+    s.set_defaults(func=cmd_ports)
 
     s = sub.add_parser("graph",
                        help="draw the connectivity that lint reads as an "

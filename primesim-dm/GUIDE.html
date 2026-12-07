@@ -55,12 +55,12 @@ margin-bottom:8px;border-bottom:1px solid var(--line)}}
 </head>
 <body>
 <div class="wrap">
-<nav><a class="l2" href="#1-lint-si">1. lint --si</a><a class="l2" href="#2-graph">2. graph</a><a class="l2" href="#3-terminate">3. terminate</a><a class="l1" href="#부록">부록</a></nav>
+<nav><a class="l2" href="#1-lint-si">1. lint --si</a><a class="l2" href="#2-graph">2. graph</a><a class="l2" href="#3-terminate">3. terminate</a><a class="l2" href="#4-ports-주파수-영역">4. ports (주파수 영역)</a><a class="l1" href="#부록">부록</a></nav>
 <main>
 <h1>primesim-dm 사용 가이드</h1>
 <p>PrimeSim 덱의 연결을 확인하는 도구입니다. 덱은 수정하지 않습니다. <strong><code>primesim-dm</code> 폴더에서</strong> 실행하고, 덱은 <strong>절대 경로</strong>로 줍니다.</p>
 <pre><code>cd /proj/tools/primesim-dm</code></pre>
-<div class="tbl"><table><thead><tr><th>명령</th><th>하는 일</th></tr></thead><tbody><tr><td><code>lint --si</code></td><td>소자 수가 2개가 아닌 노드 찾기</td></tr><tr><td><code>graph</code></td><td>연결 그림 (단계 순서로 배치)</td></tr><tr><td><code>terminate</code></td><td>열린 노드에 종단 파일 만들기</td></tr></tbody></table></div>
+<div class="tbl"><table><thead><tr><th>명령</th><th>하는 일</th></tr></thead><tbody><tr><td><code>lint --si</code></td><td>소자 수가 2개가 아닌 노드 찾기</td></tr><tr><td><code>graph</code></td><td>연결 그림 (단계 순서로 배치)</td></tr><tr><td><code>terminate</code></td><td>열린 노드에 종단 파일 만들기</td></tr><tr><td><code>ports</code></td><td>IO 모델을 port로 바꾼 주파수 영역 덱</td></tr></tbody></table></div>
 <hr>
 <h2 id="1-lint-si">1. lint --si</h2>
 <pre><code>primesim-dm lint /proj/sim/lpddr.sp --si -o report.txt</code></pre>
@@ -76,6 +76,11 @@ margin-bottom:8px;border-bottom:1px solid var(--line)}}
 <p><strong>골라서 달기 (창)</strong></p>
 <pre><code>primesim-dm terminate /proj/sim/lpddr.sp --gui</code></pre>
 <p>Ctrl/Shift 클릭이나 검색으로 노드 선택 → C / R / V와 값 지정 → <code>Apply</code> → <code>Save .inc</code></p>
+<h2 id="4-ports-주파수-영역">4. ports (주파수 영역)</h2>
+<pre><code>primesim-dm ports /proj/sim/lpddr.sp --gui</code></pre>
+<p>고른 lane의 IO 모델을 떼고 그 자리에 port를 단 사본 <code>lpddr.fd.sp</code>를 만듭니다. 원본은 그대로입니다.</p>
+<ol><li>인스턴스를 골라 <code>Take out selected</code></li><li>위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)</li><li><code>Save deck</code> → PrimeSim으로 돌리면 Touchstone(<code>.sNp</code>) 생성</li></ol>
+<p>창 없이: <code>--pick &#x27;^x_drv_ca0$&#x27; --pick &#x27;^x_rcv_ca0$&#x27;</code>, 범위는 <code>--fstart 10meg --fstop 40g</code></p>
 <hr>
 <h1 class="part" id="부록">부록</h1>
 <div class="tbl"><table><thead><tr><th>상황</th><th>해결</th></tr></thead><tbody><tr><td>전원 노드가 lint에 잡힘</td><td><code>--keep-net &#x27;^vdd&#x27;</code></td></tr><tr><td><code>missing-include</code></td><td><code>--search-dir /proj/models</code></td></tr><tr><td>그래프 단계가 이상함</td><td><code>--analyze --explain &#x27;^블록이름$&#x27;</code> 결과 확인</td></tr><tr><td>예전 그래프 배치</td><td><code>--old-layout</code></td></tr><tr><td>Qt가 없어 창이 안 뜸</td><td><code>--gui html -o term.html</code> 후 브라우저로 열기</td></tr></tbody></table></div>

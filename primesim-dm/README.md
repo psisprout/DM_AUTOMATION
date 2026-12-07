@@ -28,7 +28,7 @@
 
 ```bash
 cd primesim-dm
-python3 -m unittest discover -s tests     # 285개 테스트, 전부 통과해야 정상
+python3 -m unittest discover -s tests     # 297개 테스트, 전부 통과해야 정상
                                           # (Qt 가 없으면 창 테스트 7개는 skip,
                                           #  있으면 QT_QPA_PLATFORM=offscreen 으로 실행)
 python3 -m primesim_dm lint --help
@@ -518,6 +518,54 @@ primesim-dm terminate /proj/sim/deck.sp --gui html -o term.html
 
 **읽지 못한 include가 있으면 거부합니다.** 그 파일 안의 소자가 빠져서 뜬 것처럼 보이는
 net까지 터미네이션하면 진짜 문제를 덮어버리기 때문입니다. `--force` 로 넘길 수는 있습니다.
+
+## `ports` — 주파수 영역 덱 만들기 (S-parameter)
+
+고른 lane 의 IO 모델(`x_drv_*`, `x_rcv_*` 등)을 떼고, 그 자리에 port 를 단 **덱 사본**을 만듭니다.
+원본 덱은 건드리지 않습니다.
+
+```bash
+primesim-dm ports /proj/sim/deck.sp                                    # 뗄 수 있는 인스턴스 목록
+primesim-dm ports /proj/sim/deck.sp --pick '^x_drv_ca[01]$' --pick '^x_rcv_ca[01]$'
+primesim-dm ports /proj/sim/deck.sp --gui                              # 창에서 고르기
+```
+
+결과는 덱 옆 `<덱>.fd.sp` (`-o` 로 변경, 있으면 `--overwrite` 필요):
+
+```spice
+*fd* v_ca0 in_ca0 0 PWL(0 0 1n 1.1)                       <- 떼어낸 줄은 *fd* 로 주석
+*fd* x_drv_ca0 in_ca0 die_ca0 padep padip padeg drv_ca
+*fd* .tran 1p 10n
+...
+.option post=2
+P1 die_ca0 0 port=1 z0=50 dc=0 ac=0   $ x_drv_ca0 port 1
+P2 mdie_ca0 0 port=2 z0=50 dc=0 ac=0   $ x_rcv_ca0 port 0
+.ac dec 100 1meg 20g
+.lin sparcalc=1 format=touchstone filename='deck_fd'
+.end
+```
+
+| 규칙 | |
+|---|---|
+| port 위치 | 뗀 인스턴스의 **신호 net** 중 채널 쪽(다른 블록이 아직 붙어 있는 net)에만. 전원·bias·드라이버 전원(`--analyze --explain` 과 같은 판단)에는 안 닮 |
+| 같이 떼는 것 | 그 인스턴스에만 붙어 있던 PWL/PULSE 등 자극원. `.tran` 도 주석 처리 |
+| 차동 | p/n 각각 single-ended port |
+| 기준 | 전부 접지(`0`) |
+| port 번호 | 덱 순서 → 핀 순서 (보통 드라이버 쪽이 앞 번호, 리시버 쪽이 뒷 번호) |
+| include | 사본을 다른 폴더에 쓰면 상대 경로 include 를 절대 경로로 바꿈 |
+| 제한 | 떼려는 인스턴스가 top 덱 파일에 있어야 함 (include 파일 안이면 거부) |
+
+| 옵션 | 기본 | |
+|---|---|---|
+| `--fstart` / `--fstop` | `1meg` / `20g` | 스윕 범위 |
+| `--points` | `100` | decade 당 점 수 |
+| `--z0` | `50` | port 임피던스 |
+
+`.lin` 줄은 S-parameter/BBS 변환 비교 도구에서 PrimeSim 으로 확인한 표기 그대로입니다 (따옴표 포함).
+
+**창 (`--gui`)**: 인스턴스마다 port 가 될 net 이 아래에 나옵니다. 기본은 양 끝 IO 블록만 보이게
+(`IO blocks at the ends only`). 클릭·Ctrl·Shift·검색으로 고르고 `Take out selected`, 스윕 값은 위 칸에서,
+오른쪽에 port 표와 덱 끝부분 미리보기, `Save deck` 으로 저장. 고른 것은 덱마다 기억됩니다.
 
 ## 4. `graph` — 연결성을 그림으로
 
@@ -1018,13 +1066,15 @@ primesim_dm/
   stages.py      graph --analyze: 큰 블록의 단계, 묶음, 레인 모양
   termgui.py     terminate --gui: 열린 노드 목록, .inc 만들기, HTML 화면
   termqt.py      terminate --gui: Qt 창
+  ports.py       ports: IO 모델을 떼고 port 를 단 주파수 영역 덱 사본
+  portsqt.py     ports --gui: Qt 창
   qtcompat.py    PyQt5/6, PySide2/6 중 설치된 것 사용 (chanxt 와 같음)
   references.py  기준 패턴/옵션 파일 경로 ← 여기만 고치면 됩니다
   cli.py         lint / terminate / graph
   tools.py       질문 하나 = 함수 하나 (MCP 도구의 본체)
   tool_cli.py    사내 MCP 의 run_script 가 부르는 스크립트 본체 (JSON 출력)
 mcp/             사내 MCP.py 에 붙일 tool 정의, scripts/ 용 스크립트, 배포·연결 테스트 → MCP.md
-tests/           unittest (표준 라이브러리), 285개
+tests/           unittest (표준 라이브러리), 297개
 make_guide_html.py  GUIDE.md 를 고친 뒤 GUIDE.html 을 다시 만듦
 ```
 

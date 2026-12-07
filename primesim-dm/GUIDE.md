@@ -12,6 +12,7 @@ cd /proj/tools/primesim-dm
 | `lint --si` | 소자 수가 2개가 아닌 노드 찾기 |
 | `graph` | 연결 그림 (단계 순서로 배치) |
 | `terminate` | 열린 노드에 종단 파일 만들기 |
+| `ports` | IO 모델을 port로 바꾼 주파수 영역 덱 |
 
 ---
 
@@ -62,6 +63,20 @@ primesim-dm terminate /proj/sim/lpddr.sp --gui
 ```
 
 Ctrl/Shift 클릭이나 검색으로 노드 선택 → C / R / V와 값 지정 → `Apply` → `Save .inc`
+
+## 4. ports (주파수 영역)
+
+```bash
+primesim-dm ports /proj/sim/lpddr.sp --gui
+```
+
+고른 lane의 IO 모델을 떼고 그 자리에 port를 단 사본 `lpddr.fd.sp`를 만듭니다. 원본은 그대로입니다.
+
+1. 인스턴스를 골라 `Take out selected`
+2. 위 칸에서 스윕 범위 확인 (기본 1meg ~ 20g, decade당 100점)
+3. `Save deck` → PrimeSim으로 돌리면 Touchstone(`.sNp`) 생성
+
+창 없이: `--pick '^x_drv_ca0$' --pick '^x_rcv_ca0$'`, 범위는 `--fstart 10meg --fstop 40g`
 
 ---
 
