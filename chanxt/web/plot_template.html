@@ -59,8 +59,8 @@
   .row:hover { background: var(--chip); }
   .row.in { background: var(--hit); }
   .row input { margin-top: 3px; pointer-events: none; }
-  .row .lab { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .row .ms { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .row .lab { flex: 1 1 auto; min-width: 0; word-break: normal; overflow-wrap: break-word; }
+  .row .ms { display: block; color: var(--muted); font-size: 11px; overflow-wrap: break-word; }
   main { display: grid; gap: 12px; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); min-width: 0; }
   .card { background: var(--card); border: 2px solid var(--line); border-radius: 6px; padding: 6px; min-width: 0; }
   .card.active { border-color: var(--accent); }
@@ -159,6 +159,19 @@
     for (var i = 0; i < q.length; i++) out[i] = q[i] === -32768 ? null : q[i] / 100;
     return (ycache[si] = out);
   }
+  function shortNames(names) {
+    if (names.length < 2) return names.slice();
+    var pre = names[0], suf = names[0];
+    names.forEach(function (n) {
+      while (n.indexOf(pre) !== 0) pre = pre.slice(0, -1);
+      while (suf && n.slice(n.length - suf.length) !== suf) suf = suf.slice(1);
+    });
+    pre = pre.replace(/[^_\-. ]*$/, "");  // cut at a separator so "revA" stays whole
+    suf = suf.replace(/^[^_\-. ]*/, "");
+    var out = names.map(function (n) { return n.slice(pre.length, n.length - suf.length) || n; });
+    return new Set(out).size === out.length ? out : names.slice();
+  }
+  var MSHORT = shortNames(D.models.map(function (m) { return m.alias; }));
   var SEARCH = D.keys.map(function (k) { return (k.l + " " + k.g.join(" ")).toLowerCase(); });
 
   // ---------------------------------------------------------------- state
@@ -221,7 +234,7 @@
   document.getElementById("meta").textContent = "Generated " + D.generated + " · " + D.keys.length +
     " curve(s)" + (D.models.length > 1 ? " × " + D.models.length + " models (" + nser + " traces)" : "") +
     (D.meta ? " · " + D.meta : "") + (D.models.length > 1 ? " · models: " + D.models.map(function (m, i) {
-      return m.alias + " " + DASHES[i % DASHES.length]; }).join(", ") : "");
+      return (MSHORT[i] !== m.alias ? MSHORT[i] + " = " : "") + m.alias + " (" + DASHES[i % DASHES.length] + ")"; }).join(", ") : "");
   document.getElementById("markerlab").textContent = D.marker || "Markers";
   if (!D.marker) document.getElementById("markers").parentNode.style.display = "none";
 
@@ -249,7 +262,7 @@
   });
   var mvals = D.models.map(function (m, i) { return i; });
   var mon = {};
-  facetRow("Models", mvals, mon, function (i) { return D.models[i].alias; });
+  facetRow("Models", mvals, mon, function (i) { return MSHORT[i]; });
 
   function matcher(q) {
     q = q.trim();
@@ -289,10 +302,12 @@
     var end = Math.min(shown.length, listFrom + LIST_PAGE), html = [];
     for (var r = 0; r < end; r++) {
       var k = shown[r], ss = keySeries(k), have = ss.filter(function (si) { return ids[SID[si]]; }).length;
-      var ms = D.models.length > 1 ? ss.map(function (si) { return D.models[D.series[si][1]].alias; }).join(", ") : "";
+      // models only when the curve is not in every model
+      var ms = D.models.length > 1 && KEYSER[k].length < D.models.length
+        ? "only " + KEYSER[k].map(function (si) { return MSHORT[D.series[si][1]]; }).join(", ") : "";
       html.push('<div class="row' + (have && have === ss.length ? " in" : "") + '" data-r="' + r + '">' +
         '<input type="checkbox"' + (have === ss.length && have ? " checked" : "") + '>' +
-        '<span class="lab">' + esc(D.keys[k].l) + '</span>' + (ms ? '<span class="ms">' + esc(ms) + "</span>" : "") + "</div>");
+        '<span class="lab">' + esc(D.keys[k].l) + (ms ? '<span class="ms">' + esc(ms) + "</span>" : "") + "</span></div>");
     }
     if (end < shown.length) html.push('<div class="row" data-more="1"><span class="lab muted">Show ' +
       Math.min(LIST_PAGE, shown.length - end) + " more of " + (shown.length - end) + " …</span></div>");
@@ -355,7 +370,7 @@
   }
   function traceName(si) {
     var s = D.series[si];
-    return D.keys[s[0]].l + (D.models.length > 1 ? "  [" + D.models[s[1]].alias + "]" : "");
+    return D.keys[s[0]].l + (D.models.length > 1 ? "  [" + MSHORT[s[1]] + "]" : "");
   }
   function buildCard(p) {
     var card = document.createElement("div");
@@ -422,8 +437,27 @@
     }).join("");
   }
   function addCard(p) {
-    var card = buildCard(p); cards[p.id] = card; observer.observe(card.querySelector(".cx-plot"));
+    var card = buildCard(p); cards[p.id] = card;
+    var el = card.querySelector(".cx-plot");
+    observer.observe(el); sizer.observe(el);
   }
+  // re-fit a plot whenever its window changes width (columns, side list, window size);
+  // the legend may move under or beside the plot, so draw it again
+  var lastW = {};
+  var sizer = new ResizeObserver(function (es) {
+    es.forEach(function (e) {
+      var card = e.target.closest(".card"), w = Math.round(e.contentRect.width);
+      for (var i = 0; i < S.panes.length; i++) {
+        var p = S.panes[i];
+        if (cards[p.id] !== card) continue;
+        if (lastW[p.id] === w) return;
+        var before = lastW[p.id]; lastW[p.id] = w;
+        if (before === undefined || !e.target.dataset.drawn) return;
+        clearTimeout(e.target._fit);
+        e.target._fit = setTimeout(function () { render(p, true); Plotly.Plots.resize(e.target); }, 80);
+      }
+    });
+  });
   function layoutCards() {
     S.panes.forEach(function (p) { main.appendChild(cards[p.id]); });
     Object.keys(cards).forEach(function (id) { cards[id].classList.toggle("active", +id === active); });
@@ -455,6 +489,7 @@
     var el = q(".cx-plot");
     if (!p.items.length) {
       if (el.dataset.drawn) { Plotly.purge(el); delete el.dataset.drawn; }
+      el.style.height = "";
       el.innerHTML = '<div class="cx-empty">Empty plot.<br>Click it to make it the target, then click curves in the list on the left.</div>';
       return;
     }
@@ -482,6 +517,22 @@
       xaxis: { title: { text: D.xlabel }, gridcolor: grid, zerolinecolor: grid }, yaxis: y,
       showlegend: S.legend === "on" || (S.legend === "auto" && traces.length <= 12),
       legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes, uirevision: p.id };
+    // a narrow window: the legend goes under the plot, and the window grows by
+    // the legend's height so the plot keeps its size
+    var below = layout.showlegend && el.clientWidth < 760;
+    if (below) {
+      // plotly caps a legend outside the plot at half the figure height
+      var need = traces.length * 19 + 16, plotH = S.h - layout.margin.t - layout.margin.b;
+      var total = Math.max(S.h + need, 2 * need + 20);
+      layout.legend.orientation = "v";
+      layout.legend.x = 0; layout.legend.xanchor = "left";
+      layout.legend.y = -(layout.margin.b + 4) / plotH; layout.legend.yanchor = "top";
+      layout.margin.b += total - S.h;
+      layout.height = total;
+      el.style.height = total + "px";
+    } else {
+      el.style.height = "";
+    }
     Plotly.react(el, traces, layout, { responsive: true, displaylogo: false });
     el.dataset.drawn = 1;
   }
