@@ -914,6 +914,27 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_idle = hint("")
         v.addWidget(self.lbl_idle, 1)
         mid.addWidget(self.box_idle)
+
+        self.box_vtf = QtWidgets.QGroupBox(
+            "VTF (voltage transfer with real terminations) for this scenario")
+        g = QtWidgets.QGridLayout(self.box_vtf)
+        self.check_vtf = QtWidgets.QCheckBox("Compute VTF, XT-VTF, PS-VTF")
+        self.check_vtf.setToolTip(
+            "Each IN port: a 1 V source behind the driver impedance (Ron).\n"
+            "Each OUT port: the receiver load (ODT, optionally || C).\n"
+            "VTF = V(victim OUT) / Vs(victim IN); XT-VTF = V(victim OUT) / Vs(aggressor IN).")
+        g.addWidget(self.check_vtf, 0, 0, 1, 3)
+        g.addWidget(QtWidgets.QLabel("Driver (IN ports)"), 1, 0)
+        self.vtf_tx_editor = LoadEditor()
+        g.addWidget(self.vtf_tx_editor, 1, 1)
+        g.addWidget(QtWidgets.QLabel("Receiver (OUT ports)"), 2, 0)
+        self.vtf_rx_editor = LoadEditor()
+        g.addWidget(self.vtf_rx_editor, 2, 1)
+        self.btn_vtf = small_button("Set for this scenario")
+        g.addWidget(self.btn_vtf, 1, 2, 2, 1)
+        self.lbl_vtf = hint("")
+        g.addWidget(self.lbl_vtf, 3, 0, 1, 3)
+        mid.addWidget(self.box_vtf)
         lay.addLayout(mid, 3)
 
         right = QtWidgets.QVBoxLayout()
@@ -981,6 +1002,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_none.clicked.connect(lambda: self._set_dirs(""))
         self.btn_dir_shared.clicked.connect(lambda: self._set_dirs(None))
         self.btn_idle.clicked.connect(self.on_set_idle)
+        self.btn_vtf.clicked.connect(self.on_set_vtf)
+        self.check_vtf.toggled.connect(self._on_vtf_toggled)
         self.spin_gbps.valueChanged.connect(self._on_speed)
         self.btn_net_gbps.clicked.connect(lambda: self._set_net_speed(True))
         self.btn_net_gbps_clear.clicked.connect(lambda: self._set_net_speed(False))
@@ -1043,7 +1066,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.box_idle.setVisible(multi)
         if cur is not None:
             self.idle_editor.set_rule(cur.idle if cur.idle.type in LOAD_TYPES else TermRule(type="z0"))
+            self.check_vtf.blockSignals(True)
+            self.check_vtf.setChecked(cur.vtf)
+            self.check_vtf.blockSignals(False)
+            self.vtf_tx_editor.set_rule(cur.vtf_tx)
+            self.vtf_rx_editor.set_rule(cur.vtf_rx)
+            self._show_vtf(cur)
             self.lbl_idle.setText(f"{cur.name}: {cur.idle.describe()}")
+        self.box_vtf.setEnabled(cur is not None)
         self._check_dirs()
 
     def _check_dirs(self) -> None:
@@ -1139,6 +1169,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project.scenarios.remove(s)
         self.mark_stale()
         self._fill_dir_tab()
+
+    def _show_vtf(self, s: Scenario) -> None:
+        self.lbl_vtf.setText(
+            f"{s.name}: " + (f"VTF on - driver {s.vtf_tx.describe()}, receiver {s.vtf_rx.describe()}"
+                             if s.vtf else "VTF off"))
+
+    def _on_vtf_toggled(self, on: bool) -> None:
+        s = self._scen()
+        if s is None:
+            return
+        s.vtf = bool(on)
+        if on:
+            self.on_set_vtf()
+        self._show_vtf(s)
+        self.mark_stale()
+
+    def on_set_vtf(self) -> None:
+        s = self._scen()
+        tx, rx = self.vtf_tx_editor.rule(), self.vtf_rx_editor.rule()
+        if s is None or tx is None or rx is None:
+            self._status("give the driver and receiver loads a value first")
+            return
+        s.vtf_tx, s.vtf_rx = tx, rx
+        s.auto = False
+        self._show_vtf(s)
+        self.mark_stale()
 
     def on_set_idle(self) -> None:
         s = self._scen()

@@ -231,6 +231,23 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 | `READ PSXT@SoC \| DQ3` | victim OUT에 들어오는 모든 XT의 power sum = 토탈 크로스톡 |
 | `READ PSNEXT@SoC \| DQ3`, `READ PSFEXT@SoC \| DQ3` | 그중 NEXT 몫, FEXT 몫 |
 
+**VTF (Voltage Transfer Function)** - 2번 탭의 시나리오별 *VTF* 상자에서 켭니다.
+위 지표는 포트가 Z0(50 Ω)로 끝난 S-파라미터 기준이고, VTF는 실제 종단으로 본 전압 전달입니다.
+
+* 그 시나리오의 모든 IN 포트: 1 V 이상 전압원 + 드라이버 임피던스(*Driver*, 예: Ron 40 Ω)
+* 모든 OUT 포트: 리시버 부하(*Receiver*, 예: ODT 60 Ω ‖ C 0.5 pF). R, R‖C, R+C, C, L, short, open 중 선택
+* Termination 포트와 idle drop은 S-파라미터 지표와 같은 부하, IN/OUT 없는 quiet net 포트는 Z0
+
+| 이름 | 정의 |
+|---|---|
+| `WRITE VTF \| DQ3 SoC→DRAM` | V(DQ3 OUT) / Vs(DQ3 IN). 짧은 선로의 DC 값은 ODT/(Ron+ODT) (40/60 Ω면 −4.4 dB) |
+| `WRITE XT-VTF@DRAM \| DQ3 ← DQ4 (FEXT)` | V(DQ3 OUT) / Vs(DQ4 IN), NEXT/FEXT 구분은 XT와 같음 |
+| `WRITE PS-VTF@DRAM \| DQ3` | 모든 XT-VTF의 power sum |
+| `WRITE PSNEXT-VTF@DRAM \| DQ3`, `PSFEXT-VTF` | 그중 NEXT 몫, FEXT 몫 |
+
+계산은 포트 부하의 반사계수 Γ로 `b = (I − SΓ)⁻¹ S c`, `V = √Z0 (1+Γ) b`이고, 같은 채널을 nodal 해석(Y 행렬 + Norton 전원 + 부하 어드미턴스)으로 푼 값과 0.001 dB 안으로 맞는 것을 테스트로 확인했습니다.
+VTF 항목은 4번 탭 Metric, HTML, CSV에서 IL/XT와 똑같이 고르고 볼 수 있습니다. Driver/Receiver 값은 시나리오마다 따로라서 WRITE(SoC Ron → DRAM ODT)와 READ(DRAM Ron → SoC ODT)를 다르게 줄 수 있습니다.
+
 IN/OUT이 아닌 포트(Quiet net, multi-drop의 idle drop)는 계산에서 정한 부하로 종단됩니다.
 차동 신호(`_t/_c`)는 각각 single-ended net으로 다룹니다.
 
@@ -274,6 +291,7 @@ tests/
   make_fixtures.py  RLC 래더 + 결합 C로 만든 LP5X 유사 채널, multi-drop 채널
   test_engine.py    엔진 테스트 (터미네이션은 독립적인 nodal 해석과 비교)
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
+  test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사

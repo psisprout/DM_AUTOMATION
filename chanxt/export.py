@@ -129,7 +129,9 @@ def plot_page_data(title: str, *, xlabel: str, ylabel: str, facets: Sequence[str
 
 
 def _metric(key: Key) -> str:
-    return f"PS{key.aggr}" if key.kind == "PSXT_TYPE" else key.kind
+    from .analysis import metric_short
+
+    return metric_short(key)
 
 
 def build_report(

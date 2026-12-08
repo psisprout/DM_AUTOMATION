@@ -214,6 +214,30 @@ class GuiTests(unittest.TestCase):
         w.on_remove_model()
         self.assertNotIn("revB2", p.model_role)
 
+    def test_vtf_in_a_scenario(self):
+        w = self._loaded()
+        set_combo(w.combo_scen, "WRITE")
+        w.vtf_tx_editor.edits["r"].setText("40")
+        set_combo(w.vtf_rx_editor.combo, "rc_parallel")
+        w.vtf_rx_editor.edits["r"].setText("60")
+        w.vtf_rx_editor.edits["c"].setText("0.5p")
+        w.check_vtf.setChecked(True)
+        s = w.project.scenario("WRITE")
+        self.assertTrue(s.vtf)
+        self.assertEqual((s.vtf_rx.type, s.vtf_rx.r, s.vtf_rx.c), ("rc_parallel", 60.0, 0.5e-12))
+        self.assertIn("VTF on", w.lbl_vtf.text())
+        self.assertTrue(w.compute())
+        keys = w.analysis.keys("lp5_revA")
+        self.assertTrue(any(k.kind == "VTF" and k.scen == "WRITE" for k in keys))
+        self.assertFalse(any(k.kind == "VTF" and k.scen == "READ" for k in keys))
+        self.assertIn("VTF", w.f_kinds.values())
+        html = os.path.join(self.tmp.name, "vtf.html")
+        w.edit_html.setText(html)
+        w.check_open.setChecked(False)
+        w.on_save_html()
+        with open(html, encoding="utf-8") as fh:
+            self.assertIn("WRITE VTF | DQ3 SoC\\u2192DRAM", fh.read())
+
     def test_termination_tab(self):
         w = self._loaded()
         pk = w.pick_term

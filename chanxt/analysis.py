@@ -17,6 +17,20 @@ drop of a multi-drop bus) take the scenario's idle load.
 * ``XT``         one aggressor's contribution
 * ``PSXT``       power sum of every contribution
 * ``PSXT_TYPE``  power sum of the NEXT (or FEXT) contributions only
+
+With VTF on in a scenario, the same set again as voltage transfer with the
+real terminations - every IN port a 1 V source behind the driver impedance
+(Ron), every OUT port loaded by the receiver (ODT, || C):
+
+* ``VTF``          V(victim OUT) / Vs(victim IN)
+* ``XT_VTF``       V(victim OUT) / Vs(aggressor IN)
+* ``PS_VTF``       power sum of every XT_VTF
+* ``PS_VTF_TYPE``  power sum of the NEXT (or FEXT) ones
+
+With ``Γ`` the reflection of each port's load (the source impedance at a
+driven port), ``b = (I - S Γ)^-1 S c`` and ``V_k = √Z0 (1 + Γ_k) b_k``, where
+the source enters as ``c_d = (1 - Γ_d) Vs / (2 √Z0)``.  Ports outside the
+scenario keep their loads as for the S-parameter items.
 """
 
 from __future__ import annotations
@@ -27,20 +41,24 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from .project import DIR_IN, DIR_OUT, ROLE_SIGNAL, Project, Scenario, TermRule
-from .terminate import load_gamma, reduce_power
+from .terminate import load_gamma, reduce_complex, reduce_power
 from .touchstone import Network
 from .units import natural_key
 
-ALL_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT")
+ALL_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT", "VTF", "PS_VTF", "PS_VTF_TYPE", "XT_VTF")
 KIND_LABELS = {
     "IL": "IL (IN -> OUT)",
     "RL": "RL (IN and OUT ports)",
     "PSXT": "PSXT - total crosstalk",
     "PSXT_TYPE": "PSNEXT / PSFEXT part of PSXT",
     "XT": "XT - each aggressor",
+    "VTF": "VTF (Ron / ODT terminated)",
+    "PS_VTF": "PS-VTF - total crosstalk VTF",
+    "PS_VTF_TYPE": "PSNEXT / PSFEXT part of PS-VTF",
+    "XT_VTF": "XT-VTF - each aggressor",
 }
 #: kinds with one curve per aggressor - the ones that need aggressor filtering
-PER_AGGRESSOR = ("XT",)
+PER_AGGRESSOR = ("XT", "XT_VTF")
 FLOOR_DB = -300.0
 
 
@@ -141,6 +159,11 @@ class Analysis:
                     terms[idx] = load
                 ds = self._dataset(md, terms)
                 self._scenario_items(md, ds, scen, roles)
+                if scen.vtf and md.roles.get(scen.name):
+                    if progress:
+                        progress(f"{spec.alias}: scenario {scen.name} VTF")
+                    vds = self._vtf_dataset(md, terms, scen)
+                    self._vtf_items(md, vds, scen)
         return self
 
     def _ports(self, spec, net: Network) -> List[PortInfo]:
@@ -199,6 +222,65 @@ class Analysis:
         md.datasets.append(Dataset(power=power, pos=pos, terms=terms))
         cache[sig] = len(md.datasets) - 1
         return cache[sig]
+
+    def _vtf_dataset(self, md: ModelData, terms: List[TermRule], scen: Scenario) -> int:
+        """``|V_k / Vs_d|^2`` with every IN port driven behind Ron and every OUT on ODT."""
+        keep = [p.index for p, t in zip(md.ports, terms) if t.type == "signal" and p.net]
+        loaded = [p.index for p, t in zip(md.ports, terms) if t.type not in ("signal", "z0")]
+        net = md.network
+        f = net.freq
+        gam = np.empty((net.npoints, len(loaded)), dtype=complex)
+        for j, idx in enumerate(loaded):
+            gam[:, j] = load_gamma(terms[idx], f, float(net.z0[idx]))
+        s = reduce_complex(net.s, keep, loaded, gam)  # (F, K, K), other ports loaded
+        pos = {(md.ports[i].net, md.ports[i].loc): k for k, i in enumerate(keep)}
+        z0 = np.array([float(net.z0[i]) for i in keep])
+        k_n = len(keep)
+        g = np.zeros((len(f), k_n), dtype=complex)
+        ins = []
+        for _, (_, kin, outs) in md.roles[scen.name].items():
+            g[:, kin] = load_gamma(scen.vtf_tx, f, z0[kin])
+            ins.append(kin)
+            for _, ko in outs:
+                g[:, ko] = load_gamma(scen.vtf_rx, f, z0[ko])
+        power = np.zeros((len(f), k_n, k_n), dtype=np.float32)
+        eye = np.eye(k_n, dtype=complex)
+        cols = np.array(ins)
+        for a in range(0, len(f), 64):
+            sl = slice(a, a + 64)
+            sb, gb = s[sl], g[sl]
+            x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, cols])  # (c, K, n_in)
+            v = (1 + gb)[:, :, None] * x * ((1 - gb[:, cols]) / 2)[:, None, :]
+            v = v * np.sqrt(z0[:, None] / z0[cols][None, :])[None]
+            power[sl][:, :, cols] = (v.real ** 2 + v.imag ** 2).astype(np.float32)
+        md.datasets.append(Dataset(power=power, pos=pos, terms=terms))
+        return len(md.datasets) - 1
+
+    def _vtf_items(self, md: ModelData, ds: int, scen: Scenario) -> None:
+        name = scen.name
+        roles = md.roles[scen.name]
+        for v, (vin, kin, outs) in roles.items():
+            for x, kx in outs:
+                self._add(md, Key(name, "VTF", x, v, "", vin), Item(ds, kx, (kin,)))
+                total: List[int] = []
+                by_type: Dict[str, List[int]] = {"NEXT": [], "FEXT": []}
+                for a, (ain, ka, _) in roles.items():
+                    if not self.in_scope(v, a):
+                        continue
+                    if self.side_known(ain) and self.side_known(x):
+                        typ = "NEXT" if ain == x else "FEXT"
+                    else:
+                        typ = "XT"
+                    self._add(md, Key(name, "XT_VTF", x, v, a, ain), Item(ds, kx, (ka,), typ))
+                    total.append(ka)
+                    if typ in by_type:
+                        by_type[typ].append(ka)
+                if not total:
+                    continue
+                self._add(md, Key(name, "PS_VTF", x, v), Item(ds, kx, tuple(total), _types(by_type)))
+                for typ, cols in by_type.items():
+                    if cols:
+                        self._add(md, Key(name, "PS_VTF_TYPE", x, v, typ), Item(ds, kx, tuple(cols), typ))
 
     # -- helpers -------------------------------------------------------
 
@@ -371,7 +453,7 @@ class Analysis:
 
 def worse_is_lower(kind: str) -> bool:
     """IL is worst at its lowest value; everything else at its highest."""
-    return kind == "IL"
+    return kind in ("IL", "VTF")
 
 
 def label(key: Key, multi_loc: bool = False, xtype: str = "") -> str:
@@ -389,15 +471,32 @@ def label(key: Key, multi_loc: bool = False, xtype: str = "") -> str:
         return f"{s}PSXT@{key.obs} | {v}"
     if k == "PSXT_TYPE":
         return f"{s}PS{a}@{key.obs} | {v}"
+    if k == "VTF":
+        return f"{s}VTF | {v} {key.src}→{key.obs}"
+    if k == "XT_VTF":
+        at = f"@{key.src}" if multi_loc else ""
+        tail = f" ({xtype})" if xtype else ""
+        return f"{s}XT-VTF@{key.obs} | {v} ← {a}{at}{tail}"
+    if k == "PS_VTF":
+        return f"{s}PS-VTF@{key.obs} | {v}"
+    if k == "PS_VTF_TYPE":
+        return f"{s}PS{a}-VTF@{key.obs} | {v}"
     return f"{s}{k}@{key.obs} | {v}"
 
 
 def metric_name(key: Key) -> str:
     """The metric part of a label, used to group curves into panels."""
     s = f"{key.scen} " if key.scen else ""
+    return f"{s}{metric_short(key)}"
+
+
+def metric_short(key: Key) -> str:
+    """The metric without the scenario: IL, PSFEXT, XT-VTF, PSNEXT-VTF ..."""
     if key.kind == "PSXT_TYPE":
-        return f"{s}PS{key.aggr}"
-    return f"{s}{key.kind}"
+        return f"PS{key.aggr}"
+    if key.kind == "PS_VTF_TYPE":
+        return f"PS{key.aggr}-VTF"
+    return {"XT_VTF": "XT-VTF", "PS_VTF": "PS-VTF"}.get(key.kind, key.kind)
 
 
 def _db(p):

@@ -136,6 +136,11 @@ class Scenario:
     #: model alias -> port -> "in" / "out" / "" (neither): one model's own
     #: setting, over ``ports`` (which every model shares)
     model_ports: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    #: VTF: every IN port driven by a 1 V source behind ``vtf_tx`` (driver
+    #: impedance, Ron), every OUT port loaded by ``vtf_rx`` (ODT, || C)
+    vtf: bool = False
+    vtf_tx: TermRule = field(default_factory=lambda: TermRule(type="r", r=40.0))
+    vtf_rx: TermRule = field(default_factory=lambda: TermRule(type="r", r=40.0))
 
 
 @dataclass
@@ -506,7 +511,8 @@ class Project:
                            for a, d in self.model_load.items()},
             "scenarios": [
                 {"name": s.name, "ports": dict(s.ports), "idle_term": _term_dict(s.idle),
-                 "auto": s.auto, "model_ports": {a: dict(d) for a, d in s.model_ports.items()}}
+                 "auto": s.auto, "model_ports": {a: dict(d) for a, d in s.model_ports.items()},
+                 "vtf": s.vtf, "vtf_tx": _term_dict(s.vtf_tx), "vtf_rx": _term_dict(s.vtf_rx)}
                 for s in self.scenarios
             ],
             "speed": {"default_gbps": self.default_gbps, "nets": dict(self.net_gbps)},
@@ -545,7 +551,10 @@ class Project:
             Scenario(name=s["name"], ports=dict(s.get("ports", {})),
                      idle=_term_from(s["idle_term"]) if "idle_term" in s else TermRule(type="z0"),
                      auto=bool(s.get("auto", False)),
-                     model_ports={a: dict(v) for a, v in s.get("model_ports", {}).items()})
+                     model_ports={a: dict(v) for a, v in s.get("model_ports", {}).items()},
+                     vtf=bool(s.get("vtf", False)),
+                     vtf_tx=_term_from(s["vtf_tx"]) if "vtf_tx" in s else TermRule(type="r", r=40.0),
+                     vtf_rx=_term_from(s["vtf_rx"]) if "vtf_rx" in s else TermRule(type="r", r=40.0))
             for s in d.get("scenarios", [])
         ]
         speed = d.get("speed", {})
