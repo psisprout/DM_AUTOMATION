@@ -29,6 +29,10 @@
   .bar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--line);
          padding: 6px 16px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
   .bar label { white-space: nowrap; }
+  .bar2 { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center;
+          padding-top: 4px; border-top: 1px dashed var(--line); }
+  .bar2 input[type=number] { width: 70px; }
+  .row.some { background: linear-gradient(90deg, var(--hit), transparent); }
   button, select, input { font: inherit; color: inherit; }
   button { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 9px;
            cursor: pointer; }
@@ -113,6 +117,18 @@
   <button id="loadlayout">Load</button>
   <button id="resetlayout" title="Back to the windows this report opened with">Reset</button>
   <input type="file" id="layoutfile" accept=".json,application/json" hidden>
+  <div class="bar2" id="sel-bar">
+    <b>Selected plots</b> <span class="muted" id="sel-n"></span>
+    <button id="sel-all" title="Select every plot (Ctrl/⌘-click a plot to add or drop it, Shift-click for a run)">Select all plots</button>
+    <span class="muted">X</span><input type="number" id="sel-xmin" placeholder="min" step="any">
+    <input type="number" id="sel-xmax" placeholder="max" step="any">
+    <select id="sel-xlog" title="X axis scale"><option value="">linear</option><option value="log">log</option></select>
+    <span class="muted">Y</span><input type="number" id="sel-ymin" placeholder="min" step="any">
+    <input type="number" id="sel-ymax" placeholder="max" step="any">
+    <button id="sel-apply" class="primary" title="Set these axes on every selected plot (an empty box = automatic)">Apply axes</button>
+    <button id="sel-clear" title="Remove every curve from the selected plots">Clear curves</button>
+    <button id="sel-del" title="Delete the selected plots">Delete plots</button>
+  </div>
 </div>
 <div class="wrap" id="wrap">
   <aside>
@@ -124,7 +140,7 @@
       <button id="remshown" title="Remove every listed curve from the plot">Remove listed</button>
       <span class="muted" id="nshown"></span>
     </div>
-    <div class="muted" style="font-size:12px">Click a curve to add it to / remove it from the plot. Shift-click adds the run since the last click.</div>
+    <div class="muted" style="font-size:12px">Click a curve to add it to / remove it from the selected plot(s). Shift-click adds the run since the last click. Ctrl/⌘-click plots to select several.</div>
     <div id="list"></div>
   </aside>
   <main id="panes"></main>
@@ -185,7 +201,7 @@
   var uid = 0;
   function pane(title, items) {
     return { id: ++uid, title: title, items: (items || []).filter(function (id) { return id in BYID; })
-             .map(function (id) { return { id: id }; }), ymin: "", ymax: "" };
+             .map(function (id) { return { id: id }; }), ymin: "", ymax: "", xmin: "", xmax: "", xlog: "" };
   }
   function initial() {
     return { panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
@@ -197,7 +213,8 @@
     if (saved && saved.panes) S = fromLayout(saved).state;
   } catch (e) { /* private window or blocked storage: start fresh */ }
   if (!S.panes.length) S.panes.push(pane("Plot 1"));
-  var active = S.panes[0].id;
+  // the plots curves go into: one or several (Ctrl/⌘-click, Shift-click)
+  var targets = [S.panes[0].id], anchor = S.panes[0].id;
   var facetOn = D.facets.map(function () { return {}; });
   var modelOn = D.models.map(function () { return true; });
 
@@ -205,7 +222,8 @@
     return { chanxt_layout: 1, cols: S.cols, h: S.h, markers: S.markers, legend: S.legend, theme: S.theme,
              side: S.side,
              panes: S.panes.map(function (p) {
-               return { title: p.title, ymin: p.ymin, ymax: p.ymax, items: p.items.map(function (t) {
+               return { title: p.title, ymin: p.ymin, ymax: p.ymax, xmin: p.xmin, xmax: p.xmax,
+                        xlog: p.xlog, items: p.items.map(function (t) {
                  var o = { id: t.id };
                  ["color", "width", "dash", "hidden"].forEach(function (k) { if (t[k] !== undefined) o[k] = t[k]; });
                  return o; }) };
@@ -217,6 +235,7 @@
     (L.panes || []).forEach(function (lp) {
       var p = pane(lp.title || "Plot");
       p.ymin = lp.ymin || ""; p.ymax = lp.ymax || "";
+      p.xmin = lp.xmin || ""; p.xmax = lp.xmax || ""; p.xlog = lp.xlog || "";
       (lp.items || []).forEach(function (t) {
         if (t.id in BYID) { var o = { id: t.id }; ["color", "width", "dash", "hidden"].forEach(function (k) {
           if (t[k] !== undefined) o[k] = t[k]; }); p.items.push(o); }
@@ -293,7 +312,7 @@
     }
     return out;
   }
-  function activePane() { for (var i = 0; i < S.panes.length; i++) if (S.panes[i].id === active) return S.panes[i]; return null; }
+  function targetPanes() { return S.panes.filter(function (p) { return targets.indexOf(p.id) >= 0; }); }
   function keySeries(k) { var mo = modelsOn(); return KEYSER[k].filter(function (si) { return mo[D.series[si][1]]; }); }
   function inPane(p, k) {
     if (!p) return false;
@@ -303,38 +322,50 @@
   }
   function drawList() {
     shown = filtered();
-    var p = activePane(), list = document.getElementById("list");
-    var ids = {}; if (p) p.items.forEach(function (t) { ids[t.id] = 1; });
+    var tp = targetPanes(), list = document.getElementById("list");
+    var sets = tp.map(function (p) { var ids = {}; p.items.forEach(function (t) { ids[t.id] = 1; }); return ids; });
     var end = Math.min(shown.length, listFrom + LIST_PAGE), html = [];
     for (var r = 0; r < end; r++) {
-      var k = shown[r], ss = keySeries(k), have = ss.filter(function (si) { return ids[SID[si]]; }).length;
+      var k = shown[r], ss = keySeries(k);
+      // in how many of the selected plots the curve is (all its models)
+      var full = sets.filter(function (ids) { return ss.length && ss.every(function (si) { return ids[SID[si]]; }); }).length;
+      var any = sets.some(function (ids) { return ss.some(function (si) { return ids[SID[si]]; }); });
+      var have = full === sets.length && full ? ss.length : 0;
+      var some = !have && any;
       // models only when the curve is not in every model
       var ms = D.models.length > 1 && KEYSER[k].length < D.models.length
         ? "only " + KEYSER[k].map(function (si) { return MSHORT[D.series[si][1]]; }).join(", ") : "";
-      html.push('<div class="row' + (have && have === ss.length ? " in" : "") + '" data-r="' + r + '">' +
+      html.push('<div class="row' + (have ? " in" : some ? " some" : "") + '" data-r="' + r + '"' +
+        (some ? ' data-some="1" title="in some of the selected plots"' : "") + ">" +
         '<input type="checkbox"' + (have === ss.length && have ? " checked" : "") + '>' +
         '<span class="lab">' + esc(D.keys[k].l) + (ms ? '<span class="ms">' + esc(ms) + "</span>" : "") + "</span></div>");
     }
     if (end < shown.length) html.push('<div class="row" data-more="1"><span class="lab muted">Show ' +
       Math.min(LIST_PAGE, shown.length - end) + " more of " + (shown.length - end) + " …</span></div>");
     list.innerHTML = html.join("");
+    list.querySelectorAll(".row[data-some] input").forEach(function (i) { i.indeterminate = true; });
     document.getElementById("nshown").textContent = shown.length + " curve(s) listed";
-    document.getElementById("target").textContent = p ? p.title : "(no plot - press + New plot)";
+    var names = tp.map(function (p) { return p.title; });
+    document.getElementById("target").textContent = !tp.length ? "(no plot - press + New plot)" :
+      (names.length > 3 ? names.slice(0, 3).join(", ") + " …" : names.join(", ")) +
+      (tp.length > 1 ? "  (" + tp.length + " plots)" : "");
   }
   document.getElementById("list").addEventListener("click", function (ev) {
     var row = ev.target.closest(".row"); if (!row) return;
     if (row.dataset.more) { listFrom += LIST_PAGE; var keep = listFrom; drawList(); listFrom = keep; return; }
-    var r = +row.dataset.r, p = activePane();
-    if (!p) return;
+    var r = +row.dataset.r, tp = targetPanes();
+    if (!tp.length) return;
     if (ev.shiftKey && lastClick >= 0) {
       var a = Math.min(lastClick, r), b = Math.max(lastClick, r), ks = [];
       for (var i = a; i <= b; i++) ks.push(shown[i]);
-      addKeys(p, ks);
+      tp.forEach(function (p) { addKeys(p, ks); });
     } else {
-      toggleKey(p, shown[r]);
+      // in every selected plot already: take it out of all; else put it in all
+      var k = shown[r], all = tp.every(function (p) { return inPane(p, k); });
+      tp.forEach(function (p) { if (all) removeKeys(p, [k]); else addKeys(p, [k]); });
     }
     lastClick = r;
-    changed(p);
+    changedMany(tp);
   });
   function addKeys(p, ks) {
     var ids = {}; p.items.forEach(function (t) { ids[t.id] = 1; });
@@ -345,14 +376,14 @@
     var drop = {}; ks.forEach(function (k) { keySeries(k).forEach(function (si) { drop[SID[si]] = 1; }); });
     p.items = p.items.filter(function (t) { return !drop[t.id]; });
   }
-  function toggleKey(p, k) { if (inPane(p, k)) removeKeys(p, [k]); else addKeys(p, [k]); }
   document.getElementById("addshown").addEventListener("click", function () {
-    var p = activePane(); if (!p) return;
-    if (shown.length > 300 && !confirm("Add " + shown.length + " curves to one plot?")) return;
-    addKeys(p, shown); changed(p);
+    var tp = targetPanes(); if (!tp.length) return;
+    if (shown.length > 300 && !confirm("Add " + shown.length + " curves to " +
+        (tp.length > 1 ? "each of " + tp.length + " plots" : "one plot") + "?")) return;
+    tp.forEach(function (p) { addKeys(p, shown); }); changedMany(tp);
   });
   document.getElementById("remshown").addEventListener("click", function () {
-    var p = activePane(); if (!p) return; removeKeys(p, shown); changed(p);
+    var tp = targetPanes(); tp.forEach(function (p) { removeKeys(p, shown); }); changedMany(tp);
   });
   var qTimer = null;
   document.getElementById("q").addEventListener("input", function () {
@@ -399,7 +430,7 @@
     var q = function (s) { return card.querySelector(s); };
     q(".cx-ttl").value = p.title;
     q(".cx-ymin").value = p.ymin; q(".cx-ymax").value = p.ymax;
-    card.addEventListener("mousedown", function () { setActive(p.id); }, true);
+    card.addEventListener("mousedown", function (ev) { pick(p.id, ev); }, true);
     q(".cx-ttl").addEventListener("input", function () { p.title = q(".cx-ttl").value; drawList(); render(p); save(); });
     q(".cx-ymin").addEventListener("change", function () { p.ymin = q(".cx-ymin").value; render(p); save(); });
     q(".cx-ymax").addEventListener("change", function () { p.ymax = q(".cx-ymax").value; render(p); save(); });
@@ -409,13 +440,12 @@
     q(".cx-del").addEventListener("click", function () {
       if (p.items.length && !confirm("Delete the plot '" + p.title + "'?")) return;
       var i = S.panes.indexOf(p); S.panes.splice(i, 1);
-      var el = cards[p.id]; Plotly.purge(el.querySelector(".cx-plot")); el.remove(); delete cards[p.id];
-      if (active === p.id) active = S.panes.length ? S.panes[Math.max(0, i - 1)].id : null;
-      layoutCards(); drawList(); save(); });
+      dropCard(p, i); layoutCards(); drawList(); save(); });
     q(".cx-dup").addEventListener("click", function () {
-      var c = pane(p.title + " (copy)"); c.ymin = p.ymin; c.ymax = p.ymax;
+      var c = pane(p.title + " (copy)");
+      ["ymin", "ymax", "xmin", "xmax", "xlog"].forEach(function (k) { c[k] = p[k]; });
       c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
-      S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setActive(c.id); layoutCards(); save(); });
+      S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setTargets([c.id]); layoutCards(); save(); });
     // bulk changes to the ticked traces
     function nothing() {
       var n = q(".cx-n"); n.textContent = "tick traces first ←"; n.style.color = "#d62728";
@@ -510,13 +540,43 @@
   });
   function layoutCards() {
     S.panes.forEach(function (p) { main.appendChild(cards[p.id]); });
-    Object.keys(cards).forEach(function (id) { cards[id].classList.toggle("active", +id === active); });
+    markTargets();
   }
-  function setActive(id) {
-    if (active === id) return;
-    active = id; lastClick = -1;
-    Object.keys(cards).forEach(function (k) { cards[k].classList.toggle("active", +k === active); });
-    drawList();
+  function markTargets() {
+    Object.keys(cards).forEach(function (id) { cards[id].classList.toggle("active", targets.indexOf(+id) >= 0); });
+    var n = targets.length;
+    document.getElementById("sel-n").textContent = n ? n + " of " + S.panes.length : "none";
+    var first = targetPanes()[0];
+    if (first) {
+      ["xmin", "xmax", "ymin", "ymax"].forEach(function (k) { document.getElementById("sel-" + k).value = first[k] || ""; });
+      document.getElementById("sel-xlog").value = first.xlog || "";
+    }
+  }
+  function setTargets(ids) {
+    targets = ids.slice(); if (ids.length) anchor = ids[ids.length - 1]; lastClick = -1;
+    markTargets(); drawList();
+  }
+  // a plain click makes the plot the only target (unless it lands on a control of a
+  // plot that is already selected); Ctrl/⌘ adds or drops it; Shift selects the run
+  function pick(id, ev) {
+    var order = S.panes.map(function (p) { return p.id; });
+    if (ev.ctrlKey || ev.metaKey) {
+      var at = targets.indexOf(id), next = targets.slice();
+      if (at >= 0) next.splice(at, 1); else next.push(id);
+      setTargets(next); anchor = id;
+    } else if (ev.shiftKey && order.indexOf(anchor) >= 0) {
+      var a = order.indexOf(anchor), b = order.indexOf(id);
+      var keepAnchor = anchor;
+      setTargets(order.slice(Math.min(a, b), Math.max(a, b) + 1)); anchor = keepAnchor;
+    } else if (!(targets.indexOf(id) >= 0 && ev.target.closest("input, select, button, label, summary, .cx-traces"))) {
+      if (targets.length !== 1 || targets[0] !== id) setTargets([id]);
+    }
+  }
+  function dropCard(p, i) {
+    var el = cards[p.id]; Plotly.purge(el.querySelector(".cx-plot")); el.remove(); delete cards[p.id];
+    var at = targets.indexOf(p.id);
+    if (at >= 0) targets.splice(at, 1);
+    if (!targets.length && S.panes.length) targets = [S.panes[Math.max(0, Math.min(i, S.panes.length) - 1)].id];
   }
 
   var visible = {};
@@ -558,19 +618,43 @@
     });
     var ink = css("--ink"), grid = css("--grid");
     var y = { title: { text: D.ylabel }, gridcolor: grid, zerolinecolor: grid };
-    var lo = p.ymin === "" ? null : +p.ymin, hi = p.ymax === "" ? null : +p.ymax;
-    if (lo !== null && hi !== null) { y.range = [lo, hi]; y.autorange = false; }
-    else if (lo !== null) { y.autorange = true; y.autorangeoptions = { minallowed: lo }; }
-    else if (hi !== null) { y.autorange = true; y.autorangeoptions = { maxallowed: hi }; }
-    else { y.autorange = true; }
+    var lo = p.ymin === "" || p.ymin === undefined ? null : +p.ymin;
+    var hi = p.ymax === "" || p.ymax === undefined ? null : +p.ymax;
+    if (lo !== null || hi !== null) {
+      // an open end takes the shown data's end (plus a margin)
+      var ylo = Infinity, yhi = -Infinity;
+      traces.forEach(function (t) { if (t.visible !== true) return; var a = t.y;
+        for (var i = 0; i < a.length; i++) { var v = a[i]; if (v === null) continue;
+          if (v < ylo) ylo = v; if (v > yhi) yhi = v; } });
+      var pad = isFinite(ylo) && isFinite(yhi) ? Math.max(0.05 * (yhi - ylo), 0.5) : 1;
+      var r0 = lo !== null ? lo : ylo - pad, r1 = hi !== null ? hi : yhi + pad;
+      if (isFinite(r0) && isFinite(r1) && r1 > r0) { y.range = [r0, r1]; y.autorange = false; }
+      else { y.autorange = true; }
+    } else { y.autorange = true; }
+    var xa = { title: { text: D.xlabel }, gridcolor: grid, zerolinecolor: grid, type: p.xlog ? "log" : "linear" };
+    var xlo = p.xmin === "" || p.xmin === undefined ? null : +p.xmin;
+    var xhi = p.xmax === "" || p.xmax === undefined ? null : +p.xmax;
+    if (xlo !== null || xhi !== null) {
+      // an open end takes the data's end
+      var dmin = Infinity, dmax = -Infinity;
+      traces.forEach(function (t) { var a = t.x; for (var i = 0; i < a.length; i++) {
+        if (p.xlog && !(a[i] > 0)) continue; if (a[i] < dmin) dmin = a[i]; if (a[i] > dmax) dmax = a[i]; } });
+      var lo2 = xlo !== null && !(p.xlog && xlo <= 0) ? xlo : dmin, hi2 = xhi !== null ? xhi : dmax;
+      if (isFinite(lo2) && isFinite(hi2) && hi2 > lo2) {
+        xa.range = p.xlog ? [Math.log10(lo2), Math.log10(hi2)] : [lo2, hi2];
+        xa.autorange = false;
+      }
+    }
     var shapes = S.markers ? Object.keys(marks).map(function (x) {
       return { type: "line", xref: "x", yref: "paper", x0: +x, x1: +x, y0: 0, y1: 1,
                line: { color: css("--muted"), width: 1, dash: "dot" } }; }) : [];
     var layout = { title: { text: esc(p.title), font: { size: 13 } }, margin: { l: 56, r: 12, t: 34, b: 42 },
       paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: ink, size: 11 },
-      xaxis: { title: { text: D.xlabel }, gridcolor: grid, zerolinecolor: grid }, yaxis: y,
+      xaxis: xa, yaxis: y,
       showlegend: S.legend === "on" || (S.legend === "auto" && traces.length <= 12),
-      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes, uirevision: p.id };
+      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes,
+      // a zoom survives redraws, but new axis settings take effect
+      uirevision: [p.id, p.xmin, p.xmax, p.xlog, p.ymin, p.ymax].join("|") };
     // a narrow window: the legend goes under the plot, and the window grows by
     // the legend's height so the plot keeps its size
     var below = layout.showlegend && el.clientWidth < 760;
@@ -591,6 +675,7 @@
     el.dataset.drawn = 1;
   }
   function changed(p) { render(p); drawList(); save(); }
+  function changedMany(ps) { ps.forEach(function (p) { render(p); }); drawList(); save(); }
 
   // ---------------------------------------------------------------- toolbar
   function applyView() {
@@ -607,7 +692,7 @@
   }
   function redrawAll() { S.panes.forEach(function (p) { render(p); }); }
   document.getElementById("newpane").addEventListener("click", function () {
-    var p = pane("Plot " + (S.panes.length + 1)); S.panes.push(p); addCard(p); layoutCards(); setActive(p.id);
+    var p = pane("Plot " + (S.panes.length + 1)); S.panes.push(p); addCard(p); layoutCards(); setTargets([p.id]);
     if (!S.side) { S.side = true; applyView(); }
     cards[p.id].scrollIntoView({ behavior: "smooth", block: "nearest" }); save();
   });
@@ -624,7 +709,7 @@
     Object.keys(cards).forEach(function (id) { Plotly.purge(cards[id].querySelector(".cx-plot")); cards[id].remove(); });
     cards = {}; visible = {};
     if (!S.panes.length) S.panes.push(pane("Plot 1"));
-    active = S.panes[0].id;
+    targets = [S.panes[0].id]; anchor = targets[0];
     S.panes.forEach(addCard); applyView(); layoutCards(); drawList(); save();
   }
   document.getElementById("savelayout").addEventListener("click", function () {
@@ -648,9 +733,36 @@
     S = initial(); rebuild();
   });
 
+  document.getElementById("sel-all").addEventListener("click", function () {
+    setTargets(S.panes.map(function (p) { return p.id; })); });
+  document.getElementById("sel-apply").addEventListener("click", function () {
+    var tp = targetPanes(), v = function (k) { return document.getElementById("sel-" + k).value; };
+    tp.forEach(function (p) {
+      ["xmin", "xmax", "ymin", "ymax"].forEach(function (k) { p[k] = v(k); });
+      p.xlog = v("xlog");
+      var c = cards[p.id];
+      c.querySelector(".cx-ymin").value = p.ymin; c.querySelector(".cx-ymax").value = p.ymax;
+      render(p, true);
+    });
+    save();
+  });
+  document.getElementById("sel-clear").addEventListener("click", function () {
+    var tp = targetPanes().filter(function (p) { return p.items.length; });
+    if (!tp.length || !confirm("Remove every curve from " + tp.length + " plot(s)?")) return;
+    tp.forEach(function (p) { p.items = []; }); changedMany(tp);
+  });
+  document.getElementById("sel-del").addEventListener("click", function () {
+    var tp = targetPanes();
+    if (!tp.length || !confirm("Delete " + tp.length + " plot(s)?")) return;
+    tp.forEach(function (p) { var i = S.panes.indexOf(p); S.panes.splice(i, 1); dropCard(p, i); });
+    if (!S.panes.length) { var p0 = pane("Plot 1"); S.panes.push(p0); addCard(p0); targets = [p0.id]; }
+    layoutCards(); drawList(); save();
+  });
+
   S.panes.forEach(addCard);
   applyView(); layoutCards(); drawList();
-  window.chanxtPlots = { state: function () { return S; }, layout: toLayout, active: function () { return active; } };
+  window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
+                         targets: function () { return targets.slice(); } };
 })();
 </script>
 </body>
