@@ -79,7 +79,7 @@ def net_sort_key(analysis: Analysis):
 
 
 _KIND_ORDER = {k: i for i, k in enumerate(
-    ("IL", "RL", "PSXT", "PSXT_TYPE", "XT", "VTF", "PS_VTF", "PS_VTF_TYPE", "XT_VTF"))}
+    ("IL", "RL", "PSXT", "PSXT_TYPE", "XT", "VTF", "VTF_RL", "PS_VTF", "PS_VTF_TYPE", "XT_VTF"))}
 
 
 def sort_keys(analysis: Analysis, keys) -> List[Key]:

@@ -236,7 +236,24 @@ class GuiTests(unittest.TestCase):
         w.check_open.setChecked(False)
         w.on_save_html()
         with open(html, encoding="utf-8") as fh:
-            self.assertIn("WRITE VTF | DQ3 SoC\\u2192DRAM", fh.read())
+            self.assertIn("WRITE VTF-IL | DQ3 SoC\\u2192DRAM", fh.read())
+        # CA nets get their own Ron / ODT
+        self._pick(w.pick_dir, "re:^CA")
+        w.vtf_tx_editor.edits["r"].setText("48")
+        set_combo(w.vtf_tx_editor.combo, "r")
+        w._set_vtf_nets("tx")
+        set_combo(w.vtf_rx_editor.combo, "r")
+        w.vtf_rx_editor.edits["r"].setText("80")
+        w._set_vtf_nets("rx")
+        self.assertEqual(s.vtf_tx_of("CA1").r, 48.0)
+        self.assertEqual(s.vtf_rx_of("CA1").r, 80.0)
+        self.assertEqual(s.vtf_rx_of("DQ1").type, "rc_parallel")  # the default is untouched
+        self.assertEqual(w.table_vtf_nets.rowCount(), 3)
+        self.assertTrue(w.compute())
+        self.assertTrue(any(k.kind == "VTF_RL" for k in w.analysis.keys("lp5_revA")))
+        self._pick(w.pick_dir, "CA1")
+        w._set_vtf_nets(None)
+        self.assertNotIn("CA1", s.vtf_nets)
 
     def test_termination_tab(self):
         w = self._loaded()

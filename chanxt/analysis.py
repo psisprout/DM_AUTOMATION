@@ -23,10 +23,15 @@ real terminations - every IN port a 1 V source behind the driver impedance
 (Ron), every OUT port loaded by the receiver (ODT, || C).  A driver given as
 R || C is Ron from the source with C from the pad to ground:
 
-* ``VTF``          V(victim OUT) / Vs(victim IN)
-* ``XT_VTF``       V(victim OUT) / Vs(aggressor IN)
-* ``PS_VTF``       power sum of every XT_VTF
-* ``PS_VTF_TYPE``  power sum of the NEXT (or FEXT) ones
+* ``VTF``          (VTF-IL)   V(victim OUT) / Vs(victim IN)
+* ``VTF_RL``       (VTF-RL)   reflection looking in at an IN or OUT port, every
+                              other port on its termination, referred to the
+                              port's own Ron / ODT resistance
+* ``XT_VTF``       (VTF-XT)   V(victim OUT) / Vs(aggressor IN)
+* ``PS_VTF``       (VTF-PSXT) power sum of every VTF-XT
+* ``PS_VTF_TYPE``  (VTF-PSNEXT / VTF-PSFEXT) the NEXT (or FEXT) ones
+
+Driver and receiver come from the scenario, or a net's own (``vtf_nets``).
 
 With ``Γ`` the reflection of each port's load (the source impedance at a
 driven port), ``b = (I - S Γ)^-1 S c`` and ``V_k = √Z0 (1 + Γ_k) b_k``, where
@@ -46,17 +51,19 @@ from .terminate import load_gamma, reduce_complex, reduce_power
 from .touchstone import Network
 from .units import natural_key
 
-ALL_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT", "VTF", "PS_VTF", "PS_VTF_TYPE", "XT_VTF")
+ALL_KINDS = ("IL", "RL", "PSXT", "PSXT_TYPE", "XT",
+             "VTF", "VTF_RL", "PS_VTF", "PS_VTF_TYPE", "XT_VTF")
 KIND_LABELS = {
     "IL": "IL (IN -> OUT)",
     "RL": "RL (IN and OUT ports)",
     "PSXT": "PSXT - total crosstalk",
     "PSXT_TYPE": "PSNEXT / PSFEXT part of PSXT",
     "XT": "XT - each aggressor",
-    "VTF": "VTF (Ron / ODT terminated)",
-    "PS_VTF": "PS-VTF - total crosstalk VTF",
-    "PS_VTF_TYPE": "PSNEXT / PSFEXT part of PS-VTF",
-    "XT_VTF": "XT-VTF - each aggressor",
+    "VTF": "VTF-IL (Ron -> ODT voltage transfer)",
+    "VTF_RL": "VTF-RL (reflection vs the port's Ron / ODT)",
+    "PS_VTF": "VTF-PSXT - total crosstalk",
+    "PS_VTF_TYPE": "VTF-PSNEXT / VTF-PSFEXT part",
+    "XT_VTF": "VTF-XT - each aggressor",
 }
 #: kinds with one curve per aggressor - the ones that need aggressor filtering
 PER_AGGRESSOR = ("XT", "XT_VTF")
@@ -238,30 +245,42 @@ class Analysis:
         z0 = np.array([float(net.z0[i]) for i in keep])
         k_n = len(keep)
         g = np.zeros((len(f), k_n), dtype=complex)
-        ins = []
-        for _, (_, kin, outs) in md.roles[scen.name].items():
-            g[:, kin] = load_gamma(scen.vtf_tx, f, z0[kin])
+        zref = z0.copy()  # what VTF-RL is referred to: the port's own Ron / ODT
+        ins, outs_all, src = [], [], []
+        for net_name, (_, kin, outs) in md.roles[scen.name].items():
+            tx, rx = scen.vtf_tx_of(net_name), scen.vtf_rx_of(net_name)
+            g[:, kin] = load_gamma(tx, f, z0[kin])
+            zref[kin] = _ref_ohm(tx, z0[kin])
             ins.append(kin)
+            src.append(_source_scale(tx, f))
             for _, ko in outs:
-                g[:, ko] = load_gamma(scen.vtf_rx, f, z0[ko])
-        # the driver's C sits from the pad to ground, after Ron: in Thevenin form
-        # the source impedance is R || C and the source is Vs / (1 + jwRC)
-        src = np.ones(len(f), dtype=complex)
-        tx = scen.vtf_tx
-        if tx.type == "rc_parallel":
-            src = 1.0 / (1.0 + 2j * np.pi * f * tx.r * tx.c)
-        elif tx.type == "c":
-            src = np.zeros(len(f), dtype=complex)  # a capacitor alone drives nothing
+                g[:, ko] = load_gamma(rx, f, z0[ko])
+                zref[ko] = _ref_ohm(rx, z0[ko])
+                outs_all.append(ko)
+        src_a = np.stack(src, axis=1)  # (F, n_in)
+        n_in = len(ins)
+        cols = np.array(ins + outs_all)
+        ins_a = np.array(ins)
         power = np.zeros((len(f), k_n, k_n), dtype=np.float32)
         eye = np.eye(k_n, dtype=complex)
-        cols = np.array(ins)
         for a in range(0, len(f), 64):
             sl = slice(a, a + 64)
             sb, gb = s[sl], g[sl]
-            x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, cols])  # (c, K, n_in)
-            v = (1 + gb)[:, :, None] * x * ((1 - gb[:, cols]) / 2)[:, None, :]
-            v = v * np.sqrt(z0[:, None] / z0[cols][None, :])[None] * src[sl][:, None, None]
-            power[sl][:, :, cols] = (v.real ** 2 + v.imag ** 2).astype(np.float32)
+            # M = (I - S G)^-1 S, the columns of the driven and the receiving ports
+            x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, cols])
+            xi = x[:, :, :n_in]
+            v = (1 + gb)[:, :, None] * xi * ((1 - gb[:, ins_a]) / 2)[:, None, :]
+            v = v * np.sqrt(z0[:, None] / z0[ins_a][None, :])[None] * src_a[sl][:, None, :]
+            power[sl][:, :, ins_a] = (v.real ** 2 + v.imag ** 2).astype(np.float32)
+            # VTF-RL on the diagonal: looking in from port k with every other port
+            # on its termination, referred to port k's own Ron / ODT
+            for c, k in enumerate(cols):
+                m = x[:, k, c]
+                sk = m / (1 + gb[:, k] * m)  # M_kk = S'_kk / (1 - G_k S'_kk)
+                num = (1 + sk) * z0[k] - (1 - sk) * zref[k]
+                den = (1 + sk) * z0[k] + (1 - sk) * zref[k]
+                rl = num / den
+                power[sl][:, k, k] = (rl.real ** 2 + rl.imag ** 2).astype(np.float32)
         md.datasets.append(Dataset(power=power, pos=pos, terms=terms))
         return len(md.datasets) - 1
 
@@ -269,8 +288,10 @@ class Analysis:
         name = scen.name
         roles = md.roles[scen.name]
         for v, (vin, kin, outs) in roles.items():
+            self._add(md, Key(name, "VTF_RL", vin, v), Item(ds, kin, (kin,)))
             for x, kx in outs:
                 self._add(md, Key(name, "VTF", x, v, "", vin), Item(ds, kx, (kin,)))
+                self._add(md, Key(name, "VTF_RL", x, v), Item(ds, kx, (kx,)))
                 total: List[int] = []
                 by_type: Dict[str, List[int]] = {"NEXT": [], "FEXT": []}
                 for a, (ain, ka, _) in roles.items():
@@ -460,6 +481,23 @@ class Analysis:
 # ----------------------------------------------------------------------
 
 
+def _ref_ohm(rule: TermRule, z0: float) -> float:
+    """The resistance a VTF-RL is referred to: the termination's R, else Z0."""
+    if rule.type in ("r", "rc_parallel", "rc_series") and rule.r > 0:
+        return float(rule.r)
+    return float(z0)
+
+
+def _source_scale(tx: TermRule, f: np.ndarray) -> np.ndarray:
+    """A driver R || C is Ron from the source and C from the pad to ground: in
+    Thevenin form the source is Vs / (1 + jwRC) behind R || C."""
+    if tx.type == "rc_parallel":
+        return 1.0 / (1.0 + 2j * np.pi * f * tx.r * tx.c)
+    if tx.type == "c":
+        return np.zeros(len(f), dtype=complex)  # a capacitor alone drives nothing
+    return np.ones(len(f), dtype=complex)
+
+
 def worse_is_lower(kind: str) -> bool:
     """IL is worst at its lowest value; everything else at its highest."""
     return kind in ("IL", "VTF")
@@ -481,15 +519,17 @@ def label(key: Key, multi_loc: bool = False, xtype: str = "") -> str:
     if k == "PSXT_TYPE":
         return f"{s}PS{a}@{key.obs} | {v}"
     if k == "VTF":
-        return f"{s}VTF | {v} {key.src}→{key.obs}"
+        return f"{s}VTF-IL | {v} {key.src}→{key.obs}"
+    if k == "VTF_RL":
+        return f"{s}VTF-RL@{key.obs} | {v}"
     if k == "XT_VTF":
         at = f"@{key.src}" if multi_loc else ""
         tail = f" ({xtype})" if xtype else ""
-        return f"{s}XT-VTF@{key.obs} | {v} ← {a}{at}{tail}"
+        return f"{s}VTF-XT@{key.obs} | {v} ← {a}{at}{tail}"
     if k == "PS_VTF":
-        return f"{s}PS-VTF@{key.obs} | {v}"
+        return f"{s}VTF-PSXT@{key.obs} | {v}"
     if k == "PS_VTF_TYPE":
-        return f"{s}PS{a}-VTF@{key.obs} | {v}"
+        return f"{s}VTF-PS{a}@{key.obs} | {v}"
     return f"{s}{k}@{key.obs} | {v}"
 
 
@@ -504,8 +544,9 @@ def metric_short(key: Key) -> str:
     if key.kind == "PSXT_TYPE":
         return f"PS{key.aggr}"
     if key.kind == "PS_VTF_TYPE":
-        return f"PS{key.aggr}-VTF"
-    return {"XT_VTF": "XT-VTF", "PS_VTF": "PS-VTF"}.get(key.kind, key.kind)
+        return f"VTF-PS{key.aggr}"
+    return {"VTF": "VTF-IL", "VTF_RL": "VTF-RL", "XT_VTF": "VTF-XT",
+            "PS_VTF": "VTF-PSXT"}.get(key.kind, key.kind)
 
 
 def _db(p):

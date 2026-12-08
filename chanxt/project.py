@@ -141,6 +141,24 @@ class Scenario:
     vtf: bool = False
     vtf_tx: TermRule = field(default_factory=lambda: TermRule(type="r", r=40.0))
     vtf_rx: TermRule = field(default_factory=lambda: TermRule(type="r", r=40.0))
+    #: net -> {"tx": driver, "rx": receiver}: a net's own Ron / ODT in this scenario
+    vtf_nets: Dict[str, Dict[str, TermRule]] = field(default_factory=dict)
+
+    def vtf_tx_of(self, net: str) -> TermRule:
+        return self.vtf_nets.get(net, {}).get("tx") or self.vtf_tx
+
+    def vtf_rx_of(self, net: str) -> TermRule:
+        return self.vtf_nets.get(net, {}).get("rx") or self.vtf_rx
+
+    def set_vtf_net(self, net: str, which: str, rule: Optional[TermRule]) -> None:
+        """A net's own driver ("tx") or receiver ("rx"); None goes back to the default."""
+        own = self.vtf_nets.setdefault(net, {})
+        if rule is None:
+            own.pop(which, None)
+        else:
+            own[which] = TermRule(type=rule.type, r=rule.r, l=rule.l, c=rule.c)
+        if not own:
+            self.vtf_nets.pop(net, None)
 
 
 @dataclass
@@ -512,7 +530,9 @@ class Project:
             "scenarios": [
                 {"name": s.name, "ports": dict(s.ports), "idle_term": _term_dict(s.idle),
                  "auto": s.auto, "model_ports": {a: dict(d) for a, d in s.model_ports.items()},
-                 "vtf": s.vtf, "vtf_tx": _term_dict(s.vtf_tx), "vtf_rx": _term_dict(s.vtf_rx)}
+                 "vtf": s.vtf, "vtf_tx": _term_dict(s.vtf_tx), "vtf_rx": _term_dict(s.vtf_rx),
+                 "vtf_nets": {n: {k: _term_dict(t) for k, t in d.items()}
+                              for n, d in s.vtf_nets.items()}}
                 for s in self.scenarios
             ],
             "speed": {"default_gbps": self.default_gbps, "nets": dict(self.net_gbps)},
@@ -554,7 +574,9 @@ class Project:
                      model_ports={a: dict(v) for a, v in s.get("model_ports", {}).items()},
                      vtf=bool(s.get("vtf", False)),
                      vtf_tx=_term_from(s["vtf_tx"]) if "vtf_tx" in s else TermRule(type="r", r=40.0),
-                     vtf_rx=_term_from(s["vtf_rx"]) if "vtf_rx" in s else TermRule(type="r", r=40.0))
+                     vtf_rx=_term_from(s["vtf_rx"]) if "vtf_rx" in s else TermRule(type="r", r=40.0),
+                     vtf_nets={n: {k: _term_from(t) for k, t in d.items()}
+                               for n, d in s.get("vtf_nets", {}).items()})
             for s in d.get("scenarios", [])
         ]
         speed = d.get("speed", {})

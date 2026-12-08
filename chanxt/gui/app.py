@@ -918,13 +918,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.box_vtf = QtWidgets.QGroupBox(
             "VTF (voltage transfer with real terminations) for this scenario")
         g = QtWidgets.QGridLayout(self.box_vtf)
-        self.check_vtf = QtWidgets.QCheckBox("Compute VTF, XT-VTF, PS-VTF")
+        self.check_vtf = QtWidgets.QCheckBox("Compute VTF-IL / VTF-RL / VTF-XT / VTF-PSXT")
         self.check_vtf.setToolTip(
             "Each IN port: a 1 V source behind the driver impedance (Ron);\n"
             "driver R || C = Ron from the source, C from the pad to ground.\n"
             "Each OUT port: the receiver load (ODT, optionally || C to ground).\n"
             "VTF = V(victim OUT) / Vs(victim IN); XT-VTF = V(victim OUT) / Vs(aggressor IN).")
         g.addWidget(self.check_vtf, 0, 0, 1, 3)
+        self.vtf_body = QtWidgets.QWidget()
+        g.addWidget(self.vtf_body, 1, 0, 1, 3)
+        g = QtWidgets.QGridLayout(self.vtf_body)
+        g.setContentsMargins(0, 0, 0, 0)
         lab_tx = QtWidgets.QLabel("Driver (IN ports)")
         lab_tx.setToolTip("R: Ron.  R || C: Ron from the source, C (pad) from the pad to ground.")
         g.addWidget(lab_tx, 1, 0)
@@ -933,10 +937,31 @@ class MainWindow(QtWidgets.QMainWindow):
         g.addWidget(QtWidgets.QLabel("Receiver (OUT ports)"), 2, 0)
         self.vtf_rx_editor = LoadEditor()
         g.addWidget(self.vtf_rx_editor, 2, 1)
-        self.btn_vtf = small_button("Set for this scenario")
+        self.btn_vtf = small_button("Set as the scenario's default")
         g.addWidget(self.btn_vtf, 1, 2, 2, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Nets of the ports selected above ->"))
+        self.btn_vtf_net_tx = small_button("Set driver", "These nets get the driver above, "
+                                                         "instead of the scenario's default")
+        self.btn_vtf_net_rx = small_button("Set receiver", "These nets get the receiver above, "
+                                                           "instead of the scenario's default")
+        self.btn_vtf_net_clear = small_button("Back to the scenario's", "Forget these nets' own "
+                                                                        "driver and receiver")
+        for b in (self.btn_vtf_net_tx, self.btn_vtf_net_rx, self.btn_vtf_net_clear):
+            row.addWidget(b)
+        row.addStretch(1)
+        g.addLayout(row, 3, 0, 1, 3)
+        self.table_vtf_nets = QtWidgets.QTableWidget(0, 3)
+        self.table_vtf_nets.setHorizontalHeaderLabels(["Net with its own", "Driver", "Receiver"])
+        self.table_vtf_nets.verticalHeader().setVisible(False)
+        self.table_vtf_nets.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table_vtf_nets.horizontalHeader().setStretchLastSection(True)
+        self.table_vtf_nets.setColumnWidth(0, 130)
+        self.table_vtf_nets.setColumnWidth(1, 200)
+        self.table_vtf_nets.setMaximumHeight(110)
+        g.addWidget(self.table_vtf_nets, 4, 0, 1, 3)
         self.lbl_vtf = hint("")
-        g.addWidget(self.lbl_vtf, 3, 0, 1, 3)
+        g.addWidget(self.lbl_vtf, 5, 0, 1, 3)
         mid.addWidget(self.box_vtf)
         lay.addLayout(mid, 3)
 
@@ -1006,6 +1031,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_dir_shared.clicked.connect(lambda: self._set_dirs(None))
         self.btn_idle.clicked.connect(self.on_set_idle)
         self.btn_vtf.clicked.connect(self.on_set_vtf)
+        self.btn_vtf_net_tx.clicked.connect(lambda: self._set_vtf_nets("tx"))
+        self.btn_vtf_net_rx.clicked.connect(lambda: self._set_vtf_nets("rx"))
+        self.btn_vtf_net_clear.clicked.connect(lambda: self._set_vtf_nets(None))
         self.check_vtf.toggled.connect(self._on_vtf_toggled)
         self.spin_gbps.valueChanged.connect(self._on_speed)
         self.btn_net_gbps.clicked.connect(lambda: self._set_net_speed(True))
@@ -1174,9 +1202,47 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_dir_tab()
 
     def _show_vtf(self, s: Scenario) -> None:
+        self.vtf_body.setVisible(s.vtf)
         self.lbl_vtf.setText(
-            f"{s.name}: " + (f"VTF on - driver {s.vtf_tx.describe()}, receiver {s.vtf_rx.describe()}"
+            f"{s.name}: " + (f"VTF on - default driver {s.vtf_tx.describe()}, receiver "
+                             f"{s.vtf_rx.describe()}; {len(s.vtf_nets)} net(s) with their own"
                              if s.vtf else "VTF off"))
+        from ..units import natural_key
+
+        nets = sorted(s.vtf_nets, key=natural_key)
+        t = self.table_vtf_nets
+        t.setRowCount(len(nets))
+        for r, n in enumerate(nets):
+            own = s.vtf_nets[n]
+            t.setItem(r, 0, ro_item(n))
+            t.setItem(r, 1, ro_item(own["tx"].describe() if "tx" in own else "(default)"))
+            t.setItem(r, 2, ro_item(own["rx"].describe() if "rx" in own else "(default)"))
+
+    def _set_vtf_nets(self, which: Optional[str]) -> None:
+        s = self._scen()
+        if s is None:
+            return
+        nets = sorted({self.project.port_info(p, self.scope)[0] for p in self.pick_dir.selected()} - {""})
+        if not nets:
+            self._status("select ports of the nets first in the table above")
+            return
+        if which is None:
+            for n in nets:
+                s.set_vtf_net(n, "tx", None)
+                s.set_vtf_net(n, "rx", None)
+            what = "the scenario's driver / receiver"
+        else:
+            rule = (self.vtf_tx_editor if which == "tx" else self.vtf_rx_editor).rule()
+            if rule is None:
+                self._status("give the load a value first")
+                return
+            for n in nets:
+                s.set_vtf_net(n, which, rule)
+            what = ("driver " if which == "tx" else "receiver ") + rule.describe()
+        s.auto = False
+        self._show_vtf(s)
+        self.mark_stale()
+        self._status(f"{s.name}: {len(nets)} net(s) -> {what}")
 
     def _on_vtf_toggled(self, on: bool) -> None:
         s = self._scen()

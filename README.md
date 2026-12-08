@@ -240,14 +240,23 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 * 모든 OUT 포트: 리시버 부하(*Receiver*, 예: ODT 60 Ω ‖ C 0.5 pF, C는 패드에서 GND). R, R‖C, R+C, C, L, short, open 중 선택
 * Termination 포트와 idle drop은 S-파라미터 지표와 같은 부하, IN/OUT 없는 quiet net 포트는 Z0
 
-| 이름 | 정의 |
-|---|---|
-| `WRITE VTF \| DQ3 SoC→DRAM` | V(DQ3 OUT) / Vs(DQ3 IN). 짧은 선로의 DC 값은 ODT/(Ron+ODT) (40/60 Ω면 −4.4 dB) |
-| `WRITE XT-VTF@DRAM \| DQ3 ← DQ4 (FEXT)` | V(DQ3 OUT) / Vs(DQ4 IN), NEXT/FEXT 구분은 XT와 같음 |
-| `WRITE PS-VTF@DRAM \| DQ3` | 모든 XT-VTF의 power sum |
-| `WRITE PSNEXT-VTF@DRAM \| DQ3`, `PSFEXT-VTF` | 그중 NEXT 몫, FEXT 몫 |
+* **net별 Ron / ODT**: 위 Driver/Receiver는 시나리오 기본값입니다. 위 포트 표에서 포트를 고르고
+  *Set driver* / *Set receiver*를 누르면 그 포트들의 net만 편집기에 넣은 값을 씁니다(예: CA = Ron 48 / ODT 80, DQ = 40 / 60‖C).
+  *Back to the scenario's*로 되돌리고, net별 값은 아래 표에 나옵니다. VTF를 끄면 이 설정 칸은 접힙니다.
 
-계산은 포트 부하의 반사계수 Γ로 `b = (I − SΓ)⁻¹ S c`, `V = √Z0 (1+Γ) b`이고, 같은 채널을 nodal 해석(Y 행렬 + Norton 전원 + 부하 어드미턴스)으로 푼 값과 0.001 dB 안으로 맞는 것을 테스트로 확인했습니다.
+S-파라미터 지표와 짝을 맞춘 VTF 지표:
+
+| 이름 | 짝 | 정의 |
+|---|---|---|
+| `WRITE VTF-IL \| DQ3 SoC→DRAM` | IL | V(DQ3 OUT) / Vs(DQ3 IN). 짧은 선로의 DC 값은 ODT/(Ron+ODT) (40/60 Ω면 −4.4 dB) |
+| `WRITE VTF-RL@SoC \| DQ3` | RL | IN·OUT 포트에서 채널 쪽을 본 반사(다른 포트는 모두 실제 종단), **그 포트의 Ron / ODT 저항 기준** `(Zin − R)/(Zin + R)` |
+| `WRITE VTF-XT@DRAM \| DQ3 ← DQ4 (FEXT)` | XT | V(DQ3 OUT) / Vs(DQ4 IN), NEXT/FEXT 구분은 XT와 같음 |
+| `WRITE VTF-PSXT@DRAM \| DQ3` | PSXT | 모든 VTF-XT의 power sum |
+| `WRITE VTF-PSNEXT@DRAM \| DQ3`, `VTF-PSFEXT` | PSNEXT/PSFEXT | 그중 NEXT 몫, FEXT 몫 |
+
+VTF-RL의 기준 저항은 종단의 R 값입니다(R, R‖C, R+C). C/L/short/open만 있는 종단은 Z0 기준입니다.
+
+계산은 포트 부하의 반사계수 Γ로 `b = (I − SΓ)⁻¹ S c`, `V = √Z0 (1+Γ) b`입니다(VTF-RL은 같은 해에서 `M_kk = S'_kk/(1 − Γ_k S'_kk)`로 들여다본 반사를 구함). VTF-IL / VTF-XT(net별 Ron·ODT 포함), VTF-RL 모두 같은 채널을 nodal 해석(Y 행렬 + Norton 전원 + 부하 어드미턴스, 입력 임피던스)으로 푼 값과 0.001 dB 안으로 맞는 것을 테스트로 확인했습니다.
 VTF 항목은 4번 탭 Metric, HTML, CSV에서 IL/XT와 똑같이 고르고 볼 수 있습니다. Driver/Receiver 값은 시나리오마다 따로라서 WRITE(SoC Ron → DRAM ODT)와 READ(DRAM Ron → SoC ODT)를 다르게 줄 수 있습니다.
 
 IN/OUT이 아닌 포트(Quiet net, multi-drop의 idle drop)는 계산에서 정한 부하로 종단됩니다.

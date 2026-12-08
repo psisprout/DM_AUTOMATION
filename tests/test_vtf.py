@@ -78,8 +78,8 @@ class VTF(unittest.TestCase):
         np.testing.assert_allclose(a.curve("ch", Key("WRITE", "PS_VTF", "DRAM", "DQ3")),
                                    10 * np.log10(p), atol=1e-3)
         self.assertEqual(a.label(Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC")),
-                         "WRITE VTF | DQ3 SoC→DRAM")
-        self.assertIn("XT-VTF@DRAM | DQ3 ← DQ4", a.label(xts[0]) + a.label(xts[-1]) + "".join(
+                         "WRITE VTF-IL | DQ3 SoC→DRAM")
+        self.assertIn("VTF-XT@DRAM | DQ3 ← DQ4", a.label(xts[0]) + a.label(xts[-1]) + "".join(
             a.label(k) for k in xts))
         # only scenarios with VTF on get VTF items
         self.assertFalse(any(k.kind == "VTF" and k.scen == "READ" for k in a.keys("ch")))
@@ -114,6 +114,63 @@ class VTF(unittest.TestCase):
         plain = self.a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))
         self.assertLess(got[-1], plain[-1] - 0.5)
 
+    def loads(self, scen, tx_of, rx_of, w):
+        """Load admittance per port: Ron / ODT per net as given, other ports as the scenario."""
+        p, net = self.p, self.net
+        yl = np.zeros((len(w), net.nports), dtype=complex)
+        for i, name in enumerate(net.port_names):
+            if p.role_of_port(name, "ch") == ROLE_TERM:
+                yl[:, i] = {"short": 1e9, "open": 0.0, "z0": 1 / 50.0}[p.load_of_port(name, "ch").type]
+                continue
+            d = p.dir_of(scen, name, "ch")
+            n_ = p.port_info(name, "ch")[0]
+            yl[:, i] = tx_of(n_) if d == DIR_IN else rx_of(n_) if d == DIR_OUT else 1 / 50.0
+        return yl
+
+    def test_per_net_driver_and_receiver(self):
+        p, net, scen = self.p, self.net, self.scen
+        scen.set_vtf_net("DQ3", "tx", TermRule(type="r", r=34.0))
+        scen.set_vtf_net("DQ3", "rx", TermRule(type="r", r=120.0))
+        scen.set_vtf_net("DQ4", "rx", TermRule(type="r", r=80.0))
+        try:
+            a = Analysis(p, {"ch": net}).build()
+        finally:
+            scen.vtf_nets = {}
+        w = 2 * np.pi * net.freq
+        ron = {"DQ3": 34.0}
+        odt = {"DQ3": 120.0, "DQ4": 80.0}
+        yl = self.loads(scen, lambda n_: 1 / ron.get(n_, 40.0),
+                        lambda n_: (1 / odt[n_] if n_ in odt else 1 / 60.0 + 1j * w * 0.6e-12), w)
+        names = net.port_names
+        for drive, r_src, key in (("DQ3_SoC", 34.0, Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC")),
+                                  ("DQ4_SoC", 40.0, Key("WRITE", "XT_VTF", "DRAM", "DQ3", "DQ4", "SoC"))):
+            cur = np.zeros((len(w), net.nports, 1), dtype=complex)
+            cur[:, names.index(drive), 0] = 1 / r_src
+            v = np.linalg.solve(self.yp + yl[:, :, None] * np.eye(net.nports)[None], cur)[:, :, 0]
+            np.testing.assert_allclose(a.curve("ch", key), self.db(v[:, names.index("DQ3_DRAM")]),
+                                       atol=1e-3)
+        # DC: 120 / (34 + 120)
+        self.assertAlmostEqual(10 ** (a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))[0] / 20),
+                               120 / 154, delta=0.03)
+
+    def test_vtf_rl_against_the_input_impedance(self):
+        """VTF-RL = (Zin - R) / (Zin + R), Zin with every other port on its termination."""
+        net, scen, a = self.net, self.scen, self.a
+        w = 2 * np.pi * net.freq
+        yl = self.loads(scen, lambda n_: 1 / 40.0, lambda n_: 1 / 60.0 + 1j * w * 0.6e-12, w)
+        names = net.port_names
+        for port, ref, key in (("DQ3_SoC", 40.0, Key("WRITE", "VTF_RL", "SoC", "DQ3")),
+                               ("DQ3_DRAM", 60.0, Key("WRITE", "VTF_RL", "DRAM", "DQ3"))):
+            k = names.index(port)
+            y = self.yp + yl[:, :, None] * np.eye(net.nports)[None]
+            y[:, k, k] -= yl[:, k]  # the port itself looks in, unloaded
+            cur = np.zeros((len(w), net.nports, 1), dtype=complex)
+            cur[:, k, 0] = 1.0
+            zin = np.linalg.solve(y, cur)[:, k, 0]
+            rl = (zin - ref) / (zin + ref)
+            np.testing.assert_allclose(a.curve("ch", key), self.db(rl), atol=1e-3)
+        self.assertEqual(a.label(Key("WRITE", "VTF_RL", "DRAM", "DQ3")), "WRITE VTF-RL@DRAM | DQ3")
+
     def test_saved_with_the_project(self):
         d = self.p.to_dict()
         q = Project.from_dict(d)
@@ -121,6 +178,15 @@ class VTF(unittest.TestCase):
         self.assertTrue(s.vtf)
         self.assertEqual((s.vtf_rx.type, s.vtf_rx.r, s.vtf_rx.c), ("rc_parallel", 60.0, 0.6e-12))
         self.assertFalse(q.scenario("READ").vtf)
+        self.scen.set_vtf_net("CA0", "tx", TermRule(type="r", r=48.0))
+        try:
+            q = Project.from_dict(self.p.to_dict())
+        finally:
+            self.scen.vtf_nets = {}
+        s = q.scenario("WRITE")
+        self.assertEqual(s.vtf_tx_of("CA0").r, 48.0)
+        self.assertEqual(s.vtf_tx_of("DQ0").r, 40.0)
+        self.assertEqual(s.vtf_rx_of("CA0").type, "rc_parallel")
 
 
 if __name__ == "__main__":
