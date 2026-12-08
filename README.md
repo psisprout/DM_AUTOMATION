@@ -234,8 +234,10 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 **VTF (Voltage Transfer Function)** - 2번 탭의 시나리오별 *VTF* 상자에서 켭니다.
 위 지표는 포트가 Z0(50 Ω)로 끝난 S-파라미터 기준이고, VTF는 실제 종단으로 본 전압 전달입니다.
 
-* 그 시나리오의 모든 IN 포트: 1 V 이상 전압원 + 드라이버 임피던스(*Driver*, 예: Ron 40 Ω)
-* 모든 OUT 포트: 리시버 부하(*Receiver*, 예: ODT 60 Ω ‖ C 0.5 pF). R, R‖C, R+C, C, L, short, open 중 선택
+* 그 시나리오의 모든 IN 포트: 1 V 이상 전압원 + 드라이버 임피던스(*Driver*, 예: Ron 40 Ω).
+  Driver를 **R ‖ C**로 주면 전원 → Ron → 패드, 그리고 **패드에서 GND로 C**(드라이버 패드 용량)입니다
+  (Thevenin으로 Zs = R‖C, 전원 Vs/(1+jωRC)).
+* 모든 OUT 포트: 리시버 부하(*Receiver*, 예: ODT 60 Ω ‖ C 0.5 pF, C는 패드에서 GND). R, R‖C, R+C, C, L, short, open 중 선택
 * Termination 포트와 idle drop은 S-파라미터 지표와 같은 부하, IN/OUT 없는 quiet net 포트는 Z0
 
 | 이름 | 정의 |

@@ -20,7 +20,8 @@ drop of a multi-drop bus) take the scenario's idle load.
 
 With VTF on in a scenario, the same set again as voltage transfer with the
 real terminations - every IN port a 1 V source behind the driver impedance
-(Ron), every OUT port loaded by the receiver (ODT, || C):
+(Ron), every OUT port loaded by the receiver (ODT, || C).  A driver given as
+R || C is Ron from the source with C from the pad to ground:
 
 * ``VTF``          V(victim OUT) / Vs(victim IN)
 * ``XT_VTF``       V(victim OUT) / Vs(aggressor IN)
@@ -243,6 +244,14 @@ class Analysis:
             ins.append(kin)
             for _, ko in outs:
                 g[:, ko] = load_gamma(scen.vtf_rx, f, z0[ko])
+        # the driver's C sits from the pad to ground, after Ron: in Thevenin form
+        # the source impedance is R || C and the source is Vs / (1 + jwRC)
+        src = np.ones(len(f), dtype=complex)
+        tx = scen.vtf_tx
+        if tx.type == "rc_parallel":
+            src = 1.0 / (1.0 + 2j * np.pi * f * tx.r * tx.c)
+        elif tx.type == "c":
+            src = np.zeros(len(f), dtype=complex)  # a capacitor alone drives nothing
         power = np.zeros((len(f), k_n, k_n), dtype=np.float32)
         eye = np.eye(k_n, dtype=complex)
         cols = np.array(ins)
@@ -251,7 +260,7 @@ class Analysis:
             sb, gb = s[sl], g[sl]
             x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, cols])  # (c, K, n_in)
             v = (1 + gb)[:, :, None] * x * ((1 - gb[:, cols]) / 2)[:, None, :]
-            v = v * np.sqrt(z0[:, None] / z0[cols][None, :])[None]
+            v = v * np.sqrt(z0[:, None] / z0[cols][None, :])[None] * src[sl][:, None, None]
             power[sl][:, :, cols] = (v.real ** 2 + v.imag ** 2).astype(np.float32)
         md.datasets.append(Dataset(power=power, pos=pos, terms=terms))
         return len(md.datasets) - 1

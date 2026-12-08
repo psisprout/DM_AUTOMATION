@@ -84,6 +84,36 @@ class VTF(unittest.TestCase):
         # only scenarios with VTF on get VTF items
         self.assertFalse(any(k.kind == "VTF" and k.scen == "READ" for k in a.keys("ch")))
 
+    def test_driver_pad_capacitance(self):
+        """Driver R || C: Ron from the source, C from the pad to ground (Norton: Vs/R in, 1/R + jwC)."""
+        p, net, scen = self.p, self.net, self.scen
+        old = scen.vtf_tx
+        scen.vtf_tx = TermRule(type="rc_parallel", r=40.0, c=0.8e-12)
+        try:
+            a = Analysis(p, {"ch": net}).build()
+        finally:
+            scen.vtf_tx = old
+        w = 2 * np.pi * net.freq
+        n = net.nports
+        names = net.port_names
+        yl = np.zeros((len(w), n), dtype=complex)
+        for i, name in enumerate(names):
+            if p.role_of_port(name, "ch") == ROLE_TERM:
+                yl[:, i] = {"short": 1e9, "open": 0.0, "z0": 1 / 50.0}[p.load_of_port(name, "ch").type]
+            else:
+                d = p.dir_of(scen, name, "ch")
+                yl[:, i] = (1 / 40.0 + 1j * w * 0.8e-12 if d == DIR_IN else
+                            1 / 60.0 + 1j * w * 0.6e-12 if d == DIR_OUT else 1 / 50.0)
+        k = names.index("DQ3_SoC")
+        cur = np.zeros((len(w), n, 1), dtype=complex)
+        cur[:, k, 0] = 1 / 40.0
+        v = np.linalg.solve(self.yp + yl[:, :, None] * np.eye(n)[None], cur)[:, :, 0]
+        got = a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))
+        np.testing.assert_allclose(got, self.db(v[:, names.index("DQ3_DRAM")]), atol=1e-3)
+        # the pad C costs something at high frequency
+        plain = self.a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))
+        self.assertLess(got[-1], plain[-1] - 0.5)
+
     def test_saved_with_the_project(self):
         d = self.p.to_dict()
         q = Project.from_dict(d)
