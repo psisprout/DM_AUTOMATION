@@ -1,7 +1,9 @@
 """인터랙티브 HTML 그래프 (한 파일, 외부 라이브러리·인터넷 없이 브라우저에서 열림).
 
-확대/축소(휠, 드래그), 이동, 파형 켜고 끄기, 겹쳐/나눠 보기, 십자선 값 표시, 보이는 구간 통계,
-A/B 커서 구간 통계, 다크 모드, PNG 저장. 화면은 확대할 때마다 그 구간의 원래 점으로 다시 그린다.
+파형 뷰어처럼: 왼쪽 신호 목록(파일별 트리), 여러 패널(추가·삭제·이름·높이·접기·크게), 패널 사이 끌어다 놓기
+(Ctrl = 복사), 창(탭) 여러 개, 되돌리기. 확대/축소(휠, 드래그), 이동, 값 표시, 보이는 구간 통계, A/B·측정 커서,
+이동평균, 축 범위 입력, 다크 모드, PNG 저장, 화면에서 파일 열기. 확대할 때마다 그 구간의 원래 점으로 다시 그린다.
+처음 화면: mode=overlay → 그릴 파형을 한 패널에, stack → 파형마다 패널 하나. visible에 없는 파형은 목록에만 둔다.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from .common import fmt_t
 TEMPLATE = Path(__file__).with_name("viewer_template.html")
 MAX_TOTAL = 4_000_000      # HTML 하나에 넣는 전체 점 수 (파일 크기 ≈ 점 수 × 16 byte)
 MAX_TRACE = 1_000_000      # 파형 하나에 넣는 최대 점 수
-MAX_TRACES = 16            # 색 8개 × (실선, 점선)
+MAX_TRACES = 64            # HTML 하나에 넣는 파형 수 (그리지 않고 목록에만 두는 것 포함)
 
 
 def _b64(a: np.ndarray) -> str:
@@ -46,13 +48,19 @@ def decimate_minmax(t: np.ndarray, i: np.ndarray, m: int):
 
 def write_html(profs, out_path, title=None, visible=None, t_start=None, t_end=None, mode="overlay", ma=None,
                ma_raw="dim", y_min=None, y_max=None):
-    """profs: [Profile]. visible: 처음에 켜 둘 이름 집합 (None이면 전부).
+    """profs: [Profile]. visible: 처음에 그릴 이름 집합 (None이면 전부, 나머지는 왼쪽 신호 목록에만).
     ma: 처음부터 켜 둘 이동평균 창 길이[s] (None이면 꺼짐, 화면에서 언제든 바꿀 수 있음). ma_raw: dim|show|hide"""
     if len(profs) > MAX_TRACES:
         raise ValueError(f"한 그래프에는 파형을 {MAX_TRACES}개까지 넣을 수 있습니다 (요청 {len(profs)}개).")
-    budget = max(20_000, min(MAX_TRACE, MAX_TOTAL // max(1, len(profs))))
+    vis = [visible is None or p.name in visible for p in profs]
+    n_vis, n_hid = sum(vis), len(profs) - sum(vis)
+    # 표시용 점 수: 처음에 그리는 파형에 먼저 (목록에만 두는 파형이 많아도 그리는 파형이 거칠어지지 않게)
+    share = MAX_TOTAL * 3 // 4 if n_vis and n_hid else MAX_TOTAL
+    b_vis = max(20_000, min(MAX_TRACE, share // max(1, n_vis)))
+    b_hid = max(20_000, min(MAX_TRACE, (MAX_TOTAL - share if n_vis else MAX_TOTAL) // max(1, n_hid)))
     traces, notes = [], []
-    for p in profs:
+    for p, shown_now in zip(profs, vis):
+        budget = b_vis if shown_now else b_hid
         t, i, changed = ops.monotonic_view(p.t, p.i)
         note = []
         if changed:
@@ -71,7 +79,7 @@ def write_html(profs, out_path, title=None, visible=None, t_start=None, t_end=No
             "t": _b64(np.asarray(t, dtype="<f8")),
             "i": _b64(np.asarray(i, dtype="<f4")),
             "points": int(len(p.t)),
-            "visible": True if visible is None else p.name in visible,
+            "visible": shown_now,
             "note": "; ".join(note),
         })
     view = None
@@ -82,7 +90,7 @@ def write_html(profs, out_path, title=None, visible=None, t_start=None, t_end=No
     shown = [p.name for p in profs if visible is None or p.name in visible]
     data = {
         "title": title or ", ".join(shown[:6]) + (" …" if len(shown) > 6 else ""),
-        "subtitle": f"{_dt.datetime.now():%Y-%m-%d %H:%M} · 파형 {len(profs)}개 · current profile MCP",
+        "subtitle": f"{_dt.datetime.now():%Y-%m-%d %H:%M} 생성 · current profile MCP",
         "traces": traces,
         "view": view,
         "mode": mode,

@@ -454,11 +454,6 @@ def cmd_plot(a):
     others = [n for n in list_names() if n not in names] if a.all_profiles else []
     if not names and not others:
         raise UserInputError("그릴 파형 이름(names)이 필요합니다. list_current_profiles로 이름을 확인해 주세요.")
-    if len(names) + len(others) > 16:
-        if len(names) > 16:
-            raise UserInputError(f"한 그래프에는 파형을 16개까지 넣을 수 있습니다 (요청 {len(names)}개). 나눠서 그려 주세요.")
-        others = others[:16 - len(names)]
-    profs = [load_profile(n) for n in names + others]
     ts, te = q_time(a.t_start, "t_start"), q_time(a.t_end, "t_end")
     if a.output:
         out, is_new = check_output_file(a.output, a.overwrite, (".html", ".htm", ".png", ".svg", ".pdf"))
@@ -467,9 +462,16 @@ def cmd_plot(a):
         d.mkdir(exist_ok=True)
         stem = sanitize_name("_".join(names or ["workspace"]))[:60]
         out, is_new = (d / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}.html").resolve(), True
+    is_html = out.suffix.lower() in (".html", ".htm")
+    from cplib import viewer
+    limit = viewer.MAX_TRACES if is_html else 16      # 그림 파일(png 등)은 색 구분 때문에 16개까지
+    if len(names) + len(others) > limit:
+        if len(names) > limit:
+            raise UserInputError(f"한 그래프에는 파형을 {limit}개까지 넣을 수 있습니다 (요청 {len(names)}개). 나눠서 그려 주세요.")
+        others = others[:limit - len(names)]
+    profs = [load_profile(n) for n in names + others]
     notes = []
-    if out.suffix.lower() in (".html", ".htm"):
-        from cplib import viewer
+    if is_html:
         ma = q_time(a.moving_average, "moving_average") if a.moving_average else None
         if bool(a.y_min) != bool(a.y_max):
             raise UserInputError("Y축 범위는 y_min과 y_max를 둘 다 지정해 주세요.")
@@ -479,12 +481,16 @@ def cmd_plot(a):
                                   "stack" if a.separate else "overlay", ma, a.ma_raw,
                                   q_cur(a.y_min, "y_min") if a.y_min else None, q_cur(a.y_max, "y_max") if a.y_max else None)
         kind = "인터랙티브 HTML 그래프"
-        how = (" 브라우저(Firefox/Chrome)로 열면 휠로 확대·축소, 드래그로 구간 확대, 오른쪽 목록에서 파형 켜기/끄기, A/B 커서, "
-               "위쪽 칸에서 이동평균 창 길이 바꾸기를 할 수 있습니다.")
+        how = (" 브라우저(Firefox/Chrome)로 열면 왼쪽 신호 목록에서 신호를 골라 패널로 끌어다 놓기, 패널 추가·삭제·이름 바꾸기·"
+               "높이 조절, 창(탭) 추가, 휠로 확대·축소, 드래그로 구간 확대, A/B·측정 커서, 이동평균 창 길이 바꾸기, "
+               "'파일 열기'로 다른 파형 파일 띄우기를 할 수 있습니다.")
+        if a.separate:
+            how += " 파형마다 패널 하나씩 나눠 둔 상태로 열립니다."
         if ma:
             how += f" {fmt_t(ma)} 이동평균 선을 켜 둔 상태로 열립니다."
         if others:
-            how += f" 작업공간의 다른 파형 {len(others)}개도 넣어 두었습니다 (처음엔 꺼져 있음)."
+            how += (f" 작업공간의 다른 파형 {len(others)}개는 왼쪽 신호 목록에만 넣어 두었습니다 "
+                    "(패널로 끌어다 놓거나 더블클릭하면 그려짐).")
     else:
         from cplib import plot
         plot.plot_profiles(profs, str(out), ts, te, a.separate, a.title)

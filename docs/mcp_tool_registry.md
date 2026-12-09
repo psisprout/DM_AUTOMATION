@@ -18,7 +18,7 @@
 | `transform_current_profile` | 파형 하나 변환: 자르기, 시간 배율/이동, 전류 배율/offset, 음수 제거, 스무딩, 재샘플링, 반복, 점 추가 | `name`(필수), `t_start`/`t_end`, `rezero`, `time_scale`, `time_shift`, `current_scale`, `current_offset`, `clip_negative`, `smooth_time`, `resample_dt`, `repeat`, `repeat_period`, `repeat_fill`, `add_points`, `result_name` | `result_name`, `applied`(적용 순서대로), `profile`, `notes` |
 | `combine_current_profiles` | 여러 파형 가중합(더하기/빼기/평균) 또는 이어붙이기 | `names`(필수), `weights`, `mode`, `outside`, `dt`, `result_name` | `result_name`, `profile`, `notes` |
 | `align_current_profiles` | 켜지는 edge(di/dt 큰 곳) 기준으로 target을 시간 이동해 ref에 맞춤 | `ref`, `targets`(필수), `method`, `direction`, `edge_index`, `threshold`, `smooth_time`, `max_shift`, `suffix` | `ref_edge`, `results`(target별 `shift`·`result_name`), `result_names` |
-| `plot_current_profiles` | 인터랙티브 HTML 그래프 생성 (확대·축소, 파형 켜기/끄기, 이동평균, 커서, 축 범위) | `names`(필수, 앞쪽이 위에 그려짐), `all_profiles`, `t_start`/`t_end`, `y_min`/`y_max`, `separate`, `moving_average`, `moving_average_raw`, `title`, `output_path` | `plot_path`(.html), `notes`, `created` |
+| `plot_current_profiles` | 인터랙티브 HTML 그래프 생성 (신호 목록·여러 패널·끌어다 놓기·창 탭, 확대·축소, 이동평균, 커서, 축 범위) | `names`(필수, 앞쪽이 위에 그려짐), `all_profiles`, `t_start`/`t_end`, `y_min`/`y_max`, `separate`, `moving_average`, `moving_average_raw`, `title`, `output_path` | `plot_path`(.html), `notes`, `created` |
 | `export_current_profile` | 파일로 저장: csv / txt / pwl / HSPICE `.inc` / 원본과 같은 양식 | `name`, `output_path`(필수), `format`, `time_unit`, `current_unit`, `keep_source_format`, `template_path`, `template_source`, `include_history` | `output_path`, `format`, `points`, `created`/`modified` |
 | `delete_current_profiles` | 작업공간에서 파형 삭제 (원본 파일은 그대로) | `names`(필수) | `deleted`, `missing` |
 
@@ -188,15 +188,17 @@
 
 ## 7. `plot_current_profiles` — 그래프 (인터랙티브 HTML)
 
-**기능**: 브라우저로 여는 `.html` 한 파일 생성(인터넷 불필요). 화면에서 휠/드래그 확대·축소, 이동, 파형 켜기/끄기·순서(▲▼)·색, 겹쳐/나눠 보기, 이동평균 선, 보이는 구간 통계, A/B 커서, 측정 커서(값이 그래프에 고정 → 캡처에 찍힘), 축 범위 입력, 다크 모드, PNG 저장.
+**기능**: 브라우저로 여는 `.html` 한 파일 생성(인터넷 불필요). 화면은 파형 뷰어(SX WaveView 비슷)처럼 왼쪽 신호 목록(파일별 트리) · 여러 패널 · 창 탭 · 오른쪽 정보창.
+신호를 여러 개 골라 패널로 끌어다 놓기, 패널 사이 옮기기(Ctrl = 복사), 패널 추가·삭제·이름 바꾸기·높이 조절·접기·크게 보기, 창 추가·이름 바꾸기, 되돌리기(Ctrl+Z),
+휠/드래그 확대·축소, 이동, 신호 숨기기·순서·색, 이동평균 선, 보이는 구간 통계, A/B 커서, 측정 커서(값이 그래프에 고정 → 캡처에 찍힘), 축 범위 입력, 다크 모드, PNG 저장, 파일 열기.
 
 | Input | 형식 | 설명 |
 |---|---|---|
 | `names` | `["meas", "sim"]` | **필수** (앞쪽 파형이 위에 그려짐) |
-| `all_profiles` | true | 작업공간의 다른 파형도 넣기 (처음엔 꺼짐) |
+| `all_profiles` | true | 작업공간의 다른 파형도 왼쪽 신호 목록에 넣기 (처음엔 그리지 않음, HTML 최대 64개) |
 | `t_start`, `t_end` | `"0.5ms"` | 처음 보여줄 시간 범위 |
 | `y_min`, `y_max` | `"0"`, `"200mA"` | 처음 Y축 범위 (둘 다) |
-| `separate` | true | 파형마다 나눠 보기 |
+| `separate` | true | 처음부터 파형마다 패널 하나씩 (기본은 한 패널에 겹쳐서) |
 | `moving_average`, `moving_average_raw` | `"50us"`, `dim`/`show`/`hide` | 이동평균 선을 켠 채로 열기, 원본 표시 방식 |
 | `title`, `output_path`, `overwrite` | `"/data/plot.html"` | 경로 없으면 작업공간 `plots/`에 저장. `.png/.svg/.pdf`면 그림 한 장 |
 
@@ -208,6 +210,7 @@
 "sim이 위로 오게, Y축 0~200mA"                 → {"names": ["sim", "meas"], "y_min": "0", "y_max": "200mA"}
 "50us 이동평균도 같이, 원본은 숨기고"           → {"names": ["meas"], "moving_average": "50us", "moving_average_raw": "hide"}
 "작업공간 거 다 넣어서 골라 보게"               → {"names": ["meas"], "all_profiles": true}
+"meas, sim, diff 따로따로 위아래로"            → {"names": ["meas", "sim", "diff"], "separate": true}
 "1~2ms 확대해서 /data/zoom.html로"             → {"names": ["meas"], "t_start": "1ms", "t_end": "2ms", "output_path": "/data/zoom.html"}
 ```
 

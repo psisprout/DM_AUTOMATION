@@ -16,40 +16,98 @@ pytestmark = pytest.mark.skipif(
     not NODE or subprocess.run([NODE or "node", "-e", "require('playwright')"], capture_output=True).returncode != 0,
     reason="node + playwright 없음")
 
-SCRIPT = r"""
+# 공통: 패널 구성 요약 ("창: 패널[신호,…] …")
+HEAD = r"""
 const { chromium } = require('playwright');
+const layout = (p) => p.evaluate(() => window.__cp.layout().map((w) => w.name + (w.active ? '*' : '') + ': ' +
+  w.panels.map((q) => q.name + '[' + q.refs.join(',') + ']').join(' ')).join(' | '));
+"""
+
+SCRIPT = HEAD + r"""
 (async () => {
   const b = await chromium.launch();
-  const p = await b.newPage({ viewport: { width: 1300, height: 700 } });
+  const p = await b.newPage({ viewport: { width: 1300, height: 760 } });
   const errs = [];
   p.on('pageerror', e => errs.push(String(e)));
   p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
   await p.goto('file://' + process.argv[2]);
   await p.waitForFunction(() => window.__cpReady === true);
   await p.waitForTimeout(200);
-  const r0 = await p.locator('#range').textContent();
-  const box = await p.locator('#cv').boundingBox();
+  const R = { start: await layout(p) };
+  // 휠 확대
+  R.r0 = await p.locator('#range').textContent();
+  const box = await p.locator('canvas.over').first().boundingBox();
   await p.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
   for (let k = 0; k < 5; k++) await p.mouse.wheel(0, -300);
   await p.waitForTimeout(150);
-  const r1 = await p.locator('#range').textContent();
-  await p.mouse.move(box.x + 200, box.y + 300); await p.keyboard.press('a');
-  await p.mouse.move(box.x + 500, box.y + 300); await p.keyboard.press('b');
+  R.r1 = await p.locator('#range').textContent();
+  // 마우스 위치 값이 이름 칸에 나옴
+  R.vals = await p.locator('.srow .sval').allInnerTexts();
+  // A/B 커서
+  await p.mouse.move(box.x + box.width * 0.2, box.y + 60); await p.keyboard.press('a');
+  await p.mouse.move(box.x + box.width * 0.8, box.y + 60); await p.keyboard.press('b');
   await p.waitForTimeout(100);
-  const cur = await p.locator('#tblCur').innerText();
-  await p.click('#legend li:nth-child(1)');
+  R.cur = await p.locator('#tblCur').innerText();
+  // 첫 신호 숨기기 → 보이는 구간 표에서 빠짐
+  await p.locator('.srow').first().locator('.eye').click();
   await p.waitForTimeout(100);
-  const view = await p.locator('#tblView').innerText();
+  R.view = await p.locator('#tblView').innerText();
+  await p.locator('.srow').first().locator('.eye').click();
+  // 이동평균 창 길이
   await p.fill('#maWin', '20us'); await p.press('#maWin', 'Enter'); await p.waitForTimeout(150);
-  const ma = { title: await p.locator('#maTitle').textContent(), tbl: await p.locator('#tblMA').innerText(),
-               on: await p.locator('#chkMA').isChecked() };
-  await p.click('#legend li:nth-child(2) .ctl button:nth-child(2)');
-  const order = await p.locator('#legend li .nm').allInnerTexts();
+  R.ma = { title: await p.locator('#maTitle').textContent(), tbl: await p.locator('#tblMA').innerText(),
+           on: await p.locator('#chkMA').isChecked() };
+  // 같은 패널 안에서 순서 바꾸기: idle을 burst 위로 끌기
+  await p.locator('.srow:has-text("idle")').dragTo(p.locator('.srow:has-text("burst")'), { targetPosition: { x: 40, y: 3 } });
+  await p.waitForTimeout(100);
+  R.order = await layout(p);
+  // Y축 범위 (지금 패널)
   await p.fill('#ay0', '0'); await p.fill('#ay1', '0.2A'); await p.click('#btnAxApply'); await p.waitForTimeout(150);
-  const ay1 = await p.inputValue('#ay1');
-  await p.click('[data-tool=measure]'); await p.mouse.click(box.x + 400, box.y + 300); await p.waitForTimeout(100);
-  const meas = await p.evaluate(() => document.getElementById('btnClearCur').hidden === false);
-  console.log(JSON.stringify({ errs, r0, r1, cur, view, ma, order, ay1, meas }));
+  R.ay1 = await p.inputValue('#ay1');
+  // 측정 커서
+  await p.click('[data-tool=measure]'); await p.mouse.click(box.x + box.width * 0.6, box.y + 60); await p.waitForTimeout(100);
+  R.meas = await p.evaluate(() => document.getElementById('btnClearCur').hidden === false);
+  await p.click('[data-tool=zoom]');
+  // 신호마다 패널 / 한 패널로 (Esc 두 번 = 커서 지우기, 선택 풀기 → 모든 신호에 적용)
+  await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+  await p.click('#btnSplit'); await p.waitForTimeout(100);
+  R.split = await layout(p);
+  await p.click('#btnMerge'); await p.waitForTimeout(100);
+  R.merge = await layout(p);
+  await p.click('#btnSplit'); await p.waitForTimeout(100);
+  // 다른 패널로 옮기기(그냥 끌기)와 복사(Ctrl 누른 채 놓기)
+  await p.locator('.panel').nth(1).locator('.srow').first().dragTo(p.locator('.panel').nth(0).locator('.pplot'));
+  await p.waitForTimeout(100);
+  R.move = await layout(p);
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(100);
+  R.undo = await layout(p);
+  const src = await p.locator('.panel').nth(1).locator('.srow').first().boundingBox();
+  const dst = await p.locator('.panel').nth(0).locator('.pplot').boundingBox();
+  await p.mouse.move(src.x + 40, src.y + 10); await p.mouse.down();
+  await p.mouse.move(dst.x + 100, dst.y + 40, { steps: 6 });
+  await p.keyboard.down('Control');
+  await p.mouse.move(dst.x + 110, dst.y + 50, { steps: 2 });
+  await p.mouse.up(); await p.keyboard.up('Control');
+  await p.waitForTimeout(100);
+  R.copy = await layout(p);
+  // 신호 목록에서 두 개 골라 '새 패널' 칸으로 끌기
+  await p.click('.tsig:has-text("burst")');
+  await p.click('.tsig:has-text("idle")', { modifiers: ['Control'] });
+  R.tsel = await p.evaluate(() => window.__cp.tsel());
+  await p.locator('.tsig.sel').first().dragTo(p.locator('.winview:not([hidden]) .dz').first());
+  await p.waitForTimeout(100);
+  R.tree = await layout(p);
+  // 패널 이름 바꾸기 (더블클릭)
+  await p.locator('.panel').nth(0).locator('.pname').dblclick();
+  await p.keyboard.press('Control+a'); await p.keyboard.type('메인'); await p.keyboard.press('Enter');
+  await p.waitForTimeout(100);
+  // 신호를 '+' 탭으로 끌면 새 창
+  await p.click('.tsig:has-text("idle")');
+  await p.locator('.tsig:has-text("idle")').dragTo(p.locator('#btnAddWin'));
+  await p.waitForTimeout(150);
+  R.win = await layout(p);
+  R.errs = errs;
+  console.log(JSON.stringify(R));
   await b.close();
 })();
 """
@@ -65,18 +123,29 @@ def test_viewer_in_browser(tmp_path):
     viewer.write_html([a, c], out, ma=5e-6)
     js = tmp_path / "t.js"
     js.write_text(SCRIPT)
-    p = subprocess.run([NODE, str(js), str(out)], capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
+    p = subprocess.run([NODE, str(js), str(out)], capture_output=True, text=True, timeout=180, cwd=str(tmp_path))
+    assert p.returncode == 0, p.stderr[-2000:]
     res = json.loads(p.stdout.strip().splitlines()[-1])
     assert res["errs"] == []
-    assert res["r0"] != res["r1"]                       # 휠 확대가 구간을 바꿈
+    assert res["start"] == "창 1*: 패널 1[burst,idle]"          # 처음엔 한 패널에 겹쳐서
+    assert res["r0"] != res["r1"]                               # 휠 확대가 구간을 바꿈
+    assert len(res["vals"]) == 2 and all(v.strip() for v in res["vals"])
     assert "A–B 평균" in res["cur"] and "burst" in res["cur"]
-    assert "burst" not in res["view"] and "idle" in res["view"]   # 첫 파형을 끄면 표에서 빠짐
-    assert res["order"] == ["idle", "burst"] and res["ay1"] == "200mA" and res["meas"]
+    assert "burst" not in res["view"] and "idle" in res["view"]   # 숨긴 신호는 표에서 빠짐
     assert res["ma"]["on"] and res["ma"]["title"] == "이동평균 (창 20 us)" and "idle" in res["ma"]["tbl"]
+    assert res["order"] == "창 1*: 패널 1[idle,burst]"
+    assert res["ay1"] == "200mA" and res["meas"]
+    assert res["split"] == "창 1*: 패널 1[idle] 패널 2[burst]"
+    assert res["merge"] == "창 1*: 패널 1[idle,burst]"
+    assert res["move"] == "창 1*: 패널 1[idle,burst]"           # 옮겨서 빈 패널은 정리됨
+    assert res["undo"] == "창 1*: 패널 1[idle] 패널 2[burst]"
+    assert res["copy"] == "창 1*: 패널 1[idle,burst] 패널 2[burst]"
+    assert res["tsel"] == ["burst", "idle"]
+    assert res["tree"] == "창 1*: 패널 1[idle,burst] 패널 2[burst] 패널 3[burst,idle]"
+    assert res["win"] == "창 1: 메인[idle,burst] 패널 2[burst] 패널 3[burst,idle] | 창 2*: 패널 1[idle]"
 
 
-OPEN_SCRIPT = r"""
-const { chromium } = require('playwright');
+OPEN_SCRIPT = HEAD + r"""
 (async () => {
   const b = await chromium.launch();
   const p = await b.newPage({ viewport: { width: 1300, height: 800 } });
@@ -86,9 +155,17 @@ const { chromium } = require('playwright');
   await p.waitForFunction(() => window.__cpReady === true);
   await p.setInputFiles('#fileIn', process.argv.slice(3));
   await p.waitForTimeout(500);
-  const names = await p.locator('#legend li .nm').allInnerTexts();
-  const view = await p.locator('#tblView').innerText();
-  console.log(JSON.stringify({ errs, names, view, msg: await p.locator('#loadMsg').textContent() }));
+  const R = { layout: await layout(p), tree: await p.evaluate(() => window.__cp.tree()),
+              names: await p.evaluate(() => window.__cp.signals()), view: await p.locator('#tblView').innerText(),
+              msg: await p.locator('#loadMsg').textContent() };
+  // 파일 닫기 → 되돌리기
+  await p.locator('.frow').first().hover();
+  await p.locator('.frow .tx').first().click(); await p.waitForTimeout(100);
+  R.closed = await layout(p);
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(100);
+  R.reopened = await layout(p);
+  R.errs = errs;
+  console.log(JSON.stringify(R));
   await b.close();
 })();
 """
@@ -108,7 +185,12 @@ def test_viewer_file_open(tmp_path):
     js.write_text(OPEN_SCRIPT)
     p = subprocess.run([NODE, str(js), str(out), str(csv), str(ads), str(pwl)], capture_output=True, text=True,
                        timeout=120, cwd=str(tmp_path))
+    assert p.returncode == 0, p.stderr[-2000:]
     res = json.loads(p.stdout.strip().splitlines()[-1])
     assert res["errs"] == []
     assert res["names"] == ["meas:CH1", "meas:CH2", "ads", "n:Iload"], res["msg"]
+    assert [f["name"] for f in res["tree"]] == ["meas.csv", "ads.txt", "n.sp"]
+    assert res["layout"] == "창 1*: meas[meas:CH1,meas:CH2] ads[ads] n[n:Iload]"   # 파일마다 패널 하나
     assert "meas:CH2\t4 mA" in res["view"] and "ads\t1.5 mA" in res["view"]
+    assert res["closed"] == "창 1*: ads[ads] n[n:Iload]"
+    assert res["reopened"] == res["layout"]

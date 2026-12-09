@@ -537,17 +537,19 @@ def align_current_profiles(
 
 @mcp.tool()
 def plot_current_profiles(
-    names: Annotated[Optional[list[str]], Field(description="그릴 파형 이름 목록 (처음에 켜져 보임). 앞에 쓴 파형일수록 "
-                                                            "그래프에서 위에 그려진다 (화면에서도 ▲▼로 바꿈). " + NAME_DESC)] = None,
+    names: Annotated[Optional[list[str]], Field(description="처음에 그릴 파형 이름 목록. 앞에 쓴 파형일수록 "
+                                                            "그래프에서 위에 그려진다 (화면에서는 이름을 끌어서 순서를 바꿈). " + NAME_DESC)] = None,
     all_profiles: Annotated[bool, Field(
-        description="true면 작업공간의 다른 파형도 그래프 파일에 함께 넣는다 (처음엔 꺼져 있고 화면 오른쪽 목록에서 켬). "
-                    "'다 넣어줘', '골라 볼 수 있게' 같은 요청일 때. 최대 16개.")] = False,
+        description="true면 작업공간의 다른 파형도 그래프 파일의 왼쪽 신호 목록에 함께 넣는다 (처음엔 그리지 않고, "
+                    "사용자가 목록에서 패널로 끌어다 놓으면 그려짐). '다 넣어줘', '골라 볼 수 있게' 같은 요청일 때. "
+                    "HTML은 최대 64개, 그림 파일은 16개.")] = False,
     t_start: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 시작. " + TIME_Q)] = None,
     t_end: Annotated[Optional[Union[float, str]], Field(description="처음 보여줄 구간 끝. " + TIME_Q)] = None,
-    separate: Annotated[bool, Field(description="true면 처음에 파형마다 위아래로 나눠 보기 (화면에서 바꿀 수 있음).")] = False,
+    separate: Annotated[bool, Field(description="true면 처음에 파형마다 패널을 하나씩 위아래로 나눠 보여 준다 "
+                                                 "(false면 한 패널에 겹쳐 그림. 화면에서 '신호마다 패널'/'한 패널로'로 바꿀 수 있음).")] = False,
     moving_average: Annotated[Optional[Union[float, str]], Field(
         description="처음부터 겹쳐 그릴 이동평균 창 길이 (예: '50us', '1ms'). 사용자가 이동평균을 말했을 때만. "
-                    "켜져 있는 모든 파형에 같은 색 굵은 선으로 그려지고, 화면에서 창 길이를 바로 바꿀 수 있다. " + TIME_Q)] = None,
+                    "그려진 모든 파형에 원본보다 진한 색 굵은 선으로 그려지고, 화면에서 창 길이를 바로 바꿀 수 있다. " + TIME_Q)] = None,
     moving_average_raw: Annotated[Literal["dim", "show", "hide"], Field(
         description="이동평균을 켰을 때 원본 파형: dim=흐리게(기본), show=그대로, hide=숨김.")] = "dim",
     y_min: Annotated[Optional[Union[float, str]], Field(description="처음 Y축(전류) 최소. y_max와 함께. " + CUR_Q)] = None,
@@ -560,11 +562,13 @@ def plot_current_profiles(
 ) -> dict[str, Any]:
     """전류 파형을 브라우저로 여는 인터랙티브 HTML 그래프로 저장하고 그 경로를 돌려줍니다.
 
-    HTML 한 파일에 데이터가 다 들어 있어 인터넷 없이 Firefox/Chrome으로 열립니다. 열면 할 수 있는 것:
-    마우스 휠/드래그로 확대·축소, 이동, 오른쪽 목록에서 파형 켜기/끄기(더블클릭 = 그것만), 겹쳐/나눠 보기,
-    마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표, A/B 커서 구간의 Δt·평균,
-    이동평균 선(창 길이를 화면에서 바로 바꿈, 원본과 다른 진한 색), 파형별 선 색 고르기, ▲▼로 위아래 순서,
-    X·Y축 최소/최대 직접 입력, 다크 모드, PNG 저장.
+    HTML 한 파일에 데이터가 다 들어 있어 인터넷 없이 Firefox/Chrome으로 열립니다. 화면은 파형 뷰어(SX WaveView 비슷)처럼:
+    왼쪽 신호 목록(파일별 트리, 여러 개 골라서) → 패널로 끌어다 놓기, 패널 여러 개(추가·삭제·이름 바꾸기·높이 조절·
+    접기·크게 보기), 패널 사이로 신호 옮기기(Ctrl = 복사), 창(탭) 여러 개, 되돌리기(Ctrl+Z),
+    마우스 휠/드래그로 확대·축소, 이동, 마우스 위치의 모든 파형 값 표시, 보이는 구간의 평균·최대·최소 표,
+    A/B 커서 구간의 Δt·평균, 측정 커서(값이 그래프에 찍힘), 이동평균 선(창 길이를 화면에서 바로 바꿈),
+    신호별 선 색 고르기, X·Y축 최소/최대 직접 입력, 다크 모드, PNG 저장,
+    '파일 열기'로 CSV/TXT·HSPICE PWL·ADS 출력 파일을 화면에서 바로 읽어 띄우기.
     확대하면 그 구간의 원래 점으로 다시 그려서 spike가 사라지지 않습니다.
 
     언제 사용하나:
