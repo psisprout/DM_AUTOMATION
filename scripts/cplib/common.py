@@ -69,7 +69,7 @@ SPICE_SUFFIX = {  # HSPICE 배율: T G MEG X K MIL M U N P F A (대소문자 구
     "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18,
 }
 _NUM_RE = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
-_SPICE_RE = re.compile(r"^(" + _NUM_RE + r")([a-zA-Zµμ]*)$")
+_SPICE_RE = re.compile(r"^(" + _NUM_RE + r")\s*([a-zA-Zµμ]*)$")
 _QTY_RE = re.compile(r"^\s*(" + _NUM_RE + r")\s*(.*?)\s*$")
 
 
@@ -98,8 +98,9 @@ def spice_number(tok: str) -> Optional[float]:
     if not m:
         return None
     val = float(m.group(1))
-    suf = m.group(2).lower()
-    if not suf:
+    raw = m.group(2)
+    suf = raw.lower()
+    if not suf or raw == "A":   # 대문자 단독 'A' = 암페어 (ADS 출력 등). 소문자 'a'는 HSPICE atto
         return val
     if suf.startswith("meg"):
         return val * 1e6

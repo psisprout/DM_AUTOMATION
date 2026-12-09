@@ -545,10 +545,12 @@ def _spice_series(s, num):
     """pandas 문자열 열의 '1.5n', '2.3m', '10meg' 등을 한 번에 숫자로 (common.spice_number와 같은 규칙)."""
     import pandas as pd  # noqa
     miss = num.isna()
-    m = s[miss].str.extract(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([a-zA-Z\u00b5\u03bc]*)$")
+    m = s[miss].str.extract(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z\u00b5\u03bc]*)$")
     base = pd.to_numeric(m[0], errors="coerce")
-    suf = m[1].fillna("").str.lower().str.replace("\u00b5", "u").str.replace("\u03bc", "u")
+    raw = m[1].fillna("")
+    suf = raw.str.lower().str.replace("\u00b5", "u").str.replace("\u03bc", "u")
     f = suf.str[:1].map(_SUFFIX_FACTOR).fillna(1.0)
+    f[raw == "A"] = 1.0
     f[suf.str.startswith("meg")] = 1e6
     f[suf.str.startswith("mil")] = 25.4e-6
     num = num.copy()
@@ -744,6 +746,14 @@ def _step_labels(data: bytes):
 BIG_FILE = 2_000_000
 
 
+# ADS 출력처럼 숫자와 단위가 띄어져 있는 경우 ("10.00 psec", "1.2 mA", "0.5 V") 붙여서 한 값으로
+_UNIT_AFTER_NUM = re.compile(r"(?<=[\d.])[ ]+(?=(?:meg|[fpnumkMGTµμ])?(?:sec|s|A|V|W|Hz|ohm)(?![A-Za-z]))")
+
+
+def join_units(text: str) -> str:
+    return _UNIT_AFTER_NUM.sub("", text)
+
+
 def read_table_text(src: Source) -> Parsed:
     data = src.data
     labels = _step_labels(data)
@@ -754,6 +764,11 @@ def read_table_text(src: Source) -> Parsed:
     else:
         head_text, enc = src.text()
     norm = head_text.replace("\r\n", "\n").replace("\r", "\n")
+    spaced_units = bool(_UNIT_AFTER_NUM.search(norm[:200000]))
+    if spaced_units:   # 단위 띄어쓰기를 붙인 전체 텍스트로 (pandas 바이트 경로는 쓰지 않음)
+        full = src.text()[0] if big else head_text
+        norm = join_units(full.replace("\r\n", "\n").replace("\r", "\n"))
+        big = False
     lines = norm.split("\n", 3000)[:3000]
     spec = detect_spec(lines)
     if spec is None:
@@ -787,6 +802,15 @@ def read_table_text(src: Source) -> Parsed:
             bulk = _bulk_python(body.split("\n"), spec)
     fmt = "CSV" if src.ext == ".csv" else "텍스트 표"
     p = table_to_parsed(lines, spec, bulk, fmt, labels, nfields)
+    if spec.spice:   # 값에 단위가 붙어 있으면 (1.2mA, 10psec, 0.5V) 그 단위로 열 종류를 정함 (값은 이미 SI로 환산됨)
+        toks = tok_line(lines[spec.start], spec.delim)
+        for k, j in enumerate(spec.cols):
+            mu = re.search(r"(?:meg|[fpnumkMGTµμ])?(sec|s|A|V|W)$", toks[j]) if j < len(toks) else None
+            if mu and re.match(r"^[+-]?[\d.]", toks[j]):
+                base = {"sec": "s"}.get(mu.group(1), mu.group(1))
+                for b in p.blocks:
+                    if b.columns[k].unit is None:
+                        b.columns[k].unit = base
     if enc not in ("utf-8", "utf-8-sig"):
         p.notes.append(f"파일 인코딩: {enc}")
     return p

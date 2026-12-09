@@ -580,6 +580,15 @@ def _write_table(out, t, i, sep, header, prefix=None, footer=()):
             fh.write(f + "\n")
 
 
+def cmd_viewer(a):
+    from cplib import viewer
+    out, is_new = check_output_file(a.output, a.overwrite, (".html", ".htm"))
+    viewer.write_html([], out, a.title or "전류 파형 뷰어")
+    return _ok(f"빈 그래프 뷰어를 {out}에 저장했습니다. 브라우저로 열고 '파일 열기'(또는 끌어다 놓기)로 CSV/TXT, HSPICE PWL, "
+               "ADS 출력 파일을 바로 띄울 수 있습니다.", plot_path=str(out),
+               created=[str(out)] if is_new else [], modified=[] if is_new else [str(out)])
+
+
 def cmd_delete(a):
     gone, missing = [], []
     for n in a.names:
@@ -696,13 +705,19 @@ def build_parser():
     s.add_argument("--template-col", help="틀 넷리스트에서 바꿀 소스 이름")
     s.add_argument("--overwrite", action="store_true")
 
+    s = add("viewer", "파형 없이 '파일 열기'로 쓰는 빈 그래프 HTML 만들기")
+    s.add_argument("--output", required=True)
+    s.add_argument("--title")
+    s.add_argument("--overwrite", action="store_true")
+
     s = add("delete", "작업공간에서 삭제")
     s.add_argument("--names", nargs="+", required=True)
     return p
 
 
 COMMANDS = {"load": cmd_load, "list": cmd_list, "analyze": cmd_analyze, "transform": cmd_transform,
-            "combine": cmd_combine, "align": cmd_align, "plot": cmd_plot, "export": cmd_export, "delete": cmd_delete}
+            "combine": cmd_combine, "align": cmd_align, "plot": cmd_plot, "export": cmd_export, "delete": cmd_delete,
+            "viewer": cmd_viewer}
 
 
 def main(argv=None) -> int:

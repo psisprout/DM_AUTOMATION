@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>전류 파형 뷰어</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --mode: light;
+  --surface-1: #ffffff;
+  --page: #f9f9f9;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --wash: rgba(11, 11, 11, 0.05);
+  --band: rgba(37, 125, 224, 0.12);
+  --accent: #257de0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark; --mode: dark;
+    --surface-1: #191919; --page: #0b0b0b; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --wash: rgba(255, 255, 255, 0.06);
+    --band: rgba(51, 140, 237, 0.20); --accent: #338ced;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark; --mode: dark;
+  --surface-1: #191919; --page: #0b0b0b; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --wash: rgba(255, 255, 255, 0.06);
+  --band: rgba(51, 140, 237, 0.20); --accent: #338ced;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--page); color: var(--text-primary); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif; }
+.app { display: flex; flex-direction: column; height: 100vh; padding: 12px 16px; gap: 8px; }
+header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+header .sub { color: var(--text-secondary); font-size: 12px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.toolbar .spacer { flex: 1; }
+button { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: var(--wash); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+label.chk { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); padding: 0 4px; }
+.ma { display: inline-flex; align-items: center; gap: 4px; padding-left: 6px; border-left: 1px solid var(--border); }
+.ma input.win, .ma select { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 6px; }
+.ma input.win { width: 86px; }
+.ma input.win.bad { border-color: #dc3c3d; }
+.ma .msg { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ma .msg.bad { color: #dc3c3d; }
+.main { flex: 1; display: flex; gap: 12px; min-height: 0; }
+.plot { position: relative; flex: 1; min-width: 0; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; overflow: hidden; }
+.plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.plot canvas:focus { outline: none; }
+.plot:focus-within { border-color: var(--axis); }
+.plot canvas.zoom { cursor: crosshair; } .plot canvas.pan { cursor: grab; } .plot canvas.cursor, .plot canvas.measure { cursor: col-resize; }
+.empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); font-size: 12px; white-space: nowrap; z-index: 2; }
+.tip .t { color: var(--text-secondary); margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+.tip .row { display: flex; align-items: center; gap: 6px; }
+.tip .row b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.tip .row span { color: var(--text-secondary); }
+.key { display: inline-block; width: 14px; height: 0; border-top: 2px solid; flex: none; vertical-align: middle; }
+.key.dash { border-top-style: dashed; }
+aside.side { width: 410px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+aside section { flex: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; overflow-x: auto; }
+aside h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+.sec-h { display: flex; justify-content: space-between; align-items: center; }
+.sec-h button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+ul.legend { list-style: none; margin: 0; padding: 0; }
+ul.legend li { display: grid; grid-template-columns: auto auto 1fr auto; gap: 2px 6px; align-items: center; padding: 4px 2px;
+  border-radius: 4px; cursor: pointer; }
+ul.legend li:hover { background: var(--wash); }
+ul.legend li .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.legend li .ctl { display: inline-flex; gap: 2px; align-items: center; }
+ul.legend li .ctl button { padding: 0 5px; font-size: 11px; line-height: 18px; }
+ul.legend li .ctl input[type=color] { width: 20px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; cursor: pointer; }
+ul.legend li .st { grid-column: 3 / span 2; color: var(--text-secondary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+ul.legend li .nt { grid-column: 3 / span 2; color: var(--text-secondary); font-size: 11px; }
+ul.legend li.off .nm, ul.legend li.off .key { opacity: 0.35; }
+.muted { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; margin-top: 4px; }
+th, td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+th { color: var(--text-secondary); font-weight: 500; }
+.axes { display: grid; grid-template-columns: auto 1fr 1fr; gap: 4px 6px; align-items: center; font-size: 12px; }
+.axes input { font: inherit; width: 100%; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+.axes input.bad { border-color: #dc3c3d; }
+.axes .btns { grid-column: 1 / span 3; display: flex; gap: 4px; flex-wrap: wrap; }
+#loadMsg { white-space: pre-line; margin-bottom: 4px; }
+#loadMsg.bad { color: #dc3c3d; }
+body.drag .plot { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.help { position: fixed; right: 24px; top: 64px; width: 360px; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); z-index: 5; font-size: 12.5px; }
+.help dt { font-weight: 600; margin-top: 6px; } .help dd { margin: 0; color: var(--text-secondary); }
+@media (max-width: 900px) { .main { flex-direction: column; } aside.side { width: auto; max-height: 40vh; } }
+</style>
+</head>
+<body class="viz-root">
+<div class="app">
+  <header><h1 id="title"></h1><div id="sub" class="sub"></div></header>
+  <div class="toolbar" role="toolbar" aria-label="그래프 도구">
+    <div class="seg" role="group" aria-label="마우스 동작">
+      <button data-tool="zoom" class="on" title="드래그한 영역 확대 (Z)">영역 확대</button>
+      <button data-tool="pan" title="드래그로 이동 (P, 또는 Space 누른 채 드래그)">이동</button>
+      <button data-tool="cursor" title="클릭으로 커서 A/B 놓기 (C, 또는 마우스 위에서 A/B 키)">커서 A/B</button>
+      <button data-tool="measure" title="클릭한 시각에 값이 그래프 위에 고정 표시되는 측정 커서 (V, 또는 마우스 위에서 V 키). 캡처/PNG에 찍힘">측정 커서</button>
+    </div>
+    <button id="btnBack" title="이전 보기 (Backspace)">이전 보기</button>
+    <button id="btnFit" title="전체 보기 (0, 더블클릭)">전체 보기</button>
+    <label class="chk" title="보이는 구간에 맞춰 Y축 자동 (Y)"><input type="checkbox" id="chkAutoY" checked> Y축 자동</label>
+    <div class="seg" role="group" aria-label="배치">
+      <button data-mode="overlay" class="on" title="한 그래프에 겹쳐 보기 (O)">겹쳐 보기</button>
+      <button data-mode="stack" title="파형마다 따로 (S)">나눠 보기</button>
+    </div>
+    <span class="ma" role="group" aria-label="이동평균">
+      <label class="chk" title="이동평균 선 켜기/끄기 (M)"><input type="checkbox" id="chkMA"> 이동평균</label>
+      <input id="maWin" class="win" list="maPresets" placeholder="예: 10us" aria-label="이동평균 창 길이" autocomplete="off">
+      <datalist id="maPresets"><option value="1us"></option><option value="10us"></option><option value="100us"></option>
+        <option value="1ms"></option><option value="10ms"></option><option value="100ms"></option></datalist>
+      <select id="maRaw" aria-label="이동평균을 켰을 때 원본 파형 표시">
+        <option value="dim">원본 흐리게</option><option value="show">원본 그대로</option><option value="hide">원본 숨김</option>
+      </select>
+      <span id="maMsg" class="msg" aria-live="polite"></span>
+    </span>
+    <span class="spacer"></span>
+    <button id="btnOpen" title="CSV/TXT(시간, 값1, 값2 …), HSPICE PWL, ADS 출력 파일을 열어 그래프에 추가 (파일을 끌어다 놓아도 됨)">파일 열기</button>
+    <input type="file" id="fileIn" multiple hidden>
+    <button id="btnPng">PNG 저장</button>
+    <button id="btnTheme">다크 모드</button>
+    <button id="btnHelp" aria-expanded="false">도움말</button>
+  </div>
+  <div class="main">
+    <div class="plot" id="plotwrap">
+      <canvas id="cv" class="zoom" tabindex="0" role="img" aria-label="전류 파형 그래프 (값은 오른쪽 표에서도 볼 수 있음)"></canvas>
+      <div id="tip" class="tip" hidden></div>
+      <div id="empty" class="empty">불러오는 중…</div>
+    </div>
+    <aside class="side">
+      <section>
+        <div class="sec-h"><h2>파형</h2><span><button id="btnAll">모두</button><button id="btnNone">없음</button></span></div>
+        <div id="loadMsg" class="muted" aria-live="polite"></div>
+        <ul id="legend" class="legend"></ul>
+        <div class="muted">▲▼ = 순서 (위에 있을수록 그래프에서 위에 그려짐) · 색 칸 = 선 색 / 이동평균 색</div>
+      </section>
+      <section>
+        <h2>보이는 구간</h2>
+        <div id="range" class="muted"></div>
+        <table id="tblView"></table>
+      </section>
+      <section>
+        <h2>축 범위</h2>
+        <div class="axes">
+          <span></span><span class="muted">최소</span><span class="muted">최대</span>
+          <span>X (시간)</span><input id="ax0" aria-label="X 최소" placeholder="예: 0"><input id="ax1" aria-label="X 최대" placeholder="예: 50us">
+          <span>Y (전류)</span><input id="ay0" aria-label="Y 최소" placeholder="예: 0"><input id="ay1" aria-label="Y 최대" placeholder="예: 200mA">
+          <div class="btns"><button id="btnAxApply">적용</button><button id="btnAxX">X 자동</button><button id="btnAxY">Y 자동</button>
+            <span id="axMsg" class="muted"></span></div>
+        </div>
+      </section>
+      <section id="secMA" hidden>
+        <h2 id="maTitle">이동평균</h2>
+        <div id="maInfo" class="muted"></div>
+        <table id="tblMA"></table>
+      </section>
+      <section>
+        <div class="sec-h"><h2>커서 A–B</h2><span><button id="btnZoomAB" hidden>A–B 확대</button><button id="btnClearCur" hidden>지우기</button></span></div>
+        <div id="curInfo" class="muted">'커서 A/B' 도구로 클릭하거나, 그래프 위에서 A / B 키를 누르세요.</div>
+        <table id="tblCur"></table>
+      </section>
+    </aside>
+  </div>
+  <div id="help" class="help" hidden>
+    <dl>
+      <dt>확대 / 축소</dt><dd>마우스 휠 = 시간축 확대·축소 (마우스 위치 기준), Shift+휠 = 전류축. '영역 확대' 도구로 드래그하면 그 구간으로 (가로로만 끌면 시간축만).</dd>
+      <dt>이동</dt><dd>'이동' 도구로 드래그, 또는 Space를 누른 채 드래그 / 가운데 버튼 드래그. ← → 키.</dd>
+      <dt>보기 되돌리기</dt><dd>더블클릭 또는 0 = 전체 보기, Backspace = 이전 보기.</dd>
+      <dt>파형 고르기</dt><dd>오른쪽 목록 클릭 = 켜기/끄기, 더블클릭 = 그 파형만.</dd>
+      <dt>파일 열기</dt><dd>'파일 열기' 버튼 또는 파일을 그래프로 끌어다 놓기 (여러 개 가능). CSV/TXT 표(첫 열 시간 + 값 열 여러 개 → 열마다 파형), HSPICE PWL(넷리스트의 I/V PWL 소스, '+' 이어쓰기, .DATA), ADS 출력("10 nsec", "1.2 mA"처럼 단위가 붙은 값)을 읽습니다. 헤더의 단위(Time (us), I[mA])와 값에 붙은 단위를 씁니다. 목록의 × = 그래프에서 빼기.</dd>
+      <dt>측정 커서</dt><dd>'측정 커서' 도구로 클릭하거나 그래프 위에서 V 키. 그 시각의 세로선과 각 파형 값(이동평균을 켜면 그 값도)이 그래프 안에 고정으로 그려져 PNG 저장·화면 캡처에 찍힙니다. 다시 클릭하면 옮겨지고, Esc 또는 '지우기'로 없앱니다.</dd>
+      <dt>커서</dt><dd>'커서 A/B' 도구로 클릭(번갈아 A, B), 또는 그래프 위에서 A / B 키. Esc = 지우기. A–B 사이 평균·최대·최소와 Δt가 표에 나옵니다.</dd>
+      <dt>이동평균</dt><dd>위의 '이동평균' 칸에 창 길이(예: 10us, 1ms)를 넣고 Enter. 켜져 있는 파형마다 같은 색의 굵은 선으로 겹쳐 그립니다. 각 시각 앞뒤로 창의 절반씩을 시간가중 평균합니다. M 키 = 켜기/끄기. 오른쪽 표에 보이는 구간의 이동평균 최대·최소와 그 시각이 나옵니다.</dd>
+      <dt>숫자</dt><dd>'보이는 구간' 표 = 지금 화면 구간의 평균(시간가중)·최대·최소. 확대할 때마다 다시 계산됩니다.</dd>
+    </dl>
+  </div>
+</div>
+<script id="cp-data" type="application/json">{"title": "전류 파형 뷰어", "subtitle": "2026-12-09 04:22 · 파형 0개 · current profile MCP", "traces": [], "view": null, "mode": "overlay", "ma": null, "ma_raw": "dim", "yrange": null}</script>
+<script>
+(function () {
+  'use strict';
+  const D = JSON.parse(document.getElementById('cp-data').textContent);
+  const PAL = {
+    light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+    dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+  };
+  const PRE = { '-15': 'f', '-12': 'p', '-9': 'n', '-6': 'u', '-3': 'm', '0': '', '3': 'k', '6': 'M', '9': 'G' };
+  const $ = (id) => document.getElementById(id);
+  const cv = $('cv'), wrap = $('plotwrap'), tip = $('tip'), ctx = cv.getContext('2d');
+  const css = (n) => getComputedStyle(document.body).getPropertyValue(n).trim();
+  const isDark = () => css('--mode') === 'dark';
+
+  // ── 숫자 표기 ───────────────────────────────────────────────────────────
+  function fmtSI(v, unit, digits) {
+    if (v === null || v === undefined || !isFinite(v)) return '–';
+    if (v === 0) return '0 ' + unit;
+    let e3 = Math.floor(Math.log10(Math.abs(v)) / 3) * 3;
+    e3 = Math.max(-15, Math.min(9, e3));
+    if (unit === 'A' && e3 > 0) e3 = 0;
+    const m = v / Math.pow(10, e3);
+    return parseFloat(m.toPrecision(digits || 4)) + ' ' + PRE[String(e3)] + unit;
+  }
+  const fT = (v) => fmtSI(v, 's'), fI = (v) => fmtSI(v, 'A');
+  function unitFor(mag, units) {
+    for (const u of units) if (mag >= u[0] * 0.9999) return u;
+    return units[units.length - 1];
+  }
+  const T_UNITS = [[1, 's'], [1e-3, 'ms'], [1e-6, 'us'], [1e-9, 'ns'], [1e-12, 'ps']];
+  const I_UNITS = [[1, 'A'], [1e-3, 'mA'], [1e-6, 'uA'], [1e-9, 'nA'], [1e-12, 'pA']];
+  function niceStep(span, n) {
+    const raw = span / Math.max(1, n), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+  }
+  function ticks(a, b, n) {
+    const st = niceStep(b - a, n), out = [];
+    for (let v = Math.ceil(a / st) * st; v <= b + st * 1e-9; v += st) out.push(Math.abs(v) < st * 1e-9 ? 0 : v);
+    return { vals: out, step: st };
+  }
+  function tickLabel(v, f, step) {
+    const d = Math.max(0, Math.min(9, -Math.floor(Math.log10(step / f) + 1e-9)));
+    return (v / f).toFixed(d);
+  }
+
+  // ── 데이터 ─────────────────────────────────────────────────────────────
+  function decode(b64, T) {
+    const bin = atob(b64), u = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
+    return new T(u.buffer);
+  }
+  function lb(a, x) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m; } return lo; }
+  let TR = [];
+  let slotCount = 0;
+  function makeTrace(name, t, y, note, vis, points) {
+    const n = t.length, cum = new Float64Array(n);
+    let mn = Infinity, mx = -Infinity;
+    for (let j = 0; j < n; j++) {
+      const v = y[j]; if (v < mn) mn = v; if (v > mx) mx = v;
+      if (j) cum[j] = cum[j - 1] + 0.5 * (v + y[j - 1]) * (t[j] - t[j - 1]);
+    }
+    const T = t[n - 1] - t[0], k = slotCount++;
+    let nm = name, c = 2;
+    while (TR.some((o) => o.name === nm)) nm = name + ' (' + (c++) + ')';
+    return { name: nm, note: note || '', n, t, y, cum, tmin: t[0], tmax: t[n - 1], ymin: mn, ymax: mx,
+      mean: T > 0 ? cum[n - 1] / T : y[0], slot: k % 8, dash: (k % 16) >= 8, vis: vis !== false, points: points || n };
+  }
+  function initData() {
+    TR = [];
+    for (const d of D.traces) TR.push(makeTrace(d.name, decode(d.t, Float64Array), decode(d.i, Float32Array), d.note, d.visible, d.points));
+  }
+  function cumAt(tr, x) {
+    const t = tr.t, y = tr.y;
+    if (x <= tr.tmin) return 0;
+    if (x >= tr.tmax) return tr.cum[tr.n - 1];
+    const k = lb(t, x) - 1, h = t[k + 1] - t[k], d = x - t[k];
+    return tr.cum[k] + y[k] * d + 0.5 * ((y[k + 1] - y[k]) / h) * d * d;
+  }
+  function meanBetween(tr, a, b) {
+    a = Math.max(a, tr.tmin); b = Math.min(b, tr.tmax);
+    if (!(b > a)) return null;
+    return (cumAt(tr, b) - cumAt(tr, a)) / (b - a);
+  }
+  function valAt(tr, x) {
+    if (x < tr.tmin || x > tr.tmax) return null;
+    const k = lb(tr.t, x);
+    if (k === 0) return tr.y[0];
+    if (k >= tr.n) return tr.y[tr.n - 1];
+    const t0 = tr.t[k - 1], t1 = tr.t[k];
+    return tr.y[k - 1] + (tr.y[k] - tr.y[k - 1]) * (x - t0) / (t1 - t0);
+  }
+  function extent(tr, a, b) {
+    a = Math.max(a, tr.tmin); b = Math.min(b, tr.tmax);
+    if (!(b >= a)) return null;
+    let mn = Infinity, mx = -Infinity, ta = a, tb = a;
+    const va = valAt(tr, a), vb = valAt(tr, b);
+    for (const [v, tt] of [[va, a], [vb, b]]) { if (v !== null) { if (v < mn) { mn = v; ta = tt; } if (v > mx) { mx = v; tb = tt; } } }
+    const i0 = lb(tr.t, a), i1 = lb(tr.t, b);
+    for (let k = i0; k < i1; k++) { const v = tr.y[k]; if (v < mn) { mn = v; ta = tr.t[k]; } if (v > mx) { mx = v; tb = tr.t[k]; } }
+    return { min: mn, max: mx, tmin: ta, tmax: tb };
+  }
+
+  // 이동평균: 시각 t를 가운데 두고 앞뒤 w/2씩 시간가중 평균 (파형 끝에서는 있는 구간만)
+  function maAt(tr, t, w) {
+    const a = Math.max(tr.tmin, t - w / 2), b = Math.min(tr.tmax, t + w / 2);
+    if (!(b > a)) return valAt(tr, t);
+    return (cumAt(tr, b) - cumAt(tr, a)) / (b - a);
+  }
+  function maSeries(tr, pxw) {
+    const key = S.x0 + '|' + S.x1 + '|' + MA.w + '|' + Math.round(pxw);
+    if (tr._ma && tr._ma.key === key) return tr._ma.s;
+    const a = Math.max(S.x0, tr.tmin), b = Math.min(S.x1, tr.tmax);
+    let s = null;
+    if (b > a) {
+      const i0 = lb(tr.t, a), i1 = lb(tr.t, b), ns = i1 - i0, target = Math.max(2, Math.ceil(pxw * 4));
+      let ts;
+      if (ns >= target && ns <= 200000) {        // 화면 해상도보다 촘촘하면 원래 점마다 계산
+        ts = new Float64Array(ns + 2); ts[0] = a; ts.set(tr.t.subarray(i0, i1), 1); ts[ns + 1] = b;
+      } else {                                    // 아니면 화면 1px당 4점
+        ts = new Float64Array(target + 1);
+        for (let k = 0; k <= target; k++) ts[k] = a + (b - a) * k / target;
+      }
+      const ys = new Float64Array(ts.length);
+      let mn = Infinity, mx = -Infinity, tmn = a, tmx = a;
+      for (let k = 0; k < ts.length; k++) {
+        const v = maAt(tr, ts[k], MA.w); ys[k] = v;
+        if (v < mn) { mn = v; tmn = ts[k]; } if (v > mx) { mx = v; tmx = ts[k]; }
+      }
+      s = { t: ts, y: ys, n: ts.length, min: mn, max: mx, tmin: tmn, tmax: tmx };
+    }
+    tr._ma = { key, s };
+    return s;
+  }
+  function parseQ(str, table, defF) {
+    const m = String(str).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ]*)$/i);
+    if (!m) return null;
+    const u = m[2].toLowerCase().replace('µ', 'u').replace('μ', 'u'), f = u ? table[u] : defF;
+    return f === undefined ? null : parseFloat(m[1]) * f;
+  }
+  function applyAxes() {
+    const TU = { s: 1, sec: 1, ms: 1e-3, m: 1e-3, us: 1e-6, u: 1e-6, ns: 1e-9, n: 1e-9, ps: 1e-12, p: 1e-12 };
+    const CU = { a: 1, ma: 1e-3, m: 1e-3, ua: 1e-6, u: 1e-6, na: 1e-9, n: 1e-9, pa: 1e-12, p: 1e-12 };
+    const yr = L.panels[0].yr || [0, 1];
+    const tf = unitFor(S.x1 - S.x0, T_UNITS)[0], cf = unitFor(Math.max(Math.abs(yr[0]), Math.abs(yr[1])), I_UNITS)[0];
+    const x0 = parseQ($('ax0').value, TU, tf), x1 = parseQ($('ax1').value, TU, tf);
+    const y0 = parseQ($('ay0').value, CU, cf), y1 = parseQ($('ay1').value, CU, cf);
+    let bad = false;
+    for (const [id, v] of [['ax0', x0], ['ax1', x1], ['ay0', y0], ['ay1', y1]]) { $(id).classList.toggle('bad', v === null); bad = bad || v === null; }
+    if (!bad && !(x1 > x0)) { $('ax1').classList.add('bad'); bad = true; }
+    if (!bad && !(y1 > y0)) { $('ay1').classList.add('bad'); bad = true; }
+    if (bad) { $('axMsg').textContent = '예: 0, 50us, 1.5ms / 0, 200mA (최대 > 최소)'; return; }
+    $('axMsg').textContent = '';
+    pushHist(true);
+    S.y0 = y0; S.y1 = y1; S.autoY = false; $('chkAutoY').checked = false;
+    document.activeElement && document.activeElement.blur && document.activeElement.blur();
+    setX(x0, x1);
+  }
+  function parseTime(str) {
+    const m = String(str).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-zµμ]*)$/i);
+    if (!m) return null;
+    const v = parseFloat(m[1]), u = m[2].toLowerCase().replace('µ', 'u').replace('μ', 'u');
+    const TU = { s: 1, sec: 1, ms: 1e-3, m: 1e-3, us: 1e-6, u: 1e-6, ns: 1e-9, n: 1e-9, ps: 1e-12, p: 1e-12 };
+    const f = u ? TU[u] : unitFor(S.x1 - S.x0, T_UNITS)[0];   // 단위 없으면 지금 시간축 단위
+    if (f === undefined || !(v > 0)) return null;
+    return v * f;
+  }
+
+  // ── 파일 열기: CSV/TXT 표, HSPICE PWL, ADS 출력 (브라우저 안에서 읽음) ──────────────
+  const SUF = { t: 1e12, g: 1e9, x: 1e6, k: 1e3, m: 1e-3, u: 1e-6, 'µ': 1e-6, 'μ': 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, a: 1e-18 };
+  const NUM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Zµμ]*)$/;
+  const UNIT_JOIN = /(?<=[\d.]) +(?=(?:meg|[fpnumkMGTµμ])?(?:sec|s|A|V|W|Hz|ohm)(?![A-Za-z]))/g;
+  function spiceNum(tok) {   // 1.5n, 2.3m, 10meg, 10psec, 1.2mA (대문자 A 단독 = 암페어, 소문자 a = atto)
+    const m = NUM_RE.exec(tok);
+    if (!m) return NaN;
+    const v = parseFloat(m[1]), raw = m[2];
+    if (!raw || raw === 'A') return v;
+    const s = raw.toLowerCase();
+    if (s.startsWith('meg')) return v * 1e6;
+    if (s.startsWith('mil')) return v * 25.4e-6;
+    const f = SUF[s[0]];
+    return f === undefined ? v : v * f;
+  }
+  const TFAC = { s: 1, sec: 1, ms: 1e-3, msec: 1e-3, us: 1e-6, usec: 1e-6, ns: 1e-9, nsec: 1e-9, ps: 1e-12, psec: 1e-12, fs: 1e-15, second: 1, seconds: 1 };
+  const VFAC = { a: ['A', 1], ma: ['A', 1e-3], ua: ['A', 1e-6], na: ['A', 1e-9], pa: ['A', 1e-12], amp: ['A', 1], ampere: ['A', 1],
+    v: ['V', 1], mv: ['V', 1e-3], uv: ['V', 1e-6], volt: ['V', 1], w: ['W', 1], mw: ['W', 1e-3], uw: ['W', 1e-6] };
+  function nameUnit(h) {   // 'Time (us)', 'I[mA]', 'time_ns', 'Main(mA)' → [이름, 단위]
+    h = h.trim().replace(/^#\s*/, '');
+    let m = h.match(/^(.*?)\s*[\(\[\{]\s*([^\)\]\}]*)\s*[\)\]\}]\s*$/);
+    if (m && m[1] && unitOf(m[2])) return [m[1].trim(), m[2].trim()];
+    m = h.match(/^(.*\S)\s*\/\s*([A-Za-zµμ]+)$/);
+    if (m && unitOf(m[2])) return [m[1].trim(), m[2]];
+    m = h.match(/^(.*?\S)[\s_]+([A-Za-zµμ]+)$/);
+    if (m && unitOf(m[2])) return [m[1].trim(), m[2]];
+    return [h, null];
+  }
+  function unitOf(u) {
+    if (!u) return null;
+    const k = u.trim().replace(/[µμ]/g, 'u').toLowerCase();
+    if (k in TFAC) return ['s', TFAC[k]];
+    if (k in VFAC) return VFAC[k];
+    return null;
+  }
+  const isTimeName = (n) => /^(t|x|time|times|timestamp|sec|seconds?|x-axis|시간)\b/i.test(n.trim()) || /^time/i.test(n.trim());
+  function splitTok(line, d) {
+    if (d === 'ws') return line.trim().split(/\s+/);
+    return line.split(d).map((x) => x.trim().replace(/^["']|["']$/g, ''));
+  }
+  const isComment = (l) => /^\s*(\/\/|#|;|%|\*|!)/.test(l);
+
+  function parseTable(text, fname) {
+    const notes = [];
+    text = text.replace(/\r\n?/g, '\n');
+    if (UNIT_JOIN.test(text)) { UNIT_JOIN.lastIndex = 0; text = text.replace(UNIT_JOIN, ''); }
+    UNIT_JOIN.lastIndex = 0;
+    const lines = text.split('\n');
+    const sample = lines.slice(0, 3000);
+    let best = null;
+    for (const d of [',', '\t', ';', 'ws']) {
+      const counts = new Map(), per = [];
+      for (const ln of sample) {
+        if (!ln.trim() || isComment(ln)) { per.push(-1); continue; }
+        const tk = splitTok(ln, d).filter((x) => x !== '');
+        const nn = tk.filter((x) => !isNaN(spiceNum(x))).length;
+        const ok = nn >= 1 && nn === tk.length ? nn : 0;
+        per.push(ok);
+        if (ok) counts.set(ok, (counts.get(ok) || 0) + 1);
+      }
+      for (const [c, cnt] of counts) { const sc = c * cnt; if (!best || sc > best.sc) best = { sc, d, c, per }; }
+    }
+    if (!best) throw new Error('숫자 표를 찾지 못했습니다');
+    const { d, c, per } = best;
+    let start = per.findIndex((v, i) => v === c && (per.slice(i + 1).find((w) => w !== -1) ?? c) === c);
+    if (start < 0) start = per.indexOf(c);
+    // 헤더: 데이터 바로 위의 비어 있지 않은 줄 (단위만 있는 줄이면 그 위가 이름)
+    const above = [];
+    for (let i = start - 1; i >= 0 && above.length < 3; i--) {
+      const l = lines[i].replace(/^\s*(\/\/|#|;|%|\*|!)\s*/, '');
+      if (l.trim() && !/^[\s\-=_*~.+|]+$/.test(l)) above.push(splitTok(l, d).filter((x) => x !== ''));
+    }
+    let names = null, units = null;
+    if (above.length) {
+      const allUnits = (r) => r.length && r.every((x) => unitOf(x.replace(/[()\[\]]/g, '')));
+      if (allUnits(above[0]) && above[1]) { units = above[0].map((x) => x.replace(/[()\[\]]/g, '')); names = above[1]; }
+      else names = above[0];
+      if (names && names.length !== c) names = names.length > c ? names.slice(names.length - c) : null;
+    }
+    const cols = Array.from({ length: c }, () => []);
+    let firstToks = null, skipped = 0;
+    for (let i = start; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!ln.trim()) continue;
+      if (isComment(ln)) { skipped++; continue; }
+      const tk = splitTok(ln, d).filter((x) => x !== '');
+      if (tk.length !== c) { skipped++; continue; }
+      const vals = tk.map(spiceNum);
+      if (vals.some((v) => isNaN(v))) { skipped++; continue; }
+      if (!firstToks) firstToks = tk;
+      for (let j = 0; j < c; j++) cols[j].push(vals[j]);
+    }
+    if (skipped) notes.push('숫자가 아닌 줄 ' + skipped + '개 건너뜀');
+    const hdr = Array.from({ length: c }, (_, j) => {
+      const raw = names ? names[j] : 'col' + (j + 1);
+      const [nm, u] = nameUnit(raw);
+      return { name: nm, unit: units ? unitOf(units[j]) : unitOf(u), suffix: /[a-zA-Zµμ]$/.test(firstToks[j]) };
+    });
+    // 시간 열
+    let ti = hdr.findIndex((h) => isTimeName(h.name) || (h.unit && h.unit[0] === 's'));
+    if (ti < 0 && c >= 2) {
+      const v = cols[0];
+      let neg = 0; for (let k = 1; k < v.length; k++) if (v[k] < v[k - 1]) neg++;
+      if (v[v.length - 1] > v[0] && neg <= Math.max(1, v.length * 0.05)) { ti = 0; notes.push("첫 열을 시간으로 봄"); }
+    }
+    let tArr;
+    if (ti < 0) {
+      const ans = window.prompt(fname + ': 시간 열이 없습니다. 샘플 간격을 입력하세요 (예: 1ns, 10us)', '1us');
+      const dt = ans ? parseQ(ans, { s: 1, ms: 1e-3, us: 1e-6, u: 1e-6, ns: 1e-9, n: 1e-9, ps: 1e-12, p: 1e-12 }, 1) : null;
+      if (!(dt > 0)) throw new Error('시간 열이 없고 샘플 간격도 정하지 않았습니다');
+      tArr = cols[0].map((_, k) => k * dt);
+    } else {
+      const h = hdr[ti];
+      const f = h.suffix ? 1 : (h.unit && h.unit[0] === 's' ? h.unit[1] : 1);
+      if (!h.suffix && !h.unit) notes.push('시간 단위 표기 없음 → 초(s)로 봄');
+      tArr = cols[ti].map((v) => v * f);
+    }
+    const out = [];
+    for (let j = 0; j < c; j++) {
+      if (j === ti) continue;
+      const h = hdr[j];
+      const f = h.suffix ? 1 : (h.unit ? h.unit[1] : 1);
+      const kind = h.unit ? h.unit[0] : (h.suffix ? (/V$/.test(firstToks[j]) ? 'V' : /W$/.test(firstToks[j]) ? 'W' : 'A') : null);
+      const nt = [];
+      if (!h.unit && !h.suffix) nt.push('단위 표기 없음 → A로 봄');
+      if (kind && kind !== 'A') nt.push('단위 ' + kind + ' (축 숫자는 같은 배율로 표시)');
+      out.push({ name: (c > 2 || ti < 0 && c > 1 ? fname + ':' + h.name : fname), t: tArr, y: cols[j].map((v) => v * f), notes: nt });
+    }
+    return { traces: out, notes };
+  }
+
+  function parsePWL(text, fname) {
+    const stmts = [];
+    for (let ln of text.replace(/\r\n?/g, '\n').split('\n')) {
+      ln = ln.split('$')[0];
+      const s = ln.trim();
+      if (!s || s.startsWith('*')) continue;
+      if (s.startsWith('+')) { if (!stmts.length) stmts.push(''); stmts[stmts.length - 1] += ' ' + s.slice(1); }
+      else stmts.push(s);
+    }
+    const datas = {};
+    for (let i = 0; i < stmts.length; i++) {
+      const h = stmts[i].split(/\s+/);
+      if (h[0].toLowerCase() === '.data' && h.length >= 3) {
+        const colsN = h.slice(2).map((x) => x.toLowerCase()), vals = [];
+        for (i++; i < stmts.length && !stmts[i].toLowerCase().startsWith('.enddata'); i++)
+          for (const tk of stmts[i].split(/[\s,]+/)) if (tk) vals.push(spiceNum(tk));
+        const blk = {}; colsN.forEach((cn, j) => { blk[cn] = vals.filter((_, k) => k % colsN.length === j); });
+        datas[h[1]] = blk;
+      }
+    }
+    function body(b, what) {
+      const m = /\bpwl\b/i.exec(b); if (m) b = b.slice(m.index + 3);
+      let td = 0;
+      b = b.replace(/\b(td|r)\s*=\s*([^\s(),=]+)/gi, (_, k, v) => { if (k.toLowerCase() === 'td') td = spiceNum(v); return ' '; });
+      const toks = b.split(/[\s,()=]+/).filter((x) => x);
+      if (toks.length && toks[toks.length - 1].toLowerCase() === 'r') toks.pop();
+      const v = toks.map(spiceNum), bad = toks.findIndex((x, k) => isNaN(v[k]));
+      if (bad >= 0) throw new Error(what + ": 숫자가 아닌 값 '" + toks[bad] + "' (.PARAM/수식은 지원 안 함)");
+      if (v.length % 2) throw new Error(what + ': 값 개수가 홀수');
+      return [v.filter((_, k) => k % 2 === 0).map((x) => x + (td || 0)), v.filter((_, k) => k % 2 === 1)];
+    }
+    const out = [];
+    for (const st of stmts) {
+      const m = /^([IiVv]\S*)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(st);
+      if (!m || !/\bpwl\b/i.test(m[4])) continue;
+      const dm = /\bpwl\b\s*\(?\s*([A-Za-z_]\w*)\s*,?\s*([A-Za-z_]\w*)\s*\)?\s*$/i.exec(m[4]);
+      let t, y;
+      if (dm && isNaN(spiceNum(dm[1]))) {
+        const blk = Object.values(datas).find((b) => b[dm[1].toLowerCase()] && b[dm[2].toLowerCase()]);
+        if (!blk) throw new Error(m[1] + ': .DATA 블록을 찾지 못함');
+        t = blk[dm[1].toLowerCase()]; y = blk[dm[2].toLowerCase()];
+      } else [t, y] = body(m[4], m[1]);
+      out.push({ name: fname + ':' + m[1], t, y, notes: m[1][0].toLowerCase() === 'v' ? ['전압원 (V)'] : [] });
+    }
+    if (!out.length) {
+      const [t, y] = body(stmts.filter((x) => !x.startsWith('.')).join(' '), fname);
+      out.push({ name: fname, t, y, notes: [] });
+    }
+    return { traces: out, notes: [] };
+  }
+
+  function cleanTime(t, y) {   // 시간이 처음 근처로 되돌아가면 묶음으로 나누고, 조금 뒤로 가면 나중 값을 씀 (Python과 같은 규칙)
+    const n = t.length, segs = [];
+    let st = 0, back = 0;
+    for (let k = 1; k < n; k++) {
+      if (t[k] < t[k - 1]) {
+        const span = t[k - 1] - t[st];
+        if (span > 0 && t[k] <= t[st] + 0.05 * span) { segs.push([st, k]); st = k; } else back++;
+      }
+    }
+    segs.push([st, n]);
+    return { back, parts: segs.map(([a, b]) => {
+      const tt = t.slice(a, b), yy = y.slice(a, b), keep = new Array(tt.length).fill(true);
+      let mn = Infinity;
+      for (let k = tt.length - 1; k >= 0; k--) { if (tt[k] > mn) keep[k] = false; else mn = Math.min(mn, tt[k]); }
+      const T = [], Y = [];
+      for (let k = 0; k < tt.length; k++) if (keep[k]) {
+        let tv = tt[k];
+        if (T.length && tv <= T[T.length - 1]) tv = T[T.length - 1] + Math.max(1e-18, Math.abs(tv) * 1e-12);
+        T.push(tv); Y.push(yy[k]);
+      }
+      return [T, Y];
+    }) };
+  }
+
+  async function openFiles(files) {
+    const msgs = [];
+    let added = 0, bad = false;
+    for (const file of files) {
+      try {
+        if (file.size > 400e6 && !window.confirm(file.name + ' 파일이 ' + Math.round(file.size / 1e6) + ' MB입니다. 브라우저가 느려질 수 있습니다. 계속할까요?')) continue;
+        const text = await file.text();
+        if (/\u0000/.test(text.slice(0, 4096))) throw new Error('바이너리 파일은 읽을 수 없습니다 (CSV/TXT/PWL로 저장해 주세요)');
+        const fname = file.name.replace(/\.[^.]+$/, '');
+        const isPwl = /\.(pwl|sp|spi|spice|cir|net|ckt|inc|lib|hsp|stim)$/i.test(file.name) ||
+          /^\s*[iv]\S*\s+\S+\s+\S+\s+.*\bpwl\b/im.test(text.slice(0, 200000)) || /^\s*(\*[^\n]*\n\s*)*\+?\s*pwl\b/i.test(text.slice(0, 2000));
+        const res = isPwl ? parsePWL(text, fname) : parseTable(text, fname);
+        let nAdd = 0;
+        for (const tr of res.traces) {
+          const { back, parts } = cleanTime(tr.t, tr.y);
+          const nt = tr.notes.slice();
+          if (back) nt.push('시간이 ' + back + '곳에서 조금 뒤로 감 → 겹친 구간은 나중 값 사용');
+          if (parts.length > 1) nt.push('시간이 ' + (parts.length - 1) + '번 처음으로 되돌아가 ' + parts.length + '개로 나눔');
+          parts.forEach(([T, Y], pi) => {
+            if (T.length < 2) return;
+            TR.push(makeTrace(parts.length > 1 ? tr.name + ' #' + (pi + 1) : tr.name,
+              Float64Array.from(T), Float32Array.from(Y), nt.join(' · '), true, T.length));
+            nAdd++;
+          });
+        }
+        added += nAdd;
+        msgs.push(file.name + ': 파형 ' + nAdd + '개 추가' + (isPwl ? ' (PWL)' : '') + (res.notes.length ? ' — ' + res.notes.join(', ') : ''));
+      } catch (e) {
+        bad = true;
+        msgs.push(file.name + ': 읽지 못함 — ' + (e && e.message ? e.message : e));
+      }
+    }
+    $('loadMsg').textContent = msgs.join('\n');
+    $('loadMsg').className = 'muted' + (bad && !added ? ' bad' : '');
+    if (added) { pushHist(true); buildLegend(); fit(); request(true); }
+  }
+
+  // ── 상태 ───────────────────────────────────────────────────────────────
+  const S = { x0: 0, x1: 1, y0: 0, y1: 1, autoY: true, mode: D.mode === 'stack' ? 'stack' : 'overlay', tool: 'zoom',
+    hover: null, curA: null, curB: null, meas: null, nextCur: 'A', hist: [], band: null };
+  let L = null, dirty = false, sideDirty = true, lastHist = 0, spaceDown = false;
+  const MA = { on: false, w: null, raw: 'dim' };
+  function shade(hex, amt) {   // amt<0: 검정 쪽으로, amt>0: 흰색 쪽으로
+    const n = parseInt(hex.slice(1), 16), tg = amt < 0 ? 0 : 255, a = Math.abs(amt);
+    const c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (tg - v) * a));
+    return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+  const color = (tr) => tr.c || PAL[isDark() ? 'dark' : 'light'][tr.slot];
+  const maColor = (tr) => tr.mc || shade(color(tr), isDark() ? 0.5 : -0.5);
+  const visTr = () => TR.filter((t) => t.vis);
+  function fit() {
+    if (!TR.length) { S.x0 = 0; S.x1 = 1; S.autoY = true; $('chkAutoY').checked = true; return; }
+    const src = visTr().length ? visTr() : TR;
+    let a = Infinity, b = -Infinity;
+    for (const tr of src) { a = Math.min(a, tr.tmin); b = Math.max(b, tr.tmax); }
+    if (!(b > a)) { b = a + 1e-9; }
+    S.x0 = a; S.x1 = b; S.autoY = true; $('chkAutoY').checked = true;
+  }
+  function pushHist(force) {
+    const now = performance.now();
+    if (!force && now - lastHist < 400) return;
+    lastHist = now;
+    S.hist.push({ x0: S.x0, x1: S.x1, y0: S.y0, y1: S.y1, autoY: S.autoY });
+    if (S.hist.length > 100) S.hist.shift();
+  }
+  function setX(a, b) {
+    if (!(b > a)) return;
+    const minSpan = 1e-15 * Math.max(1, Math.abs(a));
+    if (b - a < minSpan) { const c = (a + b) / 2; a = c - minSpan / 2; b = c + minSpan / 2; }
+    S.x0 = a; S.x1 = b; request(true);
+  }
+  function request(side) { if (side) sideDirty = true; if (!dirty) { dirty = true; requestAnimationFrame(draw); } }
+
+  // ── 그리기 ─────────────────────────────────────────────────────────────
+  function autoRange(trs) {
+    let mn = Infinity, mx = -Infinity;
+    for (const tr of trs) {
+      const e = MA.on && MA.raw === 'hide' ? maSeries(tr, L.w) : extent(tr, S.x0, S.x1);
+      if (e) { mn = Math.min(mn, e.min); mx = Math.max(mx, e.max); }
+    }
+    if (!isFinite(mn)) return [0, 1];
+    if (mx === mn) { const d = Math.abs(mx) * 0.1 || 1e-12; return [mn - d, mx + d]; }
+    const pad = (mx - mn) * 0.06;
+    return [mn - pad, mx + pad];
+  }
+  function layout(W, H, vis) {
+    const direct = S.mode === 'overlay' && vis.length >= 2 && vis.length <= 4;
+    const m = { l: 62, r: direct ? 130 : 18, t: 14, b: 38 };
+    const x = m.l, w = Math.max(10, W - m.l - m.r), panels = [];
+    if (S.mode === 'overlay' || vis.length <= 1) {
+      panels.push({ y: m.t, h: Math.max(10, H - m.t - m.b), trs: vis });
+    } else {
+      const gap = 12, ph = Math.max(20, (H - m.t - m.b - gap * (vis.length - 1)) / vis.length);
+      vis.forEach((tr, j) => panels.push({ y: m.t + j * (ph + gap), h: ph, trs: [tr] }));
+    }
+    return { x, w, panels, direct, W, H };
+  }
+  function drawTrace(tr, P, yr) {
+    if (!MA.on) { drawXY(tr.t, tr.y, tr.n, tr, P, yr, null, 1); return; }
+    if (MA.raw !== 'hide') drawXY(tr.t, tr.y, tr.n, tr, P, yr, 1.25, MA.raw === 'dim' ? 0.3 : 1);
+    const s = maSeries(tr, L.w);
+    if (s) {   // 바탕색 테두리 + 진한 색 → 원본과 구분
+      drawXY(s.t, s.y, s.n, tr, P, yr, 5.5, 0.9, css('--surface-1'));
+      drawXY(s.t, s.y, s.n, tr, P, yr, 2.5, 1, maColor(tr));
+    }
+  }
+  function drawXY(t, y, n, tr, P, yr, width, alpha, col) {
+    const x0 = S.x0, sx = L.w / (S.x1 - S.x0), sy = P.h / (yr[1] - yr[0]);
+    const X = (v) => L.x + (v - x0) * sx, Y = (v) => P.y + P.h - (v - yr[0]) * sy;
+    const i0 = Math.max(0, lb(t, S.x0) - 1), i1 = Math.min(n - 1, lb(t, S.x1));
+    const m = i1 - i0 + 1;
+    if (m < 1) return;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = col || color(tr);
+    ctx.lineWidth = width || (m > L.w ? 1.25 : 2);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.setLineDash(tr.dash ? [6, 4] : []);
+    ctx.beginPath();
+    if (m <= L.w * 3) {
+      for (let k = i0; k <= i1; k++) { const px = X(t[k]), py = Y(y[k]); if (k === i0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }
+    } else {   // 화면 한 칸(px)마다 처음·최소·최대·마지막 값만 그림 → spike를 잃지 않음
+      let col = null, f = 0, mn = 0, mx = 0, la = 0, started = false;
+      const flush = () => {
+        const xx = col + 0.5;
+        if (!started) { ctx.moveTo(xx, Y(f)); started = true; } else ctx.lineTo(xx, Y(f));
+        ctx.lineTo(xx, Y(mn)); ctx.lineTo(xx, Y(mx)); ctx.lineTo(xx, Y(la));
+      };
+      for (let k = i0; k <= i1; k++) {
+        const px = Math.floor(X(t[k])), v = y[k];
+        if (px !== col) { if (col !== null) flush(); col = px; f = mn = mx = la = v; }
+        else { if (v < mn) mn = v; if (v > mx) mx = v; la = v; }
+      }
+      if (col !== null) flush();
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+  function draw() {
+    dirty = false;
+    const dpr = window.devicePixelRatio || 1, W = wrap.clientWidth, H = wrap.clientHeight;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = css('--surface-1'); ctx.fillRect(0, 0, W, H);
+    const vis = visTr();
+    $('empty').hidden = vis.length > 0;
+    $('empty').textContent = TR.length ? '오른쪽 목록에서 볼 파형을 켜세요.'
+      : "위쪽 '파일 열기' 버튼이나 파일을 여기로 끌어다 놓아서 파형을 불러오세요 (CSV/TXT, HSPICE PWL, ADS 출력).";
+    L = layout(W, H, vis);
+    if (!vis.length) { tip.hidden = true; if (sideDirty) updateSide(); return; }
+    const grid = css('--grid'), axis = css('--axis'), ink2 = css('--text-secondary'), ink = css('--text-primary');
+    const tu = unitFor(S.x1 - S.x0, T_UNITS);
+    const xt = ticks(S.x0, S.x1, Math.max(2, Math.floor(L.w / 110)));
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    L.panels.forEach((P, pi) => {
+      let yr;
+      if (!S.autoY) yr = [S.y0, S.y1];
+      else { yr = autoRange(P.trs); if (S.mode === 'overlay') { S.y0 = yr[0]; S.y1 = yr[1]; } }
+      P.yr = yr;
+      const iu = unitFor(Math.max(Math.abs(yr[0]), Math.abs(yr[1])), I_UNITS);
+      const yt = ticks(yr[0], yr[1], Math.max(2, Math.floor(P.h / 48)));
+      ctx.lineWidth = 1; ctx.strokeStyle = grid; ctx.beginPath();
+      for (const v of yt.vals) { const py = Math.round(P.y + P.h - (v - yr[0]) / (yr[1] - yr[0]) * P.h) + 0.5; ctx.moveTo(L.x, py); ctx.lineTo(L.x + L.w, py); }
+      for (const v of xt.vals) { const px = Math.round(L.x + (v - S.x0) / (S.x1 - S.x0) * L.w) + 0.5; ctx.moveTo(px, P.y); ctx.lineTo(px, P.y + P.h); }
+      ctx.stroke();
+      ctx.fillStyle = ink2; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      for (const v of yt.vals) { const py = P.y + P.h - (v - yr[0]) / (yr[1] - yr[0]) * P.h; if (py > P.y + 6 && py < P.y + P.h - 2) ctx.fillText(tickLabel(v, iu[0], yt.step), L.x - 6, py); }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText('[' + iu[1] + ']', 4, P.y);
+      ctx.strokeStyle = axis; ctx.beginPath(); ctx.moveTo(L.x + 0.5, P.y); ctx.lineTo(L.x + 0.5, P.y + P.h); ctx.lineTo(L.x + L.w, P.y + P.h - 0.5); ctx.stroke();
+      ctx.save(); ctx.beginPath(); ctx.rect(L.x, P.y, L.w, P.h); ctx.clip();
+      for (const tr of [...P.trs].reverse()) drawTrace(tr, P, yr);   // 목록 첫 파형을 마지막에(맨 위에)
+      ctx.restore();
+      if (S.mode === 'stack' && L.panels.length > 1) {
+        const tr = P.trs[0];
+        ctx.strokeStyle = color(tr); ctx.lineWidth = 2; ctx.setLineDash(tr.dash ? [6, 4] : []);
+        ctx.beginPath(); ctx.moveTo(L.x + 8, P.y + 10); ctx.lineTo(L.x + 24, P.y + 10); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = ink; ctx.textBaseline = 'middle'; ctx.fillText(tr.name, L.x + 30, P.y + 10);
+      }
+    });
+    const last = L.panels[L.panels.length - 1];
+    ctx.fillStyle = ink2; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (const v of xt.vals) { const px = L.x + (v - S.x0) / (S.x1 - S.x0) * L.w; if (px > L.x + 10 && px < L.x + L.w - 10) ctx.fillText(tickLabel(v, tu[0], xt.step), px, last.y + last.h + 5); }
+    ctx.textAlign = 'right'; ctx.fillText('시간 [' + tu[1] + ']', L.x + L.w, last.y + last.h + 21);
+    if (L.direct) drawDirectLabels(L.panels[0]);
+    drawCursors();
+    S._occ = [];
+    drawMeasure();
+    drawABBox();
+    drawHover();
+    if (S.band) {
+      const b = S.band; ctx.fillStyle = css('--band'); ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1;
+      ctx.fillRect(b.x, b.y, b.w, b.h); ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w, b.h);
+    }
+    if (sideDirty) updateSide();
+  }
+  function drawDirectLabels(P) {
+    const items = P.trs.map((tr) => {
+      const xe = Math.min(S.x1, tr.tmax), te = Math.max(xe, tr.tmin);
+      const v = MA.on ? maAt(tr, te, MA.w) : valAt(tr, te);
+      const px = L.x + (Math.max(Math.min(xe, S.x1), S.x0) - S.x0) / (S.x1 - S.x0) * L.w;
+      const py = v === null ? P.y + P.h / 2 : P.y + P.h - (v - P.yr[0]) / (P.yr[1] - P.yr[0]) * P.h;
+      return { tr, px, py: Math.max(P.y + 6, Math.min(P.y + P.h - 6, py)) };
+    }).sort((a, b) => a.py - b.py);
+    const gap = 16, lo = P.y + 6, hi = P.y + P.h - 6;
+    let prev = -Infinity;
+    for (const it of items) { it.ly = Math.max(it.py, prev + gap); prev = it.ly; }
+    let next = Infinity;
+    for (let k = items.length - 1; k >= 0; k--) { items[k].ly = Math.min(items[k].ly, hi, next - gap); next = items[k].ly; }
+    for (const it of items) it.ly = Math.max(it.ly, lo);
+    const lx = L.x + L.w + 12;
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    for (const it of items) {
+      ctx.strokeStyle = color(it.tr); ctx.lineWidth = 1; ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(L.x + L.w + 1, it.py); ctx.lineTo(lx - 2, it.ly); ctx.stroke();
+      ctx.lineWidth = 2; ctx.setLineDash(it.tr.dash ? [4, 3] : []);
+      ctx.beginPath(); ctx.moveTo(lx, it.ly); ctx.lineTo(lx + 12, it.ly); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--text-secondary');
+      let nm = it.tr.name; if (nm.length > 16) nm = nm.slice(0, 15) + '…';
+      ctx.fillText(nm, lx + 16, it.ly);
+    }
+  }
+  function tx(v) { return L.x + (v - S.x0) / (S.x1 - S.x0) * L.w; }
+  function drawCursors() {
+    const top = L.panels[0].y, bot = L.panels[L.panels.length - 1].y + L.panels[L.panels.length - 1].h;
+    if (S.curA !== null && S.curB !== null) {
+      const a = tx(Math.min(S.curA, S.curB)), b = tx(Math.max(S.curA, S.curB));
+      ctx.fillStyle = css('--wash'); ctx.fillRect(Math.max(L.x, a), top, Math.min(L.x + L.w, b) - Math.max(L.x, a), bot - top);
+    }
+    for (const [k, v] of [['A', S.curA], ['B', S.curB]]) {
+      if (v === null) continue;
+      const px = Math.round(tx(v)) + 0.5;
+      if (px < L.x || px > L.x + L.w) continue;
+      ctx.strokeStyle = css('--text-primary'); ctx.lineWidth = 1; ctx.globalAlpha = 0.7;
+      ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bot); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.fillStyle = css('--text-primary'); ctx.fillRect(px - 8, top, 16, 15);
+      ctx.fillStyle = css('--surface-1'); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillText(k, px, top + 8);
+    }
+  }
+  function drawABBox() {   // Δt와 A–B 평균을 그래프 안에도 (캡처용), 다른 라벨과 겹치지 않는 높이로
+    if (S.curA === null || S.curB === null) return;
+    const top = L.panels[0].y, P1 = L.panels[L.panels.length - 1], bot = P1.y + P1.h;
+    const a = Math.min(S.curA, S.curB), b = Math.max(S.curA, S.curB);
+    const lines = [['', 'Δt ' + fT(b - a) + (b > a ? ' (' + fmtSI(1 / (b - a), 'Hz') + ')' : '')]];
+    for (const tr of visTr()) lines.push([tr, 'A–B 평균 ' + fI(meanBetween(tr, a, b))]);
+    const xm = Math.max(L.x + 4, Math.min(L.x + L.w - 4, (tx(a) + tx(b)) / 2));
+    const h = lines.length * 16 + 6;
+    const ys = [top + 20, bot - h - 24, (top + bot - h) / 2, top + (bot - top) * 0.25, top + (bot - top) * 0.6];
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const w = Math.max(...lines.map(([tr, t]) => ctx.measureText(t).width + (tr ? 18 : 0))) + 12;
+    const x0 = Math.max(L.x + 2, Math.min(L.x + L.w - w - 2, xm - w / 2));
+    const hit = (y) => (S._occ || []).some((r) => x0 < r.x + r.w && x0 + w > r.x && y < r.y + r.h && y + h > r.y);
+    labelBox(lines, xm, ys.find((y) => !hit(y)) ?? ys[0], 'center');
+  }
+  function labelBox(lines, x, y, align) {   // [[trace or '', text]] 를 바탕 상자에 그림. align: left|right|center
+    ctx.font = '11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const lh = 16, pad = 6, key = 14;
+    const w = Math.max(...lines.map(([tr, tx_]) => ctx.measureText(tx_).width + (tr ? key + 4 : 0))) + pad * 2;
+    const h = lines.length * lh + pad;
+    let x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+    x0 = Math.max(L.x + 2, Math.min(L.x + L.w - w - 2, x0));
+    ctx.fillStyle = css('--surface-1'); ctx.globalAlpha = 0.92; ctx.fillRect(x0, y, w, h); ctx.globalAlpha = 1;
+    ctx.strokeStyle = css('--axis'); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x0) + 0.5, Math.round(y) + 0.5, w, h);
+    lines.forEach(([tr, text], k) => {
+      const yy = y + pad / 2 + lh * k + lh / 2;
+      let xx = x0 + pad;
+      if (tr) {
+        ctx.strokeStyle = typeof tr === 'string' ? tr : color(tr); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + key, yy); ctx.stroke(); xx += key + 4;
+      }
+      ctx.fillStyle = css('--text-primary'); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, xx, yy);
+    });
+    return { x: x0, y, w, h };
+  }
+  function drawMeasure() {
+    if (S.meas === null) return;
+    const t = S.meas, px = Math.round(tx(t)) + 0.5;
+    if (px < L.x || px > L.x + L.w) return;
+    const top = L.panels[0].y, P1 = L.panels[L.panels.length - 1], bot = P1.y + P1.h;
+    ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bot); ctx.stroke();
+    const right = px < L.x + L.w * 0.7;
+    // 시각 라벨 (아래쪽, A/B 표시와 겹치지 않게)
+    ctx.font = '600 11.5px system-ui, sans-serif';
+    const tl = fT(t), tw = ctx.measureText(tl).width + 12;
+    const tx0 = Math.max(L.x, Math.min(L.x + L.w - tw, px - tw / 2));
+    ctx.fillStyle = css('--accent'); ctx.fillRect(tx0, bot - 17, tw, 17);
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(tl, tx0 + tw / 2, bot - 8);
+    S._occ.push({ x: tx0, y: bot - 17, w: tw, h: 17 });
+    // 각 파형 값: 교차점에 점, 옆에 값 상자 (겹치지 않게 위아래로 띄움)
+    const items = [];
+    for (const P of L.panels) for (const tr of P.trs) {
+      const v = valAt(tr, t);
+      if (v === null) continue;
+      const vals = [];
+      if (!(MA.on && MA.raw === 'hide')) vals.push([v, color(tr), fI(v), tr]);
+      if (MA.on) { const mv = maAt(tr, t, MA.w); vals.push([mv, maColor(tr), '이동평균 ' + fI(mv), tr]); }
+      for (const [val, col, text] of vals) {
+        const py = P.y + P.h - (val - P.yr[0]) / (P.yr[1] - P.yr[0]) * P.h;
+        const cy = Math.max(P.y + 4, Math.min(P.y + P.h - 4, py));
+        ctx.fillStyle = col; ctx.strokeStyle = css('--surface-1'); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(px, cy, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        items.push({ cy, col, text: (L.panels.length > 1 || visTr().length === 1 ? '' : tr.name + '  ') + text, P });
+      }
+    }
+    items.sort((a, b) => a.cy - b.cy);
+    const gap = 22, lo = top + 22, hi = bot - 30;
+    let prev = -Infinity;
+    for (const it of items) { it.ly = Math.max(it.cy, prev + gap, lo); prev = it.ly; }
+    let next = Infinity;
+    for (let k = items.length - 1; k >= 0; k--) { items[k].ly = Math.min(items[k].ly, hi, next - gap); next = items[k].ly; }
+    for (const it of items) {
+      const b = labelBox([[it.col, it.text]], right ? px + 10 : px - 10, it.ly - 10, right ? 'left' : 'right');
+      S._occ.push(b);
+      if (Math.abs(it.ly - it.cy) > 3) {   // 값 위치와 상자가 떨어졌으면 지시선
+        ctx.strokeStyle = it.col; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(px, it.cy); ctx.lineTo(right ? b.x : b.x + b.w, b.y + b.h / 2); ctx.stroke();
+      }
+    }
+  }
+  function drawHover() {
+    if (!S.hover || S.band || !L) { tip.hidden = true; return; }
+    const h = S.hover;
+    if (h.x < L.x || h.x > L.x + L.w) { tip.hidden = true; return; }
+    const t = S.x0 + (h.x - L.x) / L.w * (S.x1 - S.x0);
+    const top = L.panels[0].y, P1 = L.panels[L.panels.length - 1];
+    ctx.strokeStyle = css('--axis'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(Math.round(h.x) + 0.5, top); ctx.lineTo(Math.round(h.x) + 0.5, P1.y + P1.h); ctx.stroke();
+    tip.replaceChildren();
+    const th = document.createElement('div'); th.className = 't'; th.textContent = fT(t); tip.appendChild(th);
+    let rows = 0, outside = 0;
+    for (const P of L.panels) for (const tr of P.trs) {
+      const v = valAt(tr, t);
+      if (v === null) { outside++; continue; }
+      const mv = MA.on ? maAt(tr, t, MA.w) : null;
+      const dots = MA.on ? (MA.raw === 'hide' ? [mv] : [v, mv]) : [v];
+      for (const dv of dots) {
+        const py = P.y + P.h - (dv - P.yr[0]) / (P.yr[1] - P.yr[0]) * P.h;
+        if (py >= P.y && py <= P.y + P.h) {
+          ctx.fillStyle = color(tr); ctx.strokeStyle = css('--surface-1'); ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(h.x, py, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+      }
+      if (rows++ >= 16) continue;
+      const r = document.createElement('div'); r.className = 'row';
+      const k = document.createElement('i'); k.className = 'key' + (tr.dash ? ' dash' : ''); k.style.borderTopColor = color(tr);
+      const hideRaw = MA.on && MA.raw === 'hide';
+      const b = document.createElement('b'); b.textContent = fI(hideRaw ? mv : v);
+      const s = document.createElement('span'); s.textContent = tr.name + (hideRaw ? ' (이동평균)' : '');
+      r.append(k, b, s);
+      if (MA.on && !hideRaw) {
+        const mk = document.createElement('i'); mk.className = 'key'; mk.style.borderTopColor = maColor(tr); mk.style.borderTopWidth = '3px';
+        const ms = document.createElement('span'); ms.textContent = '이동평균 ' + fI(mv); r.append(mk, ms);
+      }
+      tip.appendChild(r);
+    }
+    if (outside) { const o = document.createElement('div'); o.className = 't'; o.textContent = '이 시각에 데이터 없음: ' + outside + '개'; tip.appendChild(o); }
+    tip.hidden = false;
+    const tw = tip.offsetWidth, thh = tip.offsetHeight;
+    let lx = h.x + 14, ly = h.y + 14;
+    if (lx + tw > L.W - 4) lx = h.x - tw - 14;
+    if (ly + thh > L.H - 4) ly = L.H - thh - 4;
+    tip.style.left = Math.max(4, lx) + 'px'; tip.style.top = Math.max(4, ly) + 'px';
+  }
+
+  // ── 오른쪽 패널 ────────────────────────────────────────────────────────
+  function cell(tag, text) { const c = document.createElement(tag); c.textContent = text; return c; }
+  function nameCell(tr) {
+    const c = document.createElement('td'); const k = document.createElement('i');
+    k.className = 'key' + (tr.dash ? ' dash' : ''); k.style.borderTopColor = color(tr); k.style.marginRight = '4px';
+    c.append(k, document.createTextNode(tr.name)); c.title = tr.name; return c;
+  }
+  function buildLegend() {
+    $('sub').textContent = (D.subtitle || '').replace(/파형 \d+개/, '파형 ' + TR.length + '개');
+    const ul = $('legend'); ul.replaceChildren();
+    TR.forEach((tr, k) => {
+      const li = document.createElement('li'); li.className = tr.vis ? '' : 'off'; li.tabIndex = 0;
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = tr.vis; cb.setAttribute('aria-label', tr.name + ' 표시');
+      const key = document.createElement('i'); key.className = 'key' + (tr.dash ? ' dash' : ''); key.style.borderTopColor = color(tr);
+      const nm = cell('span', tr.name); nm.className = 'nm'; nm.title = tr.name;
+      const st = cell('span', '평균 ' + fI(tr.mean) + ' · 최대 ' + fI(tr.ymax) + ' · ' + tr.points.toLocaleString() + '점');
+      st.className = 'st';
+      const ctl = document.createElement('span'); ctl.className = 'ctl';
+      const mk = (txt, title, fn) => { const b = document.createElement('button'); b.textContent = txt; b.title = title;
+        b.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); b.addEventListener('dblclick', (e) => e.stopPropagation()); return b; };
+      const move = (d) => { const j = k + d; if (j < 0 || j >= TR.length) return; [TR[k], TR[j]] = [TR[j], TR[k]]; buildLegend(); request(true); };
+      const pick = (val, title, set) => { const c = document.createElement('input'); c.type = 'color'; c.value = val; c.title = title;
+        c.addEventListener('click', (e) => e.stopPropagation());
+        c.addEventListener('input', (e) => { set(e.target.value); buildLegendSoon(); request(true); }); return c; };
+      ctl.append(mk('×', '그래프에서 빼기', () => { TR.splice(k, 1); buildLegend(); request(true); }),
+        mk('▲', '위로 (더 위에 그림)', () => move(-1)), mk('▼', '아래로', () => move(1)),
+        pick(color(tr), '선 색', (v) => { tr.c = v; }), pick(maColor(tr), '이동평균 색', (v) => { tr.mc = v; }));
+      li.append(cb, key, nm, ctl, st);
+      if (tr.note) { const nt = cell('span', tr.note); nt.className = 'nt'; li.append(nt); }
+      const toggle = () => { tr.vis = !tr.vis; buildLegend(); request(true); };
+      cb.addEventListener('click', (e) => { e.stopPropagation(); toggle(); });
+      li.addEventListener('click', toggle);
+      li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+      li.addEventListener('dblclick', (e) => { e.preventDefault(); TR.forEach((o) => { o.vis = o === tr; }); buildLegend(); request(true); });
+      ul.appendChild(li);
+    });
+  }
+  let legendTimer = null;
+  function buildLegendSoon() { clearTimeout(legendTimer); legendTimer = setTimeout(buildLegend, 300); }
+  function updateSide() {
+    sideDirty = false;
+    const vis = visTr();
+    $('range').textContent = fT(S.x0) + ' ~ ' + fT(S.x1) + '  (구간 ' + fT(S.x1 - S.x0) + ')';
+    const yr = L && L.panels[0] && L.panels[0].yr;
+    const put = (id, v) => { const el = $(id); if (document.activeElement !== el) { el.value = v; el.classList.remove('bad'); } };
+    put('ax0', fT(S.x0).replace(' ', '')); put('ax1', fT(S.x1).replace(' ', ''));
+    if (yr) { put('ay0', fI(yr[0]).replace(' ', '')); put('ay1', fI(yr[1]).replace(' ', '')); }
+    const tb = $('tblView'); tb.replaceChildren();
+    if (vis.length) {
+      const hr = document.createElement('tr'); for (const h of ['파형', '평균', '최대', '최소', '피크-피크']) hr.appendChild(cell('th', h)); tb.appendChild(hr);
+      for (const tr of vis) {
+        const r = document.createElement('tr'), e = extent(tr, S.x0, S.x1), m = meanBetween(tr, S.x0, S.x1);
+        r.append(nameCell(tr), cell('td', fI(m)), cell('td', e ? fI(e.max) : '–'), cell('td', e ? fI(e.min) : '–'), cell('td', e ? fI(e.max - e.min) : '–'));
+        tb.appendChild(r);
+      }
+    }
+    $('secMA').hidden = !MA.on;
+    const mt = $('tblMA'); mt.replaceChildren();
+    if (MA.on && L) {
+      $('maTitle').textContent = '이동평균 (창 ' + fT(MA.w) + ')';
+      $('maInfo').textContent = '각 시각 앞뒤 ±' + fT(MA.w / 2) + ' 시간가중 평균 · 보이는 구간에서의 최대/최소';
+      const hr = document.createElement('tr'); for (const h of ['파형', '최대', '시각', '최소', '시각']) hr.appendChild(cell('th', h)); mt.appendChild(hr);
+      for (const tr of vis) {
+        const sr = maSeries(tr, L.w), r = document.createElement('tr');
+        r.append(nameCell(tr), cell('td', sr ? fI(sr.max) : '–'), cell('td', sr ? fT(sr.tmax) : '–'),
+          cell('td', sr ? fI(sr.min) : '–'), cell('td', sr ? fT(sr.tmin) : '–'));
+        mt.appendChild(r);
+      }
+    }
+    const ct = $('tblCur'); ct.replaceChildren();
+    const has = S.curA !== null || S.curB !== null;
+    $('btnClearCur').hidden = !(has || S.meas !== null);
+    $('btnZoomAB').hidden = !(S.curA !== null && S.curB !== null);
+    if (!has) { $('curInfo').textContent = "'커서 A/B' 도구로 클릭하거나, 그래프 위에서 A / B 키를 누르세요."; return; }
+    if (S.curA !== null && S.curB !== null) {
+      const a = Math.min(S.curA, S.curB), b = Math.max(S.curA, S.curB), dt = b - a;
+      $('curInfo').textContent = 'A ' + fT(S.curA) + ' · B ' + fT(S.curB) + ' · Δt ' + fT(dt) + (dt > 0 ? ' (' + fmtSI(1 / dt, 'Hz') + ')' : '');
+      const hr = document.createElement('tr'); for (const h of ['파형', 'A', 'B', 'A–B 평균', '최대', '최소']) hr.appendChild(cell('th', h)); ct.appendChild(hr);
+      for (const tr of vis) {
+        const e = extent(tr, a, b), r = document.createElement('tr');
+        r.append(nameCell(tr), cell('td', fI(valAt(tr, S.curA))), cell('td', fI(valAt(tr, S.curB))), cell('td', fI(meanBetween(tr, a, b))),
+          cell('td', e ? fI(e.max) : '–'), cell('td', e ? fI(e.min) : '–'));
+        ct.appendChild(r);
+      }
+    } else {
+      const c = S.curA !== null ? S.curA : S.curB, k = S.curA !== null ? 'A' : 'B';
+      $('curInfo').textContent = k + ' ' + fT(c) + ' — 다른 커서도 놓으면 구간 값이 나옵니다.';
+      const hr = document.createElement('tr'); hr.append(cell('th', '파형'), cell('th', k)); ct.appendChild(hr);
+      for (const tr of vis) { const r = document.createElement('tr'); r.append(nameCell(tr), cell('td', fI(valAt(tr, c)))); ct.appendChild(r); }
+    }
+  }
+
+  // ── 마우스 / 키보드 ────────────────────────────────────────────────────
+  function pos(e) { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  const inPlot = (p) => L && p.x >= L.x && p.x <= L.x + L.w && p.y >= L.panels[0].y && p.y <= L.panels[L.panels.length - 1].y + L.panels[L.panels.length - 1].h;
+  const tAt = (px) => S.x0 + (px - L.x) / L.w * (S.x1 - S.x0);
+  const panelAt = (py) => L.panels.find((P) => py >= P.y && py <= P.y + P.h) || L.panels[0];
+  function setCursor(which, t) {
+    if (which === 'A') S.curA = t; else S.curB = t;
+    request(true);
+  }
+  let drag = null;
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) return;
+    const p = pos(e); if (!inPlot(p)) return;
+    cv.setPointerCapture(e.pointerId); cv.focus({ preventScroll: true });
+    const tool = (e.button === 1 || spaceDown) ? 'pan' : S.tool;
+    drag = { p, tool, x0: S.x0, x1: S.x1, y0: S.y0, y1: S.y1, moved: false, P: panelAt(p.y) };
+    if (tool === 'pan') cv.style.cursor = 'grabbing';
+    e.preventDefault();
+  });
+  cv.addEventListener('pointermove', (e) => {
+    const p = pos(e); S.hover = p;
+    if (drag) {
+      const dx = p.x - drag.p.x, dy = p.y - drag.p.y;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+      if (drag.tool === 'pan' && drag.moved) {
+        if (!drag.pushed) { pushHist(true); drag.pushed = true; }
+        const sh = -dx / L.w * (drag.x1 - drag.x0);
+        S.x0 = drag.x0 + sh; S.x1 = drag.x1 + sh;
+        if (S.mode === 'overlay' && !S.autoY) { const s2 = dy / drag.P.h * (drag.y1 - drag.y0); S.y0 = drag.y0 + s2; S.y1 = drag.y1 + s2; }
+        request(true); return;
+      }
+      if (drag.tool === 'zoom' && drag.moved) {
+        const P = drag.P, xa = Math.max(L.x, Math.min(p.x, drag.p.x)), xb = Math.min(L.x + L.w, Math.max(p.x, drag.p.x));
+        const xyBox = S.mode === 'overlay' && Math.abs(dy) >= 12;
+        const ya = xyBox ? Math.max(P.y, Math.min(p.y, drag.p.y)) : L.panels[0].y;
+        const yb = xyBox ? Math.min(P.y + P.h, Math.max(p.y, drag.p.y)) : L.panels[L.panels.length - 1].y + L.panels[L.panels.length - 1].h;
+        S.band = { x: xa, y: ya, w: xb - xa, h: yb - ya, xy: xyBox };
+      }
+    }
+    request(false);
+  });
+  function endDrag(e) {
+    if (!drag) return;
+    const d = drag; drag = null; cv.style.cursor = '';
+    if (d.tool === 'zoom' && d.moved && S.band) {
+      const b = S.band; S.band = null;
+      if (b.w > 3) {
+        pushHist(true);
+        const a = tAt(b.x), z = tAt(b.x + b.w);
+        if (b.xy && b.h > 3) {
+          const P = d.P, y1 = P.yr[0] + (P.y + P.h - b.y) / P.h * (P.yr[1] - P.yr[0]), y0 = P.yr[0] + (P.y + P.h - b.y - b.h) / P.h * (P.yr[1] - P.yr[0]);
+          S.y0 = y0; S.y1 = y1; S.autoY = false; $('chkAutoY').checked = false;
+        }
+        setX(a, z);
+      }
+    } else if (!d.moved && d.tool === 'measure') {
+      S.meas = tAt(d.p.x); request(true);
+    } else if (!d.moved && d.tool === 'cursor') {
+      setCursor(S.nextCur, tAt(d.p.x)); S.nextCur = S.nextCur === 'A' ? 'B' : 'A';
+    }
+    S.band = null; request(false);
+  }
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
+  cv.addEventListener('pointerleave', () => { if (!drag) { S.hover = null; request(false); } });
+  cv.addEventListener('dblclick', (e) => { e.preventDefault(); pushHist(true); fit(); request(true); });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  cv.addEventListener('wheel', (e) => {
+    if (!L) return;
+    const p = pos(e); if (!inPlot(p)) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const f = Math.exp(Math.max(-1, Math.min(1, dy * 0.0015)));
+    pushHist(false);
+    if (e.shiftKey && S.mode === 'overlay') {
+      const P = panelAt(p.y), yc = P.yr[0] + (P.y + P.h - p.y) / P.h * (P.yr[1] - P.yr[0]);
+      S.y0 = yc - (yc - P.yr[0]) * f; S.y1 = yc + (P.yr[1] - yc) * f; S.autoY = false; $('chkAutoY').checked = false;
+      request(true);
+    } else {
+      const tc = tAt(p.x); setX(tc - (tc - S.x0) * f, tc + (S.x1 - tc) * f);
+    }
+  }, { passive: false });
+  function setTool(t) {
+    S.tool = t; cv.className = t;
+    document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+  }
+  function setMode(m) {
+    S.mode = m;
+    document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+    request(true);
+  }
+  document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  function maMessage(text, bad) { const m = $('maMsg'); m.textContent = text; m.className = 'msg' + (bad ? ' bad' : ''); }
+  function setMA(on) {
+    if (on && !MA.w) { MA.on = false; $('chkMA').checked = false; maMessage('창 길이를 넣으세요 (예: 10us)', true); $('maWin').focus(); return; }
+    MA.on = on; $('chkMA').checked = on;
+    maMessage(on ? '창 ' + fT(MA.w) : '', false);
+    request(true);
+  }
+  function applyMAInput() {
+    const raw = $('maWin').value;
+    if (!raw.trim()) { $('maWin').classList.remove('bad'); setMA(false); return; }
+    const w = parseTime(raw);
+    if (w === null) { $('maWin').classList.add('bad'); maMessage('예: 10us, 1ms, 0.5ms', true); return; }
+    $('maWin').classList.remove('bad'); MA.w = w; setMA(true);
+  }
+  let maTimer = null;
+  $('maWin').addEventListener('input', () => { clearTimeout(maTimer); maTimer = setTimeout(applyMAInput, 400); });
+  $('maWin').addEventListener('change', applyMAInput);
+  $('maWin').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(maTimer); applyMAInput(); } });
+  $('chkMA').addEventListener('change', (e) => setMA(e.target.checked));
+  $('maRaw').addEventListener('change', (e) => { MA.raw = e.target.value; request(true); });
+  $('btnOpen').addEventListener('click', () => $('fileIn').click());
+  $('fileIn').addEventListener('change', (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) openFiles(fs); });
+  document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drag'); });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
+  document.addEventListener('drop', (e) => {
+    e.preventDefault(); document.body.classList.remove('drag');
+    const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])]; if (fs.length) openFiles(fs);
+  });
+  $('btnAxApply').addEventListener('click', applyAxes);
+  for (const id of ['ax0', 'ax1', 'ay0', 'ay1']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') applyAxes(); });
+  $('btnAxX').addEventListener('click', () => { pushHist(true); const ay = S.autoY; fit(); S.autoY = ay; $('chkAutoY').checked = ay; request(true); });
+  $('btnAxY').addEventListener('click', () => { S.autoY = true; $('chkAutoY').checked = true; request(true); });
+  function back() { const h = S.hist.pop(); if (!h) return; Object.assign(S, h); $('chkAutoY').checked = S.autoY; request(true); }
+  $('btnBack').addEventListener('click', back);
+  $('btnFit').addEventListener('click', () => { pushHist(true); fit(); request(true); });
+  $('chkAutoY').addEventListener('change', (e) => { S.autoY = e.target.checked; request(true); });
+  $('btnAll').addEventListener('click', () => { TR.forEach((t) => { t.vis = true; }); buildLegend(); request(true); });
+  $('btnNone').addEventListener('click', () => { TR.forEach((t) => { t.vis = false; }); buildLegend(); request(true); });
+  $('btnClearCur').addEventListener('click', () => { S.curA = S.curB = null; S.meas = null; S.nextCur = 'A'; request(true); });
+  $('btnZoomAB').addEventListener('click', () => { pushHist(true); setX(Math.min(S.curA, S.curB), Math.max(S.curA, S.curB)); });
+  $('btnHelp').addEventListener('click', () => { const h = $('help'); h.hidden = !h.hidden; $('btnHelp').setAttribute('aria-expanded', String(!h.hidden)); });
+  function themeLabel() { $('btnTheme').textContent = isDark() ? '라이트 모드' : '다크 모드'; }
+  $('btnTheme').addEventListener('click', () => {
+    document.documentElement.dataset.theme = isDark() ? 'light' : 'dark';
+    themeLabel(); buildLegend(); request(true);
+  });
+  $('btnPng').addEventListener('click', () => {
+    S.hover = null; draw();
+    cv.toBlob((b) => {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+      a.download = (D.title || 'current_profile').replace(/[^\w가-힣.+-]+/g, '_') + '.png';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    const span = S.x1 - S.x0;
+    if (e.key === ' ') { spaceDown = true; if (e.target === cv || e.target === document.body) e.preventDefault(); return; }
+    const k = e.key.toLowerCase();
+    if (k === 'arrowleft') { pushHist(false); setX(S.x0 - span * 0.1, S.x1 - span * 0.1); }
+    else if (k === 'arrowright') { pushHist(false); setX(S.x0 + span * 0.1, S.x1 + span * 0.1); }
+    else if (k === '+' || k === '=') { pushHist(false); setX(S.x0 + span * 0.2, S.x1 - span * 0.2); }
+    else if (k === '-' || k === '_') { pushHist(false); setX(S.x0 - span * 0.25, S.x1 + span * 0.25); }
+    else if (k === '0' || k === 'home') { pushHist(true); fit(); request(true); }
+    else if (k === 'backspace') { e.preventDefault(); back(); }
+    else if ((k === 'a' || k === 'b') && S.hover && inPlot(S.hover)) setCursor(k.toUpperCase(), tAt(S.hover.x));
+    else if (k === 'v' && S.hover && inPlot(S.hover)) { S.meas = tAt(S.hover.x); request(true); }
+    else if (k === 'escape') { S.curA = S.curB = null; S.meas = null; S.nextCur = 'A'; $('help').hidden = true; request(true); }
+    else if (k === 'z') setTool('zoom'); else if (k === 'p') setTool('pan'); else if (k === 'c') setTool('cursor'); else if (k === 'n') setTool('measure');
+    else if (k === 'o') setMode('overlay'); else if (k === 's') setMode('stack');
+    else if (k === 'y') { S.autoY = !S.autoY; $('chkAutoY').checked = S.autoY; request(true); }
+    else if (k === 'm') setMA(!MA.on);
+    else return;
+  });
+  document.addEventListener('keyup', (e) => { if (e.key === ' ') spaceDown = false; });
+  new ResizeObserver(() => request(false)).observe(wrap);
+  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { themeLabel(); buildLegend(); request(true); });
+
+  // ── 시작 ───────────────────────────────────────────────────────────────
+  $('title').textContent = D.title || '전류 파형';
+  $('sub').textContent = D.subtitle || '';
+  themeLabel();
+  setMode(S.mode);
+  requestAnimationFrame(() => setTimeout(() => {
+    initData(); buildLegend(); fit();
+    if (D.view && D.view.length === 2 && D.view[1] > D.view[0]) { S.x0 = D.view[0]; S.x1 = D.view[1]; }
+    if (D.ma && D.ma > 0) {
+      MA.w = D.ma; $('maWin').value = fT(D.ma).replace(' ', '');
+      if (D.ma_raw) { MA.raw = D.ma_raw; $('maRaw').value = D.ma_raw; }
+      setMA(true);
+    }
+    if (D.yrange && D.yrange.length === 2 && D.yrange[1] > D.yrange[0]) {
+      S.y0 = D.yrange[0]; S.y1 = D.yrange[1]; S.autoY = false; $('chkAutoY').checked = false;
+    }
+    request(true);
+    window.__cpReady = true;
+  }, 0));
+})();
+</script>
+</body>
+</html>

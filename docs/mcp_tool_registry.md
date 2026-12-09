@@ -213,6 +213,12 @@
 
 ---
 
+**그래프 안에서 파일 열기**: 만들어진 HTML(그리고 파형 없는 `current_profile_viewer.html`)의 '파일 열기' 버튼이나 끌어다 놓기로
+CSV/TXT 표(`time, value1, value2 …` → 열마다 파형), HSPICE PWL(넷리스트 I/V PWL, `+` 이어쓰기, `.DATA`), ADS 출력(`10 nsec`, `1.2 mA`처럼
+단위가 붙은 값)을 opencode 없이 바로 띄울 수 있습니다. 빈 뷰어는 `python3 scripts/current_profile.py viewer --output=/경로/viewer.html`로 만듭니다.
+
+---
+
 ## 8. `export_current_profile` — 파일로 저장
 
 | Input | 형식 | 설명 |

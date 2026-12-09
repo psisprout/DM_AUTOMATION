@@ -43,7 +43,7 @@ const { chromium } = require('playwright');
   await p.fill('#maWin', '20us'); await p.press('#maWin', 'Enter'); await p.waitForTimeout(150);
   const ma = { title: await p.locator('#maTitle').textContent(), tbl: await p.locator('#tblMA').innerText(),
                on: await p.locator('#chkMA').isChecked() };
-  await p.click('#legend li:nth-child(2) .ctl button:first-child');
+  await p.click('#legend li:nth-child(2) .ctl button:nth-child(2)');
   const order = await p.locator('#legend li .nm').allInnerTexts();
   await p.fill('#ay0', '0'); await p.fill('#ay1', '0.2A'); await p.click('#btnAxApply'); await p.waitForTimeout(150);
   const ay1 = await p.inputValue('#ay1');
@@ -73,3 +73,42 @@ def test_viewer_in_browser(tmp_path):
     assert "burst" not in res["view"] and "idle" in res["view"]   # 첫 파형을 끄면 표에서 빠짐
     assert res["order"] == ["idle", "burst"] and res["ay1"] == "200mA" and res["meas"]
     assert res["ma"]["on"] and res["ma"]["title"] == "이동평균 (창 20 us)" and "idle" in res["ma"]["tbl"]
+
+
+OPEN_SCRIPT = r"""
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1300, height: 800 } });
+  const errs = [];
+  p.on('pageerror', e => errs.push(String(e)));
+  await p.goto('file://' + process.argv[2]);
+  await p.waitForFunction(() => window.__cpReady === true);
+  await p.setInputFiles('#fileIn', process.argv.slice(3));
+  await p.waitForTimeout(500);
+  const names = await p.locator('#legend li .nm').allInnerTexts();
+  const view = await p.locator('#tblView').innerText();
+  console.log(JSON.stringify({ errs, names, view, msg: await p.locator('#loadMsg').textContent() }));
+  await b.close();
+})();
+"""
+
+
+def test_viewer_file_open(tmp_path):
+    from cplib import viewer
+    out = tmp_path / "empty.html"
+    viewer.write_html([], out, "전류 파형 뷰어")
+    csv = tmp_path / "meas.csv"
+    csv.write_text("Time (us),CH1 (mA),CH2 (mA)\n0,1,2\n1,3,4\n2,5,6\n")
+    ads = tmp_path / "ads.txt"
+    ads.write_text("time\tI_Probe1.i\n0.0 sec\t1.0 mA\n10.0 psec\t2.0 mA\n")
+    pwl = tmp_path / "n.sp"
+    pwl.write_text("Iload a 0 PWL(\n+ 0n 1m\n+ 10n 3m $ c\n+ ) TD=5n\n")
+    js = tmp_path / "o.js"
+    js.write_text(OPEN_SCRIPT)
+    p = subprocess.run([NODE, str(js), str(out), str(csv), str(ads), str(pwl)], capture_output=True, text=True,
+                       timeout=120, cwd=str(tmp_path))
+    res = json.loads(p.stdout.strip().splitlines()[-1])
+    assert res["errs"] == []
+    assert res["names"] == ["meas:CH1", "meas:CH2", "ads", "n:Iload"], res["msg"]
+    assert "meas:CH2\t4 mA" in res["view"] and "ads\t1.5 mA" in res["view"]

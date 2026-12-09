@@ -289,3 +289,18 @@ def test_spice_suffix_big_table_uses_fast_path(tmp_path):
     _, r = load(p)
     assert time.time() - t0 < 10
     assert len(r[0]["t"]) == n and r[0]["i"][3] == pytest.approx(4.25e-3)
+
+
+
+def test_ads_spaced_units(tmp_path):
+    p = tmp_path / "ads.txt"
+    p.write_text("time\tI_Probe1.i\tVout\n0.0000 sec\t1.0000 mA\t0.0 V\n10.00 psec\t1.2000 mA\t0.1 V\n"
+                 "20.00 psec\t3.0000 mA\t0.2 V\n")
+    _, r = load(p, current_col="all")
+    assert [x["column"] for x in r] == ["I_Probe1.i"]
+    assert list(r[0]["t"]) == pytest.approx([0, 10e-12, 20e-12]) and list(r[0]["i"]) == pytest.approx([1e-3, 1.2e-3, 3e-3])
+    assert not any("가정" in w for w in r[0]["warnings"])
+    p2 = tmp_path / "ads_ws.txt"
+    p2.write_text("time I_Probe1.i\n0.000 ps 1.000 mA\n1.000 ns 1.200 mA\n2.000 ns 1.100 mA\n")
+    _, r = load(p2)
+    assert list(r[0]["t"]) == pytest.approx([0, 1e-9, 2e-9]) and r[0]["i"][1] == pytest.approx(1.2e-3)
