@@ -92,6 +92,19 @@
   .cx-tr select { padding: 0 2px; font-size: 12px; }
   .cx-x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
   .cx-x:hover { color: #d33; }
+  /* clean view (for screenshots): the page title and the plots only */
+  body.cx-clean .bar, body.cx-clean aside, body.cx-clean .meta, body.cx-clean .cx-head,
+  body.cx-clean details.cx-tl, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
+  body.cx-clean .wrap { grid-template-columns: minmax(0, 1fr); }
+  body.cx-clean .card, body.cx-clean .card.active { border-color: var(--line); }
+  #cx-exit { position: fixed; top: 6px; right: 8px; z-index: 50; display: none; opacity: 0; transition: opacity .2s; }
+  body.cx-clean #cx-exit { display: block; }
+  body.cx-clean #cx-exit:hover, body.cx-clean #cx-exit.cx-flash { opacity: 1; }
+  @media print {
+    .bar, aside, .cx-head, details.cx-tl, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
+    .wrap { grid-template-columns: minmax(0, 1fr); }
+    .card { break-inside: avoid; }
+  }
   @media (max-width: 900px) {
     .wrap { grid-template-columns: minmax(0, 1fr); }
     aside { position: static; max-height: 60vh; }
@@ -107,6 +120,7 @@
 <div class="bar">
   <button class="primary" id="newpane">+ New plot</button>
   <button id="toggleside" title="Show / hide the curve list">Curve list</button>
+  <button id="cleanview" title="Hide every control: only the title and the plots stay (for a screenshot). Esc or C brings them back.">Clean view</button>
   <label>Columns <select id="cols"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
   <label>Height <select id="height"><option value="320">S</option><option value="440" selected>M</option><option value="620">L</option><option value="820">XL</option></select></label>
   <label><input type="checkbox" id="markers" checked> <span id="markerlab">Markers</span></label>
@@ -130,6 +144,7 @@
     <button id="sel-del" title="Delete the selected plots">Delete plots</button>
   </div>
 </div>
+<button id="cx-exit" title="Show the controls again (Esc or C)">Show controls</button>
 <div class="wrap" id="wrap">
   <aside>
     <div class="target">Adding to: <b id="target"></b></div>
@@ -698,6 +713,29 @@
   });
   document.getElementById("toggleside").addEventListener("click", function () {
     S.side = !S.side; applyView(); setTimeout(redrawAll, 50); save(); });
+  // clean view: title + plots only; Esc / C (or the corner button, shown on hover) brings the controls back
+  function setClean(on) {
+    on = on === undefined ? !document.body.classList.contains("cx-clean") : on;
+    S.panes.forEach(function (p) {
+      var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
+    document.body.classList.toggle("cx-clean", on);
+    var x = document.getElementById("cx-exit");
+    if (on) { x.classList.add("cx-flash"); setTimeout(function () { x.classList.remove("cx-flash"); }, 1500); }
+    setTimeout(function () {
+      Object.keys(cards).forEach(function (id) {
+        var el = cards[id].querySelector(".cx-plot"); if (el && el.data) Plotly.Plots.resize(el); });
+    }, 50);
+  }
+  document.getElementById("cleanview").addEventListener("click", function () { setClean(true); });
+  document.getElementById("cx-exit").addEventListener("click", function () { setClean(false); });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA");
+    if (e.key === "Escape" && document.body.classList.contains("cx-clean")) setClean(false);
+    else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) setClean();
+  });
+  window.addEventListener("beforeprint", function () {
+    S.panes.forEach(function (p) { var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
+  });
   document.getElementById("cols").addEventListener("change", function (e) { S.cols = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
   document.getElementById("height").addEventListener("change", function (e) { S.h = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
   document.getElementById("markers").addEventListener("change", function (e) { S.markers = e.target.checked; redrawAll(); save(); });
@@ -762,7 +800,7 @@
   S.panes.forEach(addCard);
   applyView(); layoutCards(); drawList();
   window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
-                         targets: function () { return targets.slice(); } };
+                         targets: function () { return targets.slice(); }, clean: setClean };
 })();
 </script>
 </body>

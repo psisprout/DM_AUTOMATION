@@ -625,6 +625,10 @@ class ExportTests(unittest.TestCase):
             page = fh.read()
         self.assertIn("<title>T &lt;1&gt;</title>", page)
         self.assertIn("plotly.js v2", page)
+        # clean view for screenshots: a button, Esc / C, and the same for printing
+        self.assertIn('id="cleanview"', page)
+        self.assertIn("body.cx-clean .bar", page)
+        self.assertIn("@media print", page)
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))
         self.assertEqual([x["alias"] for x in data["models"]], ["revA", "revB"])
