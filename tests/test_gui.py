@@ -636,12 +636,19 @@ class GuiTests(unittest.TestCase):
 
         if os.name != "posix":
             self.skipTest("POSIX only")
-        # a runtime dir we may not use (the /run/user/<uid> case): a private one is made
-        env = {"XDG_RUNTIME_DIR": "/run/user/999999", "USER": "chanxt_test"}
+        # a runtime dir we cannot use (the /run/user/<uid> case): a private one is made
+        missing = os.path.join(self.tmp.name, "no", "such", "dir")
+        env = {"XDG_RUNTIME_DIR": missing, "USER": "chanxt_test"}
         got = ensure_runtime_dir(env)
         self.assertTrue(got.endswith("runtime-chanxt_test"))
         self.assertEqual(env["XDG_RUNTIME_DIR"], got)
         self.assertEqual(os.stat(got).st_mode & 0o777, 0o700)
+        # one others can read is not used either (Qt wants 0700)
+        open_dir = os.path.join(self.tmp.name, "open")
+        os.makedirs(open_dir)
+        os.chmod(open_dir, 0o755)
+        env = {"XDG_RUNTIME_DIR": open_dir, "USER": "chanxt_test"}
+        self.assertEqual(ensure_runtime_dir(env), got)
         # a usable one is kept as it is
         mine = os.path.join(self.tmp.name, "rt")
         os.makedirs(mine, mode=0o700)
