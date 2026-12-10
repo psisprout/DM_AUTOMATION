@@ -361,6 +361,101 @@ def check_terminated(project: Project, alias: str, original: Network, reduced: N
     return TermCheck(n, worst, wkey, missing)
 
 
+@dataclass
+class MatrixCheck:
+    entries: int  # matrix elements compared (per frequency point)
+    points: int
+    max_abs: float  # largest |S_file - S_ref| (linear)
+    max_db: float  # largest | |S|dB difference | where |S| is above the floor
+    max_deg: float  # largest phase difference where |S| is above the phase floor
+    where_abs: str
+    where_db: str
+    where_deg: str
+    missing: List[str]  # ports one side has and the other does not
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing and self.max_abs < 1e-6
+
+    def text(self) -> str:
+        if self.missing:
+            return f"port lists differ: {', '.join(self.missing[:4])}"
+        return (f"full matrix {int(round(self.entries ** 0.5))}x{int(round(self.entries ** 0.5))} "
+                f"x {self.points} points: max |dS| {self.max_abs:.2e} ({self.where_abs}), "
+                f"max {self.max_db:.2e} dB ({self.where_db}), max {self.max_deg:.2e} deg "
+                f"({self.where_deg})")
+
+
+def terminate_one_by_one(project: Project, alias: str, network: Network) -> Network:
+    """The terminated network computed another way: one termination port at a
+    time, ``S' = S_KK + S_Kt g S_tK / (1 - g S_tt)``.  Used to check
+    :func:`terminated` independently."""
+    from .project import ROLE_SIGNAL
+    from .terminate import load_gamma
+
+    s = network.s.copy()
+    names = list(network.port_names)
+    z0 = list(network.z0)
+    for name in list(network.port_names):
+        if project.role_of_port(name, alias) == ROLE_SIGNAL:
+            continue
+        t = names.index(name)
+        rule = project.load_of_port(name, alias)
+        k = [i for i in range(len(names)) if i != t]
+        if rule.type not in ("z0", "signal"):
+            g = load_gamma(rule, network.freq, float(z0[t]))
+            s_kt = s[:, k, t]
+            s_tk = s[:, t, k]
+            fac = g / (1.0 - g * s[:, t, t])
+            s = s[:, k][:, :, k] + fac[:, None, None] * s_kt[:, :, None] * s_tk[:, None, :]
+        else:
+            s = s[:, k][:, :, k]
+        del names[t]
+        del z0[t]
+    return Network(freq=network.freq.copy(), s=s, z0=np.array(z0, dtype=float), port_names=names,
+                   path="", names_from_file=True)
+
+
+def check_matrix(project: Project, alias: str, original: Network, reduced: Network,
+                 floor_db: float = -150.0, phase_floor_db: float = -100.0) -> MatrixCheck:
+    """Every element of the saved, terminated matrix (``reduced``, read back from
+    the file) against the original terminated one port at a time: magnitude
+    and phase at every frequency."""
+    from .connect import renormalize
+
+    ref = terminate_one_by_one(project, alias, original)
+    missing = sorted(set(ref.port_names) ^ set(reduced.port_names))
+    if missing or len(ref.freq) != len(reduced.freq):
+        return MatrixCheck(0, 0, float("inf"), float("inf"), float("inf"), "", "", "",
+                           missing or ["frequency points differ"])
+    if not np.allclose(ref.z0, reduced.z0):
+        ref = renormalize(ref, float(reduced.z0[0]))
+    order = [ref.port_names.index(n) for n in reduced.port_names]
+    a = ref.s[:, order][:, :, order]
+    b = reduced.s
+    names = reduced.port_names
+    freq = reduced.freq
+
+    def where(idx):
+        f, i, j = np.unravel_index(idx, a.shape)
+        return f"S({names[i]}, {names[j]}) @ {freq[f] / 1e9:.4g} GHz"
+
+    diff = np.abs(a - b)
+    ia = int(np.argmax(diff))
+    with np.errstate(divide="ignore"):
+        da = 20 * np.log10(np.maximum(np.abs(a), 1e-300))
+        db = 20 * np.log10(np.maximum(np.abs(b), 1e-300))
+    big = np.maximum(da, db)
+    ddb = np.where(big > floor_db, np.abs(da - db), 0.0)
+    idb = int(np.argmax(ddb))
+    dph = np.abs(np.angle(a * np.conj(b), deg=True))
+    dph = np.where(big > phase_floor_db, dph, 0.0)
+    ideg = int(np.argmax(dph))
+    return MatrixCheck(a.shape[1] * a.shape[2], a.shape[0], float(diff.flat[ia]),
+                       float(ddb.flat[idb]), float(dph.flat[ideg]), where(ia), where(idb),
+                       where(ideg), [])
+
+
 def build(project: Project, networks: Dict[str, Network], log=print) -> Analysis:
     analysis = Analysis(project, networks).build(progress=None)
     for m in analysis.messages:

@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from chanxt.analysis import Analysis, Key  # noqa: E402
 from chanxt.project import DIR_IN, DIR_OUT, ROLE_TERM, Project, TermRule  # noqa: E402
+from chanxt.touchstone import Network  # noqa: E402
 from chanxt.workflow import add_model  # noqa: E402
 from tests import make_fixtures as fx  # noqa: E402
 
@@ -271,3 +272,51 @@ class TerminatedMatchesAnalysis(unittest.TestCase):
         wrong, _ = terminated(p2, "ch", net)
         bad = check_terminated(p, "ch", net, wrong)
         self.assertGreater(bad.max_db, 0.01, bad.text())
+
+
+class TerminatedMatrix(unittest.TestCase):
+    """The whole saved matrix, phase included, against one-port-at-a-time termination."""
+
+    def setUp(self):
+        net, _ = fx.channel()
+        p = Project()
+        add_model(p, net, "ch")
+        p.set_port_role("DQ7_SoC", ROLE_TERM)
+        p.set_port_load("DQ7_SoC", TermRule(type="rc_series", r=20.0, c=2e-12))
+        self.p, self.net = p, net
+
+    def test_saved_matrix_agrees(self):
+        import tempfile
+
+        from chanxt.touchstone import read_touchstone, write_touchstone
+        from chanxt.workflow import check_matrix, terminated
+
+        out, _ = terminated(self.p, "ch", self.net)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, f"t.s{out.nports}p")
+            write_touchstone(out, path)
+            back = read_touchstone(path)
+        chk = check_matrix(self.p, "ch", self.net, back)
+        self.assertTrue(chk.ok, chk.text())
+        self.assertEqual(chk.entries, out.nports ** 2)
+        self.assertLess(chk.max_abs, 1e-9)
+        self.assertLess(chk.max_deg, 1e-4)
+
+    def test_catches_what_the_curves_cannot(self):
+        from chanxt.workflow import check_matrix, check_terminated, terminated
+
+        out, _ = terminated(self.p, "ch", self.net)
+        # same magnitudes, wrong phase: every curve agrees, the matrix does not
+        conj = Network(freq=out.freq, s=out.s.conj(), z0=out.z0, port_names=out.port_names)
+        self.assertLess(check_terminated(self.p, "ch", self.net, conj).max_db, 1e-3)
+        m = check_matrix(self.p, "ch", self.net, conj)
+        self.assertFalse(m.ok)
+        self.assertGreater(m.max_deg, 1.0)
+        # an element no curve uses: one receiver to another
+        bad = out.s.copy()
+        i, j = out.port_names.index("DQ0_DRAM"), out.port_names.index("DQ1_DRAM")
+        bad[:, i, j] *= 1.5
+        wrong = Network(freq=out.freq, s=bad, z0=out.z0, port_names=out.port_names)
+        m = check_matrix(self.p, "ch", self.net, wrong)
+        self.assertFalse(m.ok)
+        self.assertIn("S(DQ0_DRAM, DQ1_DRAM)", m.where_abs)

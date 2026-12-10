@@ -266,6 +266,7 @@ class GuiTests(unittest.TestCase):
         self.assertNotIn("VDDQ_SoC", net.port_names)
         self.assertIn("DQ0_SoC", net.port_names)
         self.assertIn("largest difference", w.last_term_check)
+        self.assertIn("full matrix 38x38", w.last_term_check)
         self.assertEqual(self.warnings, [])  # the check passed
         # from tab 3 with a model chosen under Apply to
         set_combo(w.scope_combos[2], "lp5_revB")

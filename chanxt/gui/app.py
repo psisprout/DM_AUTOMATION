@@ -749,7 +749,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_save_terminated(self, alias: Optional[str] = None, path: Optional[str] = None,
                            ask_add: bool = True) -> Optional[str]:
         """Write ``alias`` with its termination ports loaded and removed."""
-        from ..workflow import check_terminated, terminated
+        from ..workflow import check_matrix, check_terminated, terminated
 
         spec = self._current_model() if alias is None else next(
             (m for m in self.project.models if m.alias == alias), None)
@@ -780,16 +780,21 @@ class MainWindow(QtWidgets.QMainWindow):
         # read the file back and analyse both: every curve should agree
         self._busy(True)
         try:
-            chk = check_terminated(self.project, spec.alias, net, read_touchstone(path))
-            check = "Check (the original analysed with its terminations vs this file): " + chk.text()
-            ok = chk.max_db < 0.01 and not chk.missing
+            back = read_touchstone(path)
+            chk = check_terminated(self.project, spec.alias, net, back)
+            mat = check_matrix(self.project, spec.alias, net, back)
+            check = ("Check 1 - every analysis curve (the original analysed with its terminations "
+                     "vs this file): " + chk.text() +
+                     "\nCheck 2 - every matrix element, magnitude and phase (the original "
+                     "terminated one port at a time vs this file): " + mat.text())
+            ok = chk.max_db < 0.01 and not chk.missing and mat.ok
         except Exception as exc:  # the save itself worked; say why the check did not
             check, ok = f"Check could not run: {exc}", False
         finally:
             self._busy(False)
         self.last_term_check = check
         msg += "\n\n" + check
-        self._status(msg.replace("\n\n", "   ·   "))
+        self._status(msg.replace("\n\n", "   ·   ").replace("\n", "   ·   "))
         if not ok:
             self._warn("Save with terminations", msg)
         if ask_add and QtWidgets.QMessageBox.question(
