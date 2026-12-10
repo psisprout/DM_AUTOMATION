@@ -215,6 +215,53 @@ class Spice(unittest.TestCase):
         self.assertAlmostEqual(float(st.curves[2].volt[50]), 0.6)
         self.assertNotIn("tdr.tr0", [n for n, *_ in st.seen])
 
+    def test_not_done_until_really_done(self):
+        """Mid-run lines are not a finish line, and a .pt0 with every probe but
+        rows short of the .tran end is not done; reaching the end is."""
+        (deck,) = tdr.write_decks(self.p, self.nets, self.st, ["ch"], log=lambda *_: None)
+        folder = os.path.dirname(deck.path)
+        end = tdr.run_end(self.st)
+        step = self.st.step_ps * 1e-12
+
+        def pt0(t_last):
+            with open(os.path.join(folder, "tdr.pt0"), "w") as fh:
+                fh.write("time " + " ".join(f"v({p})" for p in deck.probes) + "\n")
+                for t in np.arange(0.0, t_last + step / 2, step):
+                    fh.write(f"{t:.9e} " + " ".join("0.5" for _ in deck.probes) + "\n")
+
+        with open(os.path.join(folder, "tdr.log"), "w") as fh:
+            fh.write("License checked out successfully\n"
+                     "PrimeSim loading netlist completed\n"
+                     "DC operating point analysis completed\n"
+                     "transient analysis completed 40%\n")
+        pt0(end / 2)
+        st = tdr.read_deck_status(deck, self.st)
+        self.assertEqual(len(st.curves), len(deck.probes))
+        self.assertFalse(st.done)
+        self.assertFalse(st.complete)
+        self.assertFalse(st.failed)
+        pt0(end)
+        st = tdr.read_deck_status(deck, self.st)
+        self.assertTrue(st.complete)
+        self.assertTrue(st.done)
+        # the failure line
+        pt0(end / 3)
+        with open(os.path.join(folder, "tdr.log"), "a") as fh:
+            fh.write("PrimeSim terminated abnormally at Thu Dec 10 09:12:33 2026\n")
+        st = tdr.read_deck_status(deck, self.st)
+        self.assertTrue(st.failed)
+        self.assertFalse(st.done)
+
+    def test_finish_lines(self):
+        for line in ["License checked out successfully", "PrimeSim loading netlist completed",
+                     "DC operating point analysis completed", "simulation completed"]:
+            self.assertIsNone(tdr._END_OK.search(line), line)
+        for line in ["PrimeSim successfully completed at Thu Dec 10 09:12:33 2026",
+                     "  ***** job concluded"]:
+            self.assertIsNotNone(tdr._END_OK.search(line), line)
+        for line in ["  ***** job aborted", "PrimeSim terminated at Thu Dec 10"]:
+            self.assertIsNotNone(tdr._END_FAIL.search(line), line)
+
     def test_spice_numbers_and_csv(self):
         self.assertEqual(tdr.spice_number("499.9m"), 0.4999)
         self.assertAlmostEqual(tdr.spice_number("1.5x"), 1.5e6)

@@ -703,15 +703,26 @@ class GuiTests(unittest.TestCase):
         return tp
 
     def test_tdr_window_stays_responsive_when_the_listing_is_not_understood(self):
+        """No finish line and no curves: the wait goes on (a quiet run is not a
+        finished one), with one "still waiting" note, and the window stays usable."""
         tp = self._tdr_ready(BIG_UNREADABLE_SIM)
-        tp.STALL_S = 3.0
-        worst, finished = self._run_and_watch(tp, 40)
-        self.assertTrue(finished, "the wait never ended")
+        tp.QUIET_S = 3.0
+        worst, finished = self._run_and_watch(tp, 12)
+        self.assertFalse(finished, "a run with no finish line must not be taken as done")
         self.assertLess(worst, 1.0, f"the window froze for {worst:.1f} s")
         log = tp.log.toPlainText()
-        self.assertIn("the run looks finished", log)
+        self.assertEqual(log.count("still waiting"), 1)
         self.assertIn("tdr.lis", log)
         self.assertIn("0 table(s)", log)
+        tp.btn_stop.click()
+        self.assertFalse(tp._timer.isActive())
+        self.assertIn("stopped waiting", tp.log.toPlainText())
+
+    def test_tdr_failed_run(self):
+        tp = self._tdr_ready(FAILED_SIM)
+        worst, finished = self._run_and_watch(tp, 30)
+        self.assertTrue(finished)
+        self.assertIn("FAILED", tp.log.toPlainText())
 
     def test_tdr_primesim_pt0_and_log(self):
         """PrimeSim: the .print table in tdr.pt0 (no x / y), the end in tdr.log."""
@@ -744,6 +755,20 @@ with open(base + ".lis", "w") as fh:
     for i in range(600000):
         fh.write("  step %d  time= %.6e  dt= 1.000e-12  iter= 3  newton converged\\n" % (i, i * 1e-12))
     fh.write("  bye\\n")
+"""
+
+# PrimeSim stops half-way: a partial .pt0 and "terminated" in the log
+FAILED_SIM = """import os, re, sys
+deck = open(sys.argv[1]).read()
+base = os.path.splitext(sys.argv[1])[0]
+probes = re.findall(r"v\\((tdr\\d+)\\)", deck)
+with open(base + ".pt0", "w") as fh:
+    fh.write("time " + " ".join("v(%s)" % p for p in probes) + "\\n")
+    for i in range(20):
+        fh.write("%.6e " % (i * 1e-11) + " ".join("5.000000e-01" for _ in probes) + "\\n")
+with open(base + ".log", "w") as fh:
+    fh.write("License checked out successfully\\nPrimeSim loading netlist completed\\n"
+             "PrimeSim terminated abnormally at Thu Dec 10 09:12:33 2026\\n")
 """
 
 # what PrimeSim leaves: <deck>.pt0 with a plain "time v(tdr1) ..." table, and the

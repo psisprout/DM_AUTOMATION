@@ -239,12 +239,17 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
       끝은 `tdr.log`의 `PrimeSim successfully completed …`로 압니다. 헤더가 중간에 다시 나오면 표가 나뉜 것으로 읽습니다.
     * **HSPICE**: `.lis` 안의 `x` … `y` 블록 표(`499.9m` 같은 SPICE 단위), 끝은 `job concluded`.
     * 그 밖에 .print/.out/.csv/.txt도 봅니다. 바이너리 파형(`.tr0` 등)은 읽지 않습니다.
-    * 모든 probe를 찾았거나 끝 문구가 보이고, **파일이 한 번(2초) 더 그대로일 때** 완료로 봅니다(쓰는 중인 `.pt0`를 반만 읽지 않게).
+    * **완료 판정**: 정확한 끝 문구(`PrimeSim successfully completed`, `job concluded`)가 보이거나,
+      **모든 probe가 있고 모든 곡선이 `.tran` 끝 시간까지 와 있을 때**만 완료입니다. 그리고 파일이 한 번(2초) 더 그대로여야 읽습니다.
+      `License checked out successfully`, `loading netlist completed`, `analysis completed` 같은 중간 문구는 끝으로 보지 않습니다.
+      PrimeSim은 `.pt0`에 헤더(모든 probe)를 먼저 쓰고 행을 계속 붙이므로 "probe가 다 있다"만으로는 완료가 아닙니다.
+    * `job aborted`, `PrimeSim … terminated/aborted/failed`가 보이면 **실패**로 로그에 남기고 그 덱의 기다림을 끝냅니다.
   * *Wait for result*로 대기 시간을 제한할 수 있고, 나중에 *Read results in work dir*로 이전 실행 결과를 다시 읽을 수 있습니다.
   * 결과 읽기는 **백그라운드 스레드**에서 하고, 크기·시간이 바뀐 파일만 다시 읽습니다(표 블록만 스트리밍으로 파싱, 끝 표시는 파일 마지막 256 kB에서 찾음).
     그래서 기다리는 동안 창이 멈추지 않습니다.
-  * 출력 파일이 있고 런처가 끝났는데 **2분 동안 아무것도 바뀌지 않고 결과도 못 찾으면** 그 덱은 기다림을 끝내고,
-    어떤 파일을 봤는지(크기, 찾은 표 수, 끝 표시 유무)를 로그에 남깁니다. 출력이 아직 없으면(큐 대기) 계속 기다립니다.
+  * 조용하다고 끝난 걸로 보지 않습니다. **10분 넘게 출력이 그대로면** 로그에 한 번 "still waiting" 안내
+    (본 파일, 크기, 찾은 표 수, 끝 표시 유무)만 남기고 계속 기다립니다. 정말 끝났는데 문구가 다르면
+    *Stop waiting* 후 *Read results in work dir*로 읽으면 됩니다.
   * 런처 콘솔 출력은 덱 폴더의 `chanxt_launcher.log`에 모두 저장하고, 화면에는 마지막 줄만 보여 줍니다.
   * *Options* 칸(기본 `.option probe post=1`)은 덱 앞부분에 그대로 들어갑니다.
 * Built-in과 SPICE 결과는 따로 저장되어 같은 포트에 겹쳐 볼 수 있습니다(교차 검증용).

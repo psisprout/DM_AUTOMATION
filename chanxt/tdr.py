@@ -317,6 +317,12 @@ def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports:
     return Deck(deck_path, alias, probes, z0, text)
 
 
+def run_end(settings: TdrSettings) -> float:
+    """The deck's .tran stop time (as written by :func:`write_deck`)."""
+    rise = settings.rise_ps * 1e-12
+    return settings.stop_ns * 1e-9 + 2.0 * rise + rise / 0.8
+
+
 def edge_time(settings: TdrSettings) -> float:
     """Where the deck's step crosses 50 % (subtracted from SPICE time)."""
     rise = settings.rise_ps * 1e-12
@@ -380,9 +386,14 @@ def _probe_name(tok: str) -> str:
 _SUFFIX_RX = re.compile(r"(?<=[0-9.])(meg|[tgxkmunpfa])(?![a-z0-9])", re.I)
 _SUFFIX_EXP = {"t": "e12", "g": "e9", "x": "e6", "meg": "e6", "k": "e3", "m": "e-3",
                "u": "e-6", "n": "e-9", "p": "e-12", "f": "e-15", "a": "e-18"}
-_DONE_RX = re.compile(r"job concluded|job aborted|simulation (completed|finished|ended|terminated)"
-                      r"|(run|analysis) (completed|finished)|primesim.*(completed|finished|exit)",
-                      re.I)
+#: the run is over - only the simulators' own final lines.  Words such as
+#: "completed" alone also appear mid-run ("loading netlist completed", "DC
+#: operating point analysis completed", "license checked out successfully").
+_END_OK = re.compile(r"\bprimesim\b[^\n]*\bsuccessfully\s+completed\b"  # PrimeSim
+                     r"|^[\s*]*job\s+concluded\b", re.I | re.M)  # HSPICE
+_END_FAIL = re.compile(r"\bprimesim\b[^\n]*\b(terminated|aborted|failed)\b"
+                       r"|^[\s*]*job\s+aborted\b", re.I | re.M)
+_DONE_RX = _END_OK  # kept for callers of the old name
 
 
 def _numeric_line(toks: List[str]) -> bool:
@@ -444,8 +455,9 @@ class Scan:
     """What one output file holds."""
 
     cols: Dict[str, Tuple[np.ndarray, np.ndarray]]
-    done: bool  # a "run finished" line was seen
+    done: bool  # the simulator's final "finished" line was seen
     tables: int  # .print tables found
+    failed: bool = False  # its "aborted / terminated" line was seen
 
 
 def scan_lines(lines: Iterable[str], plain_table: bool = False, look_for_end: bool = True) -> Scan:
@@ -474,7 +486,7 @@ def scan_lines(lines: Iterable[str], plain_table: bool = False, look_for_end: bo
                 continue
         if cur is not None:
             cur.append(line)
-        elif look_for_end and not done and _DONE_RX.search(line):
+        elif look_for_end and not done and _END_OK.search(line):
             done = True
         if keep_all is not None:
             keep_all.append(line)
@@ -523,12 +535,13 @@ def scan_file(path: str) -> Scan:
         size = fh.tell()
         fh.seek(max(0, size - 262144))
         tail = fh.read().decode("utf-8", errors="replace")
-    scan.done = bool(_DONE_RX.search(tail))
+    scan.done = bool(_END_OK.search(tail))
+    scan.failed = bool(_END_FAIL.search(tail))
     return scan
 
 
 def listing_done(text: str) -> bool:
-    return bool(_DONE_RX.search(text))
+    return bool(_END_OK.search(text))
 
 
 def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
@@ -555,9 +568,11 @@ def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
 class DeckStatus:
     curves: List[TdrCurve]
     files: List[str]  # files the curves came from
-    done: bool  # every probe found, or the run says it finished
+    done: bool  # the run says it finished, or every curve reaches the .tran end
     seen: List[Tuple[str, int, int, bool]]  # (file, bytes, tables, finished line) of every output
     signature: tuple  # changes whenever an output file changes
+    failed: bool = False  # the run says it was aborted / terminated
+    complete: bool = False  # every probe found and every curve reaches the .tran end
 
 
 def read_deck_results(deck: Deck, settings: TdrSettings, since: float = 0.0,
@@ -577,7 +592,7 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
     folder = os.path.dirname(deck.path)
     curves: Dict[str, TdrCurve] = {}
     files, seen, sig = [], [], []
-    done = False
+    done = failed = False
     shift = edge_time(settings)
     cache = {} if cache is None else cache
     for path in candidate_outputs(folder, since):
@@ -598,6 +613,7 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
             cache[path] = (key, scan)
         seen.append((os.path.basename(path), stt.st_size, scan.tables, scan.done))
         done = done or scan.done
+        failed = failed or scan.failed
         hit = False
         for probe, port in deck.probes.items():
             if probe in scan.cols and port not in curves:
@@ -606,11 +622,15 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
                 hit = True
         if hit:
             files.append(path)
-    if len(curves) == len(deck.probes):
-        done = True
+    # every probe in a table is not enough: PrimeSim writes the .pt0 header
+    # (every probe) first and the rows as it goes - the curves must reach the end
+    t_end = run_end(settings) - shift
+    step = settings.step_ps * 1e-12
+    complete = len(curves) == len(deck.probes) and all(
+        len(c.time) and c.time[-1] >= t_end - 2 * step - 1e-15 for c in curves.values())
     order = list(deck.probes.values())
-    return DeckStatus(sorted(curves.values(), key=lambda c: order.index(c.port)), files, done,
-                      seen, tuple(sig))
+    return DeckStatus(sorted(curves.values(), key=lambda c: order.index(c.port)), files,
+                      done or complete, seen, tuple(sig), failed, complete)
 
 
 def load_deck_dir(work_dir: str) -> List[str]:

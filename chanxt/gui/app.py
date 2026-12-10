@@ -3156,6 +3156,7 @@ class TdrPanel(QtWidgets.QWidget):
         self._exited: set = set()  # decks whose launcher has exited
         self._cache: dict = {}  # output file -> parsed (only re-read when it changes)
         self._changed: Dict[str, tuple] = {}  # deck -> (output signature, when it last changed)
+        self._quiet_noted: set = set()  # decks that already got the "still waiting" note
         self._job = None  # the background read in flight
         self._pool = None
         self._out_shown = 0.0
@@ -3449,6 +3450,7 @@ class TdrPanel(QtWidgets.QWidget):
         self._queue = list(decks)
         self._pending = []
         self._exited, self._changed, self._job = set(), {}, None
+        self._quiet_noted = set()
         self._started = __import__("time").time()
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -3522,9 +3524,10 @@ class TdrPanel(QtWidgets.QWidget):
         self._log(f"launcher {how}: {deck.path}")
         self._launch_next()
 
-    #: an output that stops changing this long after the launcher exited, with
-    #: no result in it, ends the wait for that deck
-    STALL_S = 120.0
+    #: a deck whose outputs do not change this long gets one "still waiting" note
+    #: in the log - the wait itself only ends on a finish line, complete curves,
+    #: a failure line, the time limit or Stop waiting (a quiet run is not a finished one)
+    QUIET_S = 600.0
 
     def _poll(self) -> None:
         """Every 2 s: read the decks' outputs in the background, never in the window's thread."""
@@ -3562,7 +3565,15 @@ class TdrPanel(QtWidgets.QWidget):
 
         now = time.time()
         done_paths = set()
+        noted = self._quiet_noted
         for deck, since, status in results:
+            if status.failed:
+                self._add(status.curves)
+                self._log(f"{deck.path}: the simulator reports the run FAILED "
+                          f"(aborted / terminated) - see its log. {len(status.curves)} of "
+                          f"{len(deck.probes)} curve(s) read. {self._seen_text(status)}")
+                done_paths.add(deck.path)
+                continue
             # finished only once its files held still for one poll (a .pt0 still
             # being written must not be read half-way)
             prev = self._changed.get(deck.path, (None, now))[0]
@@ -3581,14 +3592,13 @@ class TdrPanel(QtWidgets.QWidget):
             if status.signature != sig:
                 self._changed[deck.path] = (status.signature, now)
                 continue
-            if status.seen and deck.path in self._exited and now - when > self.STALL_S:
-                self._add(status.curves)
-                self._log(f"{deck.path}: the run looks finished (nothing changed for "
-                          f"{int(now - when)} s) but only {len(status.curves)} of "
-                          f"{len(deck.probes)} curve(s) were found. {self._seen_text(status)}. "
-                          f"Send the end of the listing (and a few lines around a .print table) "
-                          f"so the reader can be fixed; 'Read results in work dir' reads it again.")
-                done_paths.add(deck.path)
+            if now - when > self.QUIET_S and deck.path not in noted:
+                noted.add(deck.path)
+                self._log(f"{deck.path}: still waiting - nothing changed for {int(now - when) // 60} "
+                          f"min and no finish line yet ({len(status.curves)} of "
+                          f"{len(deck.probes)} curve(s) so far). {self._seen_text(status)}. "
+                          f"If the run really ended, 'Stop waiting' and then "
+                          f"'Read results in work dir' reads what is there.")
         self._pending = [(d, s) for d, s in self._pending if d.path not in done_paths]
 
     @staticmethod
