@@ -194,6 +194,27 @@ class Spice(unittest.TestCase):
             z = np.interp(r.time[::3], c.time, c.ohm)
             np.testing.assert_allclose(z, r.ohm[::3], atol=0.05)
 
+    def test_primesim_pt0(self):
+        """PrimeSim prints to <deck>.pt0 as a plain table; a repeated header starts a new part."""
+        (deck,) = tdr.write_decks(self.p, self.nets, self.st, ["ch"], log=lambda *_: None)
+        folder = os.path.dirname(deck.path)
+        with open(os.path.join(folder, "tdr.pt0"), "w") as fh:
+            fh.write("time v(tdr1) v(tdr2)\n")
+            for i in range(100):
+                fh.write(f"{i * 1e-11:.6e} 5.0e-01 4.0e-01\n")
+            fh.write("time v(tdr3)\n")  # the next group of probes
+            for i in range(100):
+                fh.write(f"{i * 1e-11:.6e} 600.0m\n")
+        with open(os.path.join(folder, "tdr.log"), "w") as fh:
+            fh.write("PrimeSim successfully completed at Thu Dec 10 09:12:33 2026\n")
+        with open(os.path.join(folder, "tdr.tr0"), "wb") as fh:
+            fh.write(bytes(range(256)) * 100)  # a binary waveform: not read
+        st = tdr.read_deck_status(deck, self.st)
+        self.assertTrue(st.done)
+        self.assertEqual([c.port for c in st.curves], ["A_SoC", "A_DRAM", "B_SoC"])
+        self.assertAlmostEqual(float(st.curves[2].volt[50]), 0.6)
+        self.assertNotIn("tdr.tr0", [n for n, *_ in st.seen])
+
     def test_spice_numbers_and_csv(self):
         self.assertEqual(tdr.spice_number("499.9m"), 0.4999)
         self.assertAlmostEqual(tdr.spice_number("1.5x"), 1.5e6)

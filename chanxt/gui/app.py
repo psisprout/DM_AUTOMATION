@@ -3563,6 +3563,12 @@ class TdrPanel(QtWidgets.QWidget):
         now = time.time()
         done_paths = set()
         for deck, since, status in results:
+            # finished only once its files held still for one poll (a .pt0 still
+            # being written must not be read half-way)
+            prev = self._changed.get(deck.path, (None, now))[0]
+            if status.done and status.signature != prev:
+                self._changed[deck.path] = (status.signature, now)
+                continue
             if status.done:
                 self._add(status.curves)
                 missing = len(deck.probes) - len(status.curves)

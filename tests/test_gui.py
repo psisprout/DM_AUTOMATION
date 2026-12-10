@@ -713,6 +713,20 @@ class GuiTests(unittest.TestCase):
         self.assertIn("tdr.lis", log)
         self.assertIn("0 table(s)", log)
 
+    def test_tdr_primesim_pt0_and_log(self):
+        """PrimeSim: the .print table in tdr.pt0 (no x / y), the end in tdr.log."""
+        tp = self._tdr_ready(PRIMESIM_SIM)
+        worst, finished = self._run_and_watch(tp, 40)
+        self.assertTrue(finished)
+        self.assertEqual(sorted(p for _, p, _ in tp.curves), ["A_SoC", "B_SoC"])
+        c = tp.curves[("lines", "B_SoC", "spice")]
+        self.assertAlmostEqual(float(c.ohm[len(c.ohm) // 2]), 50.0, delta=0.01)
+        self.assertIn("tdr.pt0", tp.log.toPlainText())
+        # read again later from the work dir
+        tp.clear_results()
+        tp.load_results()
+        self.assertEqual(tp.table.rowCount(), 2)
+
     def test_tdr_chatty_launcher(self):
         tp = self._tdr_ready(CHATTY_SIM)
         worst, finished = self._run_and_watch(tp, 40)
@@ -730,6 +744,22 @@ with open(base + ".lis", "w") as fh:
     for i in range(600000):
         fh.write("  step %d  time= %.6e  dt= 1.000e-12  iter= 3  newton converged\\n" % (i, i * 1e-12))
     fh.write("  bye\\n")
+"""
+
+# what PrimeSim leaves: <deck>.pt0 with a plain "time v(tdr1) ..." table, and the
+# end of the run in <deck>.log
+PRIMESIM_SIM = """import os, re, sys
+deck = open(sys.argv[1]).read()
+base = os.path.splitext(sys.argv[1])[0]
+probes = re.findall(r"v\\((tdr\\d+)\\)", deck)
+with open(base + ".log", "w") as fh:
+    fh.write("PrimeSim SPICE\\n  ... transient analysis ...\\n")
+with open(base + ".pt0", "w") as fh:
+    fh.write("time " + " ".join("v(%s)" % p for p in probes) + "\\n")
+    for i in range(300):
+        fh.write("%.6e " % (i * 1e-11) + " ".join("5.000000e-01" for _ in probes) + "\\n")
+with open(base + ".log", "a") as fh:
+    fh.write("PrimeSim successfully completed at Thu Dec 10 09:12:33 2026\\n")
 """
 
 # a launcher that floods its console, then leaves a proper listing

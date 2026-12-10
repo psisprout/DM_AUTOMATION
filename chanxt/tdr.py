@@ -39,6 +39,20 @@ DEFAULT_COMMAND = "primesim_sub -spice -cpu {cpu} -i {deck}"
 DEFAULT_OPTIONS = ".option probe post=1"
 #: files a run may print its .print table into
 OUTPUT_EXT = (".lis", ".print", ".out", ".log", ".csv", ".txt")
+#: PrimeSim writes .print results to <deck>.pt0, .pt1 ... (HSPICE: inside the .lis)
+_PRINT_FILE = re.compile(r"\.(pt|print)\d+$", re.I)
+
+
+def is_output(name: str) -> bool:
+    """A file a run may print its .print table into (binary waveforms such as .tr0 are not)."""
+    low = name.lower()
+    return low.endswith(OUTPUT_EXT) or bool(_PRINT_FILE.search(low))
+
+
+def is_plain_table(name: str) -> bool:
+    """Read as a header row + numeric rows (no HSPICE x / y markers)."""
+    low = name.lower()
+    return low.endswith((".csv", ".txt")) or bool(_PRINT_FILE.search(low))
 #: where the GUI keeps the launcher's console output (never read as a result)
 LAUNCHER_LOG = "chanxt_launcher.log"
 
@@ -465,8 +479,33 @@ def scan_lines(lines: Iterable[str], plain_table: bool = False, look_for_end: bo
         if keep_all is not None:
             keep_all.append(line)
     if not tables and keep_all:
-        _parse_block(keep_all, out)
+        for section in _sections(keep_all):
+            _parse_block(section, out)
+            tables += 1
     return Scan(_finish_columns(out), done, tables)
+
+
+def _sections(lines: List[str]) -> List[List[str]]:
+    """Split a plain table where a header line comes again after numeric rows
+    (a printer that repeats its header, or one table per group of probes)."""
+    out: List[List[str]] = []
+    cur: List[str] = []
+    had_rows = False
+    for line in lines:
+        toks = [t for t in re.split(r"[,\s;]+", line.strip()) if t]
+        if not toks:
+            continue
+        if _numeric_line(toks):
+            had_rows = True
+            cur.append(line)
+            continue
+        if had_rows:  # a header after rows: the next section starts
+            out.append(cur)
+            cur, had_rows = [], False
+        cur.append(line)
+    if had_rows:
+        out.append(cur)
+    return out
 
 
 def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
@@ -476,7 +515,7 @@ def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
 
 def scan_file(path: str) -> Scan:
     """Tables from the whole file; the "finished" line from its last 256 kB."""
-    plain = path.lower().endswith((".csv", ".txt"))
+    plain = is_plain_table(os.path.basename(path))
     with open(path, encoding="utf-8", errors="replace") as fh:
         scan = scan_lines(fh, plain_table=plain, look_for_end=False)
     with open(path, "rb") as fh:
@@ -500,7 +539,7 @@ def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
         return out
     for name in names:
         full = os.path.join(folder, name)
-        if not os.path.isfile(full) or not name.lower().endswith(OUTPUT_EXT) or name == LAUNCHER_LOG:
+        if not os.path.isfile(full) or not is_output(name) or name == LAUNCHER_LOG:
             continue
         try:
             if os.path.getmtime(full) < since - 1.0:
@@ -508,7 +547,8 @@ def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
         except OSError:
             continue
         out.append(full)
-    return sorted(out, key=lambda p: (not p.lower().endswith(".lis"), p))
+    # result tables first (.pt0 ..., .lis), logs last
+    return sorted(out, key=lambda p: (not (_PRINT_FILE.search(p.lower()) or p.lower().endswith(".lis")), p))
 
 
 @dataclass

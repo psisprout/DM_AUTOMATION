@@ -234,8 +234,12 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   연결 모델(PKG+보드)은 `.sNp`로 먼저 써서 S element가 읽게 합니다.
   * 채널: `S<k> c<k>_1 … c<k>_N mname=chan` + `.model chan S tstonefile='…'`
   * 측정: 각 복사본의 구동 노드를 `Etdr<k>`로 `tdr<k>`에 복사하고 `.print tran v(tdr1) v(tdr2) …`
-  * **submit 명령이 끝나도 시뮬레이션이 끝난 게 아니므로** 각 덱 폴더를 2초마다 보며 `.lis`(그리고 .print/.out/.csv 등)의
-    print 표(`x` … `y` 블록, `499.9m` 같은 SPICE 단위)를 읽습니다. 모든 probe가 나오거나 `job concluded`가 보이면 완료로 봅니다.
+  * **submit 명령이 끝나도 시뮬레이션이 끝난 게 아니므로** 각 덱 폴더를 2초마다 보며 결과 파일을 읽습니다.
+    * **PrimeSim**: `.print` 결과가 `tdr.pt0`(`.pt1` …)에 `time v(tdr1) v(tdr2) …` 헤더 + 숫자 행의 표로 나오고,
+      끝은 `tdr.log`의 `PrimeSim successfully completed …`로 압니다. 헤더가 중간에 다시 나오면 표가 나뉜 것으로 읽습니다.
+    * **HSPICE**: `.lis` 안의 `x` … `y` 블록 표(`499.9m` 같은 SPICE 단위), 끝은 `job concluded`.
+    * 그 밖에 .print/.out/.csv/.txt도 봅니다. 바이너리 파형(`.tr0` 등)은 읽지 않습니다.
+    * 모든 probe를 찾았거나 끝 문구가 보이고, **파일이 한 번(2초) 더 그대로일 때** 완료로 봅니다(쓰는 중인 `.pt0`를 반만 읽지 않게).
   * *Wait for result*로 대기 시간을 제한할 수 있고, 나중에 *Read results in work dir*로 이전 실행 결과를 다시 읽을 수 있습니다.
   * 결과 읽기는 **백그라운드 스레드**에서 하고, 크기·시간이 바뀐 파일만 다시 읽습니다(표 블록만 스트리밍으로 파싱, 끝 표시는 파일 마지막 256 kB에서 찾음).
     그래서 기다리는 동안 창이 멈추지 않습니다.
