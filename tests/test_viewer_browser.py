@@ -194,3 +194,64 @@ def test_viewer_file_open(tmp_path):
     assert "meas:CH2\t4 mA" in res["view"] and "ads\t1.5 mA" in res["view"]
     assert res["closed"] == "창 1*: ads[ads] n[n:Iload]"
     assert res["reopened"] == res["layout"]
+
+
+CUR_SCRIPT = HEAD + r"""
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1300, height: 760 } });
+  const errs = [];
+  p.on('pageerror', e => errs.push(String(e)));
+  await p.goto('file://' + process.argv[2]);
+  await p.waitForFunction(() => window.__cpReady === true);
+  const W = () => p.evaluate(() => window.__cp.layout()[0]);
+  const put = async (id, v) => { await p.fill(id, v); await p.press(id, 'Enter'); await p.waitForTimeout(60); };
+  const R = {};
+  await put('#curA', '0.2ms'); await put('#curB', '0.5ms'); R.typed = await W();
+  await put('#curD', '0.1ms'); R.dt = await W();
+  R.info = await p.locator('#curInfo').textContent();
+  await p.click('.curset .lk[data-k="A"]');                      // A 고정 → A 키로 안 움직임
+  const box = await p.locator('canvas.over').first().boundingBox();
+  await p.mouse.move(box.x + box.width * 0.7, box.y + 60); await p.keyboard.press('a'); await p.waitForTimeout(60);
+  R.lockedKey = await W();
+  const w = R.lockedKey, X = (t) => box.x + 58 + (t - w.x[0]) / (w.x[1] - w.x[0]) * (box.width - 70);
+  await p.mouse.move(X(w.B), box.y + 80); await p.mouse.down();   // B 선을 끌어서 옮기기
+  await p.mouse.move(X(w.B) + 60, box.y + 80, { steps: 5 }); await p.mouse.up();
+  R.dragB = await W();
+  await p.keyboard.press('ArrowRight'); R.arrow = await W();      // 고른 커서(B)를 1픽셀
+  await p.mouse.move(X(w.A), box.y + 80); await p.mouse.down();   // 고정된 A는 끌어도 그대로
+  await p.mouse.move(X(w.A) + 60, box.y + 80, { steps: 5 }); await p.mouse.up();
+  R.dragA = await W();
+  await p.click('#btnClearCur'); R.cleared = await W();          // 고정된 A는 남음
+  await p.mouse.move(box.x + box.width * 0.2, box.y + 60);
+  for (let k = 0; k < 6; k++) await p.mouse.wheel(0, -300);
+  await p.waitForTimeout(80);
+  await put('#curM', '1.9ms'); R.meas = await W();               // 화면 밖이면 그쪽으로 이동
+  R.errs = errs;
+  console.log(JSON.stringify(R));
+  await b.close();
+})();
+"""
+
+
+def test_viewer_cursor_input_and_lock(tmp_path):
+    from cplib import viewer
+    from cplib.common import Profile
+    t = np.arange(200_000) * 1e-8
+    a = Profile("burst", t, np.where((t % 1e-4) < 2e-5, 0.15, 0.002))
+    out = tmp_path / "c.html"
+    viewer.write_html([a], out)
+    js = tmp_path / "c.js"
+    js.write_text(CUR_SCRIPT)
+    p = subprocess.run([NODE, str(js), str(out)], capture_output=True, text=True, timeout=120, cwd=str(tmp_path))
+    assert p.returncode == 0, p.stderr[-2000:]
+    r = json.loads(p.stdout.strip().splitlines()[-1])
+    assert r["errs"] == []
+    assert r["typed"]["A"] == pytest.approx(2e-4) and r["typed"]["B"] == pytest.approx(5e-4)
+    assert r["dt"]["B"] == pytest.approx(3e-4) and "Δt 100 us" in r["info"]
+    assert r["lockedKey"]["A"] == pytest.approx(2e-4) and r["lockedKey"]["lock"]["A"]
+    assert r["dragB"]["B"] > 4.5e-4 and r["dragB"]["csel"] == "B"
+    assert r["arrow"]["B"] > r["dragB"]["B"]
+    assert r["dragA"]["A"] == pytest.approx(2e-4)
+    assert r["cleared"]["A"] == pytest.approx(2e-4) and r["cleared"]["B"] is None
+    assert r["meas"]["meas"] == pytest.approx(1.9e-3) and r["meas"]["x"][0] < 1.9e-3 < r["meas"]["x"][1]

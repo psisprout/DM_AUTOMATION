@@ -197,6 +197,15 @@ body.dragging .dz.each { display: flex; }
 #infoPane section { padding: 8px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 #infoPane section:last-child { border-bottom: none; }
 #infoPane h2 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
+.curset { display: grid; grid-template-columns: 34px 1fr auto auto; gap: 3px 4px; align-items: center; font-size: 12px; margin: 2px 0 6px; }
+.curset .ck { font-weight: 600; }
+.curset input { font: inherit; width: 100%; min-width: 0; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 2px 6px; font-variant-numeric: tabular-nums; }
+.curset input.bad { border-color: var(--bad); }
+.curset input.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.curset button { padding: 1px 7px; font-size: 11.5px; }
+.curset button.lk.on { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.curset .nb { visibility: hidden; }
 .sec-h { display: flex; justify-content: space-between; align-items: center; }
 .sec-h button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
 table { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; margin-top: 4px; }
@@ -312,6 +321,16 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       </section>
       <section>
         <div class="sec-h"><h2>커서</h2><span><button id="btnZoomAB" hidden>A–B 확대</button><button id="btnClearCur" hidden>지우기</button></span></div>
+        <div class="curset" id="curSet">
+          <span class="ck">A</span><input id="curA" data-k="A" aria-label="커서 A 시각" placeholder="시각 입력 (예: 10us)" autocomplete="off">
+          <button class="lk" data-k="A" title="고정: 마우스·키로 안 움직임 (입력칸으로는 바꿀 수 있음)">고정</button><button class="cx" data-k="A" title="A 지우기">×</button>
+          <span class="ck">B</span><input id="curB" data-k="B" aria-label="커서 B 시각" placeholder="시각 입력 (예: 50us)" autocomplete="off">
+          <button class="lk" data-k="B" title="고정: 마우스·키로 안 움직임 (입력칸으로는 바꿀 수 있음)">고정</button><button class="cx" data-k="B" title="B 지우기">×</button>
+          <span class="ck">Δt</span><input id="curD" data-k="D" aria-label="A에서 B까지 시간" placeholder="B = A + Δt (예: 1ms)" autocomplete="off">
+          <button class="nb" tabindex="-1">고정</button><button class="nb" tabindex="-1">×</button>
+          <span class="ck">측정</span><input id="curM" data-k="meas" aria-label="측정 커서 시각" placeholder="시각 입력" autocomplete="off">
+          <button class="lk" data-k="meas" title="고정: 마우스·키로 안 움직임 (입력칸으로는 바꿀 수 있음)">고정</button><button class="cx" data-k="meas" title="측정 커서 지우기">×</button>
+        </div>
         <div id="curInfo" class="muted"></div>
         <table id="tblCur"></table>
       </section>
@@ -358,6 +377,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       <dt>보기 되돌리기</dt><dd>더블클릭, F, 0 = 전체 보기. Backspace = 이전 보기. Y 키 = 지금 패널 Y축 고정/자동.</dd>
       <dt>신호 고르기</dt><dd>그래프의 선을 클릭해도 그 신호가 골라짐 (굵게 표시). Delete = 패널에서 빼기, F2 = 이름 바꾸기, ● = 숨기기, 색 막대 클릭 = 색 바꾸기.</dd>
       <dt>커서</dt><dd>A / B 키 또는 '커서 A/B' 도구 → Δt, A–B 평균·최대·최소. V 키 또는 '측정 커서' → 세로선과 값이 그래프에 고정(PNG·캡처에 찍힘). Esc = 지우기. 이름 칸의 숫자 = 마우스 위치(없으면 측정 커서/A) 값.</dd>
+      <dt>커서 옮기기·고정</dt><dd>커서 선을 마우스로 끌어서 옮김. 오른쪽 '커서' 칸에 시각(예: 10us, 1.5ms)을 넣고 Enter = 그 시각으로 (화면 밖이면 그쪽으로 이동), Δt 칸 = B를 A + Δt로. 커서를 클릭해 고르면 ← → 키로 1픽셀, Shift+← → 로 10픽셀씩. '고정'을 누르면 클릭·끌기·키로는 안 움직이고 '지우기'에서도 남음 (입력칸으로는 바꿀 수 있음).</dd>
       <dt>이동평균</dt><dd>창 길이(예: 10us, 1ms)를 넣고 Enter. 신호마다 진한 색 굵은 선. M 키 = 켜기/끄기.</dd>
       <dt>되돌리기</dt><dd>Ctrl+Z = 패널·신호·창 구성 되돌리기, Ctrl+Y = 다시. 단축키: I 새 패널, S 신호마다 패널, O 한 패널로, Ctrl+A 모두 고르기.</dd>
       <dt>파일 열기</dt><dd>CSV/TXT 표(첫 열 시간 + 값 열 여러 개 → 열마다 신호), HSPICE PWL(넷리스트의 I/V PWL 소스, '+' 이어쓰기, .DATA), ADS 출력("10 nsec", "1.2 mA"처럼 단위가 붙은 값).</dd>
@@ -863,7 +883,26 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
   }
   function newWindow(name) {
     return { id: 'w' + (++SEQ.w), name: name || ('창 ' + (++SEQ.wn)), x0: 0, x1: 1, hist: [], panels: [], A: null, B: null, meas: null,
-      nextCur: 'A', active: null, max: null };
+      nextCur: 'A', active: null, max: null, lock: { A: false, B: false, meas: false }, csel: null };
+  }
+  const CUR_NAME = { A: 'A', B: 'B', meas: '측정 커서' };
+  const isLocked = (w, k) => !!(w.lock && w.lock[k]);
+  function setCursor(w, k, t, how) {   // how: 'mouse' | 'key' | 'input'
+    if (how !== 'input' && isLocked(w, k)) { toast("커서 " + CUR_NAME[k] + " 고정됨 — 정보창의 '고정'을 눌러 풀기"); return false; }
+    w[k] = t; w.csel = k; invalidate('all'); return true;
+  }
+  function showTime(w, t) {   // t가 화면 밖이면 가운데로
+    if (t >= w.x0 && t <= w.x1) return;
+    const sp = w.x1 - w.x0; pushHist(w, true); setX(w, t - sp / 2, t + sp / 2);
+  }
+  function hitCursor(w, G, x) {
+    let best = null;
+    for (const k of ['meas', 'A', 'B']) {
+      if (w[k] === null) continue;
+      const d = Math.abs(xOf(w, G, w[k]) - x);
+      if (d <= 5 && (!best || d < best.d)) best = { k, d };
+    }
+    return best ? best.k : null;
   }
   function newPanel(w, name) {
     return { id: 'p' + (++SEQ.p), name: name || null, weight: 1, collapsed: false, autoY: true, y0: 0, y1: 1, refs: [] };
@@ -1455,12 +1494,16 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       if (v === null) continue;
       const px = Math.round(xOf(w, G, v)) + 0.5;
       if (px < G.x || px > G.x + G.w) continue;
-      ctx.strokeStyle = TH.ink; ctx.lineWidth = 1; ctx.globalAlpha = 0.7;
+      const sel = w.csel === k, lk = isLocked(w, k);
+      ctx.strokeStyle = sel ? TH.accent : TH.ink; ctx.lineWidth = sel ? 2 : 1; ctx.globalAlpha = sel ? 1 : 0.7;
       ctx.beginPath(); ctx.moveTo(px, G.y); ctx.lineTo(px, G.y + G.h); ctx.stroke(); ctx.globalAlpha = 1;
       if (first) {
-        ctx.fillStyle = TH.ink; ctx.fillRect(px - 8, G.y, 16, 15);
-        ctx.fillStyle = TH.surface; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '600 11px ' + FF;
-        ctx.fillText(k, px, G.y + 8);
+        const lab = lk ? k + ' 고정' : k;
+        ctx.font = '600 11px ' + FF;
+        const bw = Math.max(16, ctx.measureText(lab).width + 8);
+        ctx.fillStyle = sel ? TH.accent : TH.ink; ctx.fillRect(px - bw / 2, G.y, bw, 15);
+        ctx.fillStyle = sel ? '#ffffff' : TH.surface; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(lab, px, G.y + 8);
       }
     }
   }
@@ -1511,7 +1554,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     const right = px < G.x + G.w * 0.7;
     if (last) {   // 시각 라벨 (아래쪽, A/B 표시와 겹치지 않게)
       ctx.font = '600 11.5px ' + FF;
-      const tl = fT(t), tw = ctx.measureText(tl).width + 12;
+      const tl = fT(t) + (isLocked(w, 'meas') ? ' 고정' : ''), tw = ctx.measureText(tl).width + 12;
       const tx0 = Math.max(G.x, Math.min(G.x + G.w - tw, px - tw / 2));
       ctx.fillStyle = TH.accent; ctx.fillRect(tx0, bot - 17, tw, 17);
       ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(tl, tx0 + tw / 2, bot - 8);
@@ -1721,12 +1764,22 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       });
     } else $('tblMA').replaceChildren();
     const has = w.A !== null || w.B !== null;
+    const putT = (id, v) => { const e = $(id); if (document.activeElement !== e) { e.value = v === null ? '' : fT(v).replace(' ', ''); e.classList.remove('bad'); } };
+    putT('curA', w.A); putT('curB', w.B); putT('curM', w.meas);
+    putT('curD', w.A !== null && w.B !== null ? w.B - w.A : null);
+    for (const k of ['A', 'B', 'meas']) {
+      const id = k === 'meas' ? 'curM' : 'cur' + k;
+      $(id).classList.toggle('sel', w.csel === k);
+      const lb = $('curSet').querySelector('.lk[data-k="' + k + '"]');
+      lb.classList.toggle('on', isLocked(w, k)); lb.setAttribute('aria-pressed', String(isLocked(w, k)));
+      $('curSet').querySelector('.cx[data-k="' + k + '"]').style.visibility = w[k] === null ? 'hidden' : '';
+    }
     $('btnClearCur').hidden = !(has || w.meas !== null);
     $('btnZoomAB').hidden = !(w.A !== null && w.B !== null);
     const ct = $('tblCur');
     if (!has) {
       ct.replaceChildren();
-      $('curInfo').textContent = (w.meas !== null ? '측정 커서 ' + fT(w.meas) + ' · ' : '') + "'커서 A/B' 도구로 클릭하거나, 그래프 위에서 A / B 키를 누르세요.";
+      $('curInfo').textContent = "위 칸에 시각을 넣거나, '커서 A/B' 도구로 클릭, 또는 그래프 위에서 A / B 키. 커서 선은 끌어서 옮길 수 있습니다.";
       return;
     }
     if (w.A !== null && w.B !== null) {
@@ -2357,8 +2410,16 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
     if (w.active !== P.pid) { w.active = P.pid; syncSel(); invalidate('info'); }
     try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
-    const tool = (e.button === 1 || SPACE) ? 'pan' : TOOL;
-    PDRAG = { pid: P.pid, x: P.x, y: P.y, tool, x0: w.x0, x1: w.x1, yr: P.G.yr.slice(), moved: false, pushed: false, cv: e.target };
+    let tool = (e.button === 1 || SPACE) ? 'pan' : TOOL, ckey = null;
+    if (tool !== 'pan' && e.button === 0) {   // 커서 선을 잡으면 그 커서를 끌어서 옮김
+      ckey = hitCursor(w, P.G, P.x);
+      if (ckey) {
+        w.csel = ckey; invalidate('all');
+        if (isLocked(w, ckey)) { toast("커서 " + CUR_NAME[ckey] + " 고정됨 — 정보창의 '고정'을 눌러 풀기"); e.preventDefault(); return; }
+        tool = 'curdrag';
+      }
+    }
+    PDRAG = { pid: P.pid, x: P.x, y: P.y, tool, ckey, x0: w.x0, x1: w.x1, yr: P.G.yr.slice(), moved: false, pushed: false, cv: e.target };
     if (tool === 'pan') e.target.style.cursor = 'grabbing';
     e.preventDefault();
   }
@@ -2369,6 +2430,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       const pd = PD.get(PDRAG.pid), G = pd && pd.G; if (!G) return;
       const dx = P.x - PDRAG.x, dy = P.y - PDRAG.y;
       if (!PDRAG.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) PDRAG.moved = true;
+      if (PDRAG.tool === 'curdrag') { w[PDRAG.ckey] = tOf(w, G, clamp(P.x, G.x, G.x + G.w)); invalidate('all'); return; }
       if (PDRAG.moved && PDRAG.tool === 'pan') {
         if (!PDRAG.pushed) { pushHist(w, true); PDRAG.pushed = true; }
         const sh = -dx / G.w * (PDRAG.x1 - PDRAG.x0);
@@ -2383,6 +2445,10 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
         BAND = { pid: PDRAG.pid, xa, xb, ya: xy ? clamp(Math.min(P.y, PDRAG.y), G.y, G.y + G.h) : null, yb: xy ? clamp(Math.max(P.y, PDRAG.y), G.y, G.y + G.h) : null };
       }
     }
+    else if (TOOL !== 'pan' && !SPACE) {   // 커서 선 위에서는 좌우 화살표 모양
+      const k = P.G ? hitCursor(w, P.G, P.x) : null;
+      e.target.style.cursor = k ? (isLocked(w, k) ? 'not-allowed' : 'ew-resize') : '';
+    }
     invalidate('over');
   }
   function plotUp(e) {
@@ -2392,6 +2458,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     d.cv.style.cursor = '';
     const pd = PD.get(d.pid), G = pd && pd.G;
     if (!G) { BAND = null; invalidate('over'); return; }
+    if (d.tool === 'curdrag') { invalidate('all'); return; }
     if (d.tool === 'zoom' && d.moved && BAND) {
       const b = BAND; BAND = null;
       if (b.xb - b.xa > 3) {
@@ -2404,9 +2471,15 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       }
     } else if (!d.moved) {
       const t = tOf(w, G, d.x);
-      if (d.tool === 'measure') { w.meas = t; invalidate('all'); }
-      else if (d.tool === 'cursor') { w[w.nextCur] = t; w.nextCur = w.nextCur === 'A' ? 'B' : 'A'; invalidate('all'); }
+      if (d.tool === 'measure') setCursor(w, 'meas', t, 'mouse');
+      else if (d.tool === 'cursor') {
+        let k = w.nextCur;
+        if (isLocked(w, k)) k = k === 'A' ? 'B' : 'A';
+        if (isLocked(w, k)) toast('A, B 커서가 모두 고정되어 있습니다');
+        else { setCursor(w, k, t, 'mouse'); w.nextCur = k === 'A' ? 'B' : 'A'; }
+      }
       else {
+        if (w.csel) { w.csel = null; invalidate('all'); }
         const hit = hitRef(w, d.pid, d.x, d.y);
         if (hit) { selectRef(hit, e); const f = findRef(hit), rw = f && PD.get(f.p.id) && PD.get(f.p.id).rows.get(hit); if (rw) rw.row.scrollIntoView({ block: 'nearest' }); }
         else if (!(e.ctrlKey || e.metaKey || e.shiftKey) && RSEL.size) { RSEL = new Set(); syncSel(); }
@@ -2645,7 +2718,51 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
   for (const id of ['ax0', 'ax1', 'ay0', 'ay1']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') applyAxes(); });
   $('btnAxX').addEventListener('click', () => { const w = curWin(); pushHist(w, true); fitX(w); invalidate('all'); });
   $('btnAxY').addEventListener('click', () => { const w = curWin(); if (w.active) setAutoY(w.active, true); });
-  function clearCursors(w) { w.A = w.B = w.meas = null; w.nextCur = 'A'; invalidate('all'); }
+  function clearCursors(w) {
+    let kept = 0;
+    for (const k of ['A', 'B', 'meas']) { if (isLocked(w, k) && w[k] !== null) kept++; else w[k] = null; }
+    w.nextCur = w.A === null ? 'A' : 'B'; if (w.csel && w[w.csel] === null) w.csel = null;
+    if (kept) toast('고정된 커서 ' + kept + '개는 남겨 두었습니다');
+    invalidate('all');
+  }
+  // 커서 입력칸: 시각을 넣고 Enter (빈칸 = 지우기), Δt = B를 A + Δt로
+  function applyCurInput(inp) {
+    const w = curWin(), k = inp.dataset.k, v = inp.value.trim();
+    const tf = unitFor(w.x1 - w.x0, T_UNITS)[0];
+    inp.classList.remove('bad');
+    if (!v) { if (k !== 'D') { w[k] = null; if (w.csel === k) w.csel = null; invalidate('all'); } return; }
+    let t = parseT(v, tf);
+    if (t === null) { inp.classList.add('bad'); $('curInfo').textContent = '시각 예: 0, 10us, 1.5ms, 2e-6'; return; }
+    let key = k;
+    if (k === 'D') {
+      if (w.A === null) { inp.classList.add('bad'); $('curInfo').textContent = 'Δt는 A 커서를 먼저 놓은 뒤에 넣으세요.'; return; }
+      key = 'B'; t = w.A + t;
+    }
+    setCursor(w, key, t, 'input');
+    showTime(w, t);
+    inp.blur();
+  }
+  for (const id of ['curA', 'curB', 'curD', 'curM']) {
+    const inp = $(id);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyCurInput(inp); }
+      else if (e.key === 'Escape') { inp.blur(); invalidate('info'); }
+    });
+    inp.addEventListener('focus', () => { const w = curWin(), k = inp.dataset.k === 'D' ? null : inp.dataset.k; if (k) { w.csel = k; invalidate('all'); } inp.select(); });
+  }
+  $('curSet').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b || !b.dataset.k) return;
+    const w = curWin(), k = b.dataset.k;
+    if (b.classList.contains('lk')) {
+      w.lock = w.lock || { A: false, B: false, meas: false };
+      w.lock[k] = !w.lock[k];
+      toast('커서 ' + CUR_NAME[k] + (w.lock[k] ? ' 고정 — 마우스·키로는 안 움직임' : ' 고정 풀림'));
+      invalidate('all');
+    } else if (b.classList.contains('cx')) {
+      if (isLocked(w, k)) { toast("고정된 커서입니다 — '고정'을 먼저 풀어 주세요"); return; }
+      w[k] = null; if (w.csel === k) w.csel = null; invalidate('all');
+    }
+  });
   $('btnClearCur').addEventListener('click', () => clearCursors(curWin()));
   $('btnZoomAB').addEventListener('click', () => { const w = curWin(); if (w.A === null || w.B === null) return; pushHist(w, true); setX(w, Math.min(w.A, w.B), Math.max(w.A, w.B)); });
   function toggleHelp(show) {
@@ -2765,17 +2882,23 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     if ((k === 'Delete' || k === 'Backspace') && RSEL.size && FOCUS === 'wave') { e.preventDefault(); removeRefs(orderedSel()); }
     else if (k === 'Delete') { /* 신호 목록에서는 아무것도 안 함 */ }
     else if (k === 'F2') { e.preventDefault(); renameSelected(); }
+    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && w.csel && w[w.csel] !== null) {   // 고른 커서를 1픽셀(Shift = 10픽셀)씩
+      e.preventDefault();
+      const g = plotGeom(w), px = g ? g.G.w : 800, st = (w.x1 - w.x0) / px * (e.shiftKey ? 10 : 1);
+      setCursor(w, w.csel, w[w.csel] + (k === 'ArrowLeft' ? -st : st), 'key');
+    }
     else if (k === 'ArrowLeft') { e.preventDefault(); pushHist(w, false); setX(w, w.x0 - span * 0.1, w.x1 - span * 0.1); }
     else if (k === 'ArrowRight') { e.preventDefault(); pushHist(w, false); setX(w, w.x0 + span * 0.1, w.x1 + span * 0.1); }
     else if (k === '+' || k === '=') { pushHist(w, false); setX(w, w.x0 + span * 0.2, w.x1 - span * 0.2); }
     else if (k === '-' || k === '_') { pushHist(w, false); setX(w, w.x0 - span * 0.25, w.x1 + span * 0.25); }
     else if (k === '0' || k === 'Home' || lk === 'f') { pushHist(w, true); fitWin(w); syncHeads(w); invalidate('all'); }
     else if (k === 'Backspace') { e.preventDefault(); back(); }
-    else if ((lk === 'a' || lk === 'b') && HOV) { const d = PD.get(HOV.pid); if (d && d.G) { w[lk.toUpperCase()] = tOf(w, d.G, HOV.x); invalidate('all'); } }
-    else if (lk === 'v' && HOV) { const d = PD.get(HOV.pid); if (d && d.G) { w.meas = tOf(w, d.G, HOV.x); invalidate('all'); } }
+    else if ((lk === 'a' || lk === 'b') && HOV) { const d = PD.get(HOV.pid); if (d && d.G) setCursor(w, lk.toUpperCase(), tOf(w, d.G, HOV.x), 'key'); }
+    else if (lk === 'v' && HOV) { const d = PD.get(HOV.pid); if (d && d.G) setCursor(w, 'meas', tOf(w, d.G, HOV.x), 'key'); }
     else if (k === 'Escape') {
       if (!$('help').hidden) { toggleHelp(false); return; }
-      if (RSEL.size) { RSEL = new Set(); syncSel(); }   // 먼저 선택 풀기, 그다음 커서 지우기
+      if (w.csel) { w.csel = null; invalidate('all'); }   // 고른 커서 → 고른 신호 → 커서 순서로 풀기
+      else if (RSEL.size) { RSEL = new Set(); syncSel(); }
       else if (w.A !== null || w.B !== null || w.meas !== null) clearCursors(w);
     }
     else if (lk === 'z') setTool('zoom');
@@ -2795,7 +2918,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
 
   // 시험·자동화용 (화면 구성 읽기)
   window.__cp = {
-    layout: () => WINS.map((w, k) => ({ name: w.name, active: k === AW, x: [w.x0, w.x1], A: w.A, B: w.B, meas: w.meas,
+    layout: () => WINS.map((w, k) => ({ name: w.name, active: k === AW, x: [w.x0, w.x1], A: w.A, B: w.B, meas: w.meas, lock: Object.assign({ A: false, B: false, meas: false }, w.lock), csel: w.csel,
       panels: w.panels.map((p) => ({ name: pname(p), collapsed: p.collapsed, autoY: p.autoY, active: p.id === w.active, weight: p.weight,
         refs: p.refs.map(refName), hidden: p.refs.filter((r) => r.hidden).map(refName), colors: p.refs.map(refColor) })) })),
     tree: () => FILES.map((f) => ({ name: f.name, open: f.open, sigs: f.sigs.map((id) => SIG.get(id).col) })),
