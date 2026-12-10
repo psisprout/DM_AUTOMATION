@@ -598,6 +598,10 @@ class MainWindow(QtWidgets.QMainWindow):
         left.addLayout(row)
         self.btn_save_snp = QtWidgets.QPushButton("Save connected model as .sNp...")
         left.addWidget(self.btn_save_snp)
+        self.btn_save_term = QtWidgets.QPushButton("Save with terminations applied (.sNp)...")
+        self.btn_save_term.setToolTip("Termination ports get their loads (tab 3) and are removed; "
+                                      "the signal ports are written to a new Touchstone file")
+        left.addWidget(self.btn_save_term)
         self.btn_diagram = QtWidgets.QPushButton("Diagram...")
         self.btn_diagram.setToolTip("Draw the selected model: its parts, connections and what "
                                     "every port of it gets in a scenario")
@@ -645,6 +649,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_edit_conn.clicked.connect(lambda: self.on_connect(self._current_model()))
         self.btn_save_snp.clicked.connect(self.on_save_snp)
         self.btn_diagram.clicked.connect(self.on_diagram)
+        self.btn_save_term.clicked.connect(lambda: self.on_save_terminated())
         self.check_analyse.toggled.connect(self._on_analyse_toggled)
         self.btn_role_sig.clicked.connect(lambda: self._set_roles(ROLE_SIGNAL))
         self.btn_role_term.clicked.connect(lambda: self._set_roles(ROLE_TERM))
@@ -740,6 +745,43 @@ class MainWindow(QtWidgets.QMainWindow):
         self._status(msg)
         if lines:
             QtWidgets.QMessageBox.information(self, "Connected", msg + "\n\n" + "\n".join(lines))
+
+    def on_save_terminated(self, alias: Optional[str] = None, path: Optional[str] = None,
+                           ask_add: bool = True) -> Optional[str]:
+        """Write ``alias`` with its termination ports loaded and removed."""
+        from ..workflow import terminated
+
+        spec = self._current_model() if alias is None else next(
+            (m for m in self.project.models if m.alias == alias), None)
+        net = self.networks.get(spec.alias) if spec else None
+        if net is None:
+            self._warn("Save with terminations", "Select a loaded model first.")
+            return None
+        try:
+            out, info = terminated(self.project, spec.alias, net)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self._warn("Save with terminations", str(exc))
+            return None
+        if not path:
+            base = os.path.splitext(spec.path)[0] if spec.path else os.path.join(os.getcwd(), spec.alias)
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, f"Save {spec.alias} with terminations applied",
+                f"{base}_term.s{out.nports}p", "Touchstone (*.s*p)")
+        if not path:
+            return None
+        try:
+            write_touchstone(out, path)
+        except OSError as exc:
+            self._warn("Cannot save", str(exc))
+            return None
+        n_load = len(info["loads"])
+        msg = (f"{spec.alias}: {net.nports} -> {out.nports} ports, {n_load} termination port(s) "
+               f"loaded and removed; saved {path}")
+        self._status(msg)
+        if ask_add and QtWidgets.QMessageBox.question(
+                self, "Saved", msg + "\n\nAdd it to the project as a model?") == QtWidgets.QMessageBox.Yes:
+            self.add_model_files([path])
+        return path
 
     def on_diagram(self) -> None:
         spec = self._current_model()
@@ -1339,6 +1381,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pick_term = PortPicker(["Load", "Set by"])
         self.pick_term.table.setColumnWidth(3, 200)
         lay.addWidget(self.pick_term, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_term_save = QtWidgets.QPushButton("Save the model with these terminations applied (.sNp)...")
+        self.btn_term_save.setToolTip("The model of 'Apply to' (or the one selected on tab 1): its "
+                                      "termination ports get these loads and are removed")
+        row.addWidget(self.btn_term_save)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.btn_term_save.clicked.connect(
+            lambda: self.on_save_terminated(self.scope or None))
         self.lbl_terms = hint("Default loads: names with VDD/VSS/VCC/GND/PWR/VREF = Short, "
                               "NC/UNUSED/DUMMY = Open, anything else you mark Termination = Z0 "
                               "(the port's reference impedance).")

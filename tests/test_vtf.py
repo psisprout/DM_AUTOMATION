@@ -191,3 +191,46 @@ class VTF(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Terminated(unittest.TestCase):
+    """Termination ports loaded and removed: against Kron reduction of the nodal Y."""
+
+    def test_against_nodal_reduction(self):
+        import tempfile
+
+        from chanxt.touchstone import read_touchstone, y_to_s, write_touchstone
+        from chanxt.workflow import terminated
+
+        net, yp = fx.channel()
+        p = Project()
+        add_model(p, net, "ch")
+        # by name VDDQ -> short and NC1 -> open; DQ7 made a termination with R || C
+        for port in ("DQ7_SoC", "DQ7_DRAM"):
+            p.set_port_role(port, ROLE_TERM)
+            p.set_port_load(port, TermRule(type="rc_parallel", r=30.0, c=1e-12))
+        out, info = terminated(p, "ch", net)
+        names = net.port_names
+        term = [i for i, n in enumerate(names) if p.role_of_port(n, "ch") == ROLE_TERM]
+        keep = [i for i in range(len(names)) if i not in term]
+        self.assertEqual(out.port_names, [names[i] for i in keep])
+        self.assertIn(("DQ7_SoC", "R || C R=30 C=1p"), info["loads"])
+        w = 2 * np.pi * net.freq
+        yl = np.zeros((len(w), len(names)), dtype=complex)
+        for i in term:
+            t = p.load_of_port(names[i], "ch")
+            yl[:, i] = {"short": 1e9, "open": 0.0}.get(t.type, 0) if t.type != "rc_parallel" \
+                else 1 / t.r + 1j * w * t.c
+        y = yp + yl[:, :, None] * np.eye(len(names))[None]
+        ref = y_to_s(fx.kron(y, keep), np.full(len(keep), 50.0))
+        np.testing.assert_allclose(out.s, ref, atol=1e-6)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, f"ch_term.s{out.nports}p")
+            write_touchstone(out, path)
+            back = read_touchstone(path)
+            self.assertEqual(back.port_names, out.port_names)
+            np.testing.assert_allclose(back.s, out.s, atol=1e-9)
+        # a model's own setting counts
+        p.set_port_role("DQ6_SoC", ROLE_TERM, "ch")
+        out2, _ = terminated(p, "ch", net)
+        self.assertNotIn("DQ6_SoC", out2.port_names)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from .analysis import Analysis
 from .project import (
     ModelSpec,
@@ -258,6 +260,40 @@ def load_networks(project: Project, overrides: Optional[Dict[str, str]] = None,
             settle(spec, net)
     project.sync_locations()
     return nets
+
+
+def terminated(project: Project, alias: str, network: Network) -> Tuple[Network, Dict[str, list]]:
+    """``network`` with its termination ports loaded and removed.
+
+    Every port that is Termination for model ``alias`` (tab 1, its own
+    setting first) gets its load (tab 3) and drops out:
+    ``S' = S_KK + S_KT G (I - S_TT G)^-1 S_TK``.  The signal ports stay, with
+    their names, at the reference impedance.  Returns the network and what
+    happened to each termination port: {"kept": [...], "loads": [(port, load)]}.
+    """
+    from .connect import renormalize
+    from .project import ROLE_SIGNAL
+    from .terminate import load_gamma, reduce_complex
+
+    keep, loaded, gam, loads = [], [], [], []
+    for i, name in enumerate(network.port_names):
+        if project.role_of_port(name, alias) == ROLE_SIGNAL:
+            keep.append(i)
+            continue
+        rule = project.load_of_port(name, alias)
+        loads.append((name, rule.describe()))
+        if rule.type not in ("z0", "signal"):  # a Z0 load simply drops the port
+            loaded.append(i)
+            gam.append(load_gamma(rule, network.freq, float(network.z0[i])))
+    if not keep:
+        raise ValueError("every port is a termination - nothing would be left")
+    g = np.stack(gam, axis=1) if gam else np.zeros((network.npoints, 0), dtype=complex)
+    s = reduce_complex(network.s, keep, loaded, g)
+    out = Network(freq=network.freq.copy(), s=s, z0=network.z0[keep].copy(),
+                  port_names=[network.port_names[i] for i in keep], path="", names_from_file=True)
+    if out.uniform_z0() is None:  # one reference for the file
+        out = renormalize(out, float(out.z0[0]))
+    return out, {"kept": [network.port_names[i] for i in keep], "loads": loads}
 
 
 def build(project: Project, networks: Dict[str, Network], log=print) -> Analysis:

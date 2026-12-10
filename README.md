@@ -47,6 +47,15 @@ BBS-SPARA 정합성 체크 툴(`sparabbs`)과 같은 구성입니다. HTML 그�
 * 이름으로 net을 못 뽑는 파일(`P1`, `P2` …)만 *Port mapping...* 창에서 채우면 됩니다(net 이름 붙여넣기, 위치로 채우기, 정규식).
 * 같은 쪽 끝에 refdes가 여러 개면(SoC `U1` 옆에 커넥터 `J1` 포트가 같이 잡힌 경우 등) side alias `J1=U1`로 묶어 주세요.
 
+**종단 적용한 .sNp 저장** - 1번 탭 *Save with terminations applied (.sNp)...*(선택한 모델) 또는
+3번 탭 *Save the model with these terminations applied*(Apply to의 모델, 전체면 1번 탭에서 선택한 모델).
+
+* Termination 포트에 3번 탭 부하(short, open, R, L, C, R‖C, R+C, Z0)를 달고 그 포트를 떼어 낸 S-파라미터를 새 Touchstone으로 씁니다.
+  `S' = S_KK + S_KT Γ (I − S_TT Γ)⁻¹ S_TK` (복소수 그대로). Signal 포트는 이름 그대로 Z0 기준으로 남습니다.
+* 모델별 설정(Apply to)과 연결 모델의 이어받은 설정을 따릅니다. 포트마다 Z0가 다르면 첫 포트의 Z0로 맞춰 씁니다.
+* 저장 후 프로젝트에 모델로 추가할지 묻습니다. nodal 해석(부하 어드미턴스 + Kron 축소)과 1e-6 안으로 맞는 것을 테스트로 확인했습니다.
+* 시나리오와 무관합니다(IN/OUT, idle 부하, VTF의 Ron/ODT는 넣지 않음).
+
 **Apply to: 전체 모델 / 모델별 설정** - 1~3번 탭 위의 *Apply to*로 설정을 어디에 적용할지 고릅니다(세 탭이 같은 값을 씁니다).
 
 * *All models (shared)*: 포트 이름 기준으로 모든 모델이 같이 쓰는 설정입니다(revA/revB처럼 같은 보드의 버전 비교에 편함).

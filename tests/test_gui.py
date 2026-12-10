@@ -255,6 +255,21 @@ class GuiTests(unittest.TestCase):
         w._set_vtf_nets(None)
         self.assertNotIn("CA1", s.vtf_nets)
 
+    def test_save_with_terminations_applied(self):
+        w = self._loaded()
+        out = os.path.join(self.tmp.name, "revA_term.s38p")
+        w.list_models.setCurrentRow(0)
+        got = w.on_save_terminated(path=out, ask_add=False)
+        self.assertEqual(got, out)
+        net = read_touchstone(out)
+        self.assertEqual(net.nports, 41 - 3)  # VDDQ x2 and NC1 removed
+        self.assertNotIn("VDDQ_SoC", net.port_names)
+        self.assertIn("DQ0_SoC", net.port_names)
+        # from tab 3 with a model chosen under Apply to
+        set_combo(w.scope_combos[2], "lp5_revB")
+        out2 = os.path.join(self.tmp.name, "revB_term.s38p")
+        self.assertEqual(w.on_save_terminated(w.scope, path=out2, ask_add=False), out2)
+
     def test_termination_tab(self):
         w = self._loaded()
         pk = w.pick_term
