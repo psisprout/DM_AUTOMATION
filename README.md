@@ -349,6 +349,10 @@ Python 3.8.20 + numpy 1.24.4 + PyQt5 5.15.11에서 검증했습니다.
 
 ### 알아둘 점
 
+* 원격 세션(VNC, ssh -X, 배치 노드, su 이후)에서 Qt가 `QStandardPaths: error creating runtime directory /run/user/<uid> ... permission denied`를
+  출력할 수 있습니다. 동작에는 영향이 없는 경고이고, chanxt는 시작할 때 쓸 수 있는 `XDG_RUNTIME_DIR`이 없으면
+  `/tmp/runtime-<사용자>`(권한 700)를 만들어 Qt에 넘겨서 이 경고가 나오지 않게 합니다.
+
 * 모든 지표가 크기(dB)라서, 터미네이션을 적용한 네트워크는 |S|²(float32)만 보관합니다. 위상은 보지 않습니다.
 * Nyquist는 NRZ 기준(Gbps / 2)입니다. PAM4 등은 Gbps 칸에 등가 값을 넣어 주세요.
 * 너무 작은 값은 −300 dB로 잘라서 표시합니다.

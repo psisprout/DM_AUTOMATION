@@ -3884,7 +3884,49 @@ class DiagramDialog(QtWidgets.QDialog):
         self.main._status(f"saved {path}")
 
 
+def ensure_runtime_dir(env=None) -> str:
+    """Give Qt a usable XDG_RUNTIME_DIR before it starts.
+
+    On remote sessions (VNC, ssh -X, batch nodes, after su) the usual
+    /run/user/<uid> is often missing or not ours, and Qt prints
+    "QStandardPaths: error creating runtime directory ... permission denied"
+    (harmless, but noisy).  Keep a usable one; else make a private one under
+    the temp directory.  Returns the directory used ("" when none could be made).
+    """
+    import stat
+    import tempfile
+
+    env = os.environ if env is None else env
+    if os.name != "posix":
+        return env.get("XDG_RUNTIME_DIR", "")
+
+    def usable(path: str) -> bool:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+                and (st.st_mode & 0o077) == 0 and os.access(path, os.W_OK | os.X_OK))
+
+    cur = env.get("XDG_RUNTIME_DIR", "")
+    if cur and usable(cur):
+        return cur
+    user = env.get("USER") or env.get("LOGNAME") or str(os.getuid())
+    path = os.path.join(tempfile.gettempdir(), f"runtime-{user}")
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.stat(path).st_uid == os.getuid():
+            os.chmod(path, 0o700)
+    except OSError:
+        return ""
+    if not usable(path):
+        return ""
+    env["XDG_RUNTIME_DIR"] = path
+    return path
+
+
 def main(argv=None) -> int:
+    ensure_runtime_dir()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv if argv is None else argv)
     win = MainWindow()
     args = (sys.argv[1:] if argv is None else argv[1:])
