@@ -73,6 +73,7 @@ class TdrSettings:
     ports_per_deck: int = 0  # 0 = every driven port in one deck
     options: str = DEFAULT_OPTIONS
     timeout_min: float = 0.0  # 0 = wait as long as it takes
+    lead_ps: float = 100.0  # ideal Z0 line (one-way delay) between the source and the port; 0 = none
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -87,7 +88,7 @@ class TdrSettings:
 class TdrCurve:
     model: str
     port: str
-    time: np.ndarray  # s, 0 = the step's 50 % point at the port
+    time: np.ndarray  # s, 0 = the step's 50 % point at the port (the lead-in line is at t < 0)
     volt: np.ndarray  # V at the port (1 V source behind Z0: 0.5 V = matched)
     z0: float
     source: str = "builtin"
@@ -165,11 +166,23 @@ def reflection(project: Project, net: Network, port: str, settings: TdrSettings,
 
 
 def step_response(freq: np.ndarray, s11: np.ndarray, rise_s: float, stop_s: float,
-                  ) -> Tuple[np.ndarray, np.ndarray]:
+                  lead_s: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
     """Reflected step ``rho(t)`` for a Gaussian edge of 10-90 % ``rise_s``.
 
-    Returns ``(t, rho)`` with ``t = 0`` at the edge's 50 % point.
+    Returns ``(t, rho)`` with ``t = 0`` at the edge's 50 % point at the port.
+    With ``lead_s`` > 0 the step comes through an ideal matched line of that
+    one-way delay and is seen at the line's input, as a real TDR does:
+    ``rho = -1`` before the incident edge (at ``t = -2 lead_s``), 0 along the
+    line, then the port's reflection from ``t = 0``.
     """
+    if lead_s > 0:
+        t, rho = step_response(freq, s11, rise_s, stop_s + 2.0 * lead_s)
+        t_inc, inc = step_response(freq, np.ones_like(s11), rise_s, stop_s + 2.0 * lead_s)
+        # inc is the step edge itself (|S| = 1, no delay): 0 -> 1 around t = 0
+        t_out = t - 2.0 * lead_s
+        keep = t_out >= -2.0 * lead_s - 2.0 * rise_s
+        v = np.interp(t, t_inc, inc) - 1.0 + np.interp(t - 2.0 * lead_s, t, rho, left=0.0)
+        return t_out[keep], v[keep]
     freq = np.asarray(freq, dtype=float)
     fmax = float(freq[-1])
     # time window: at least 4x the view, so the wrap-around stays out of it
@@ -212,7 +225,8 @@ def run_builtin(project: Project, networks: Dict[str, Network], settings: TdrSet
         log(f"{alias}: TDR of {len(ports)} port(s), Z0 {z0:g} Ω")
         for port in ports:
             s11 = reflection(project, net, port, settings, z0, alias)
-            t, rho = step_response(net.freq, s11, settings.rise_ps * 1e-12, settings.stop_ns * 1e-9)
+            t, rho = step_response(net.freq, s11, settings.rise_ps * 1e-12, settings.stop_ns * 1e-9,
+                                   settings.lead_ps * 1e-12)
             out.append(TdrCurve(alias, port, t, 0.5 * (1.0 + rho), z0, "builtin"))
     return out
 
@@ -263,6 +277,8 @@ class Deck:
     probes: Dict[str, str]  # probe name (lower case) -> driven port
     z0: float
     text: str = ""
+    shift: float = -1.0  # simulator time of t = 0 (the edge's 50 % at the port); < 0 = from settings
+    stop: float = -1.0  # .tran stop time; < 0 = from settings
 
 
 def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports: Sequence[str],
@@ -272,7 +288,9 @@ def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports:
     rise = settings.rise_ps * 1e-12
     ramp = rise / 0.8  # 0-100 % of a linear ramp with that 10-90 % time
     delay = 2.0 * rise
-    stop = settings.stop_ns * 1e-9 + delay + ramp
+    lead = max(settings.lead_ps, 0.0) * 1e-12
+    stop = run_end(settings)
+    shift = edge_time(settings)
     n = net.nports
     lines = [
         f"* chanxt TDR: {alias}, {len(ports)} driven port(s), one channel copy per port",
@@ -280,6 +298,9 @@ def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports:
         f"* source 1 V behind {z0:g} ohm; v(port) = 0.5 (1 + rho);  Z = Z0 (1 + rho) / (1 - rho)",
         f"* rise 10-90 % {settings.rise_ps:g} ps (linear ramp 0-100 % {ramp * 1e12:.4g} ps)",
     ]
+    if lead > 0:
+        lines.append(f"* lead-in: ideal {z0:g} ohm line, {settings.lead_ps:g} ps one way, between "
+                     f"the source and the port; v(tdr) is read at its input (flat Z0 before the port)")
     lines += [x for x in settings.options.splitlines() if x.strip()]
     lines.append(f".model chan S tstonefile={_q(os.path.abspath(snp_path))}")
     probes: Dict[str, str] = {}
@@ -297,36 +318,44 @@ def write_deck(project: Project, alias: str, net: Network, snp_path: str, ports:
         lines += _wrap(f"S{k}", nodes, "mname=chan")
         drive = nodes[d]
         lines.append(f"V{k} src{k} 0 PWL(0 0 {delay:.6g} 0 {delay + ramp:.6g} 1)")
-        lines.append(f"Rsrc{k} src{k} {drive} {z0:g}")
+        if lead > 0:
+            probe_node = f"in{k}"
+            lines.append(f"Rsrc{k} src{k} {probe_node} {z0:g}")
+            lines.append(f"Tlead{k} {probe_node} 0 {drive} 0 Z0={z0:g} TD={lead:.6g}")
+        else:
+            probe_node = drive
+            lines.append(f"Rsrc{k} src{k} {drive} {z0:g}")
         for i in range(n):
             if i == d or loads[i].type == "short":
                 continue
             lines += _load_lines(f"t{k}_{i + 1}", nodes[i], loads[i], z0)
         probes[f"tdr{k}"] = port
-        lines.append(f"Etdr{k} tdr{k} 0 {drive} 0 1")
+        lines.append(f"Etdr{k} tdr{k} 0 {probe_node} 0 1")
     lines.append("")
     lines.append(f".tran {settings.step_ps * 1e-12:.6g} {stop:.6g}")
     lines += _wrap(".print tran", [f"v(tdr{k})" for k in range(1, len(ports) + 1)], "")
     lines[-1] = lines[-1].rstrip()
-    lines.append(f"* time shift: the edge's 50 % point is at {delay + ramp / 2:.6g} s")
+    lines.append(f"* time shift: the edge's 50 % point at the port is at {shift:.9g} s")
     lines.append(".end")
     text = "\n".join(lines) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(deck_path)), exist_ok=True)
     with open(deck_path, "w", encoding="utf-8") as fh:
         fh.write(text)
-    return Deck(deck_path, alias, probes, z0, text)
+    return Deck(deck_path, alias, probes, z0, text, shift, stop)
 
 
 def run_end(settings: TdrSettings) -> float:
     """The deck's .tran stop time (as written by :func:`write_deck`)."""
     rise = settings.rise_ps * 1e-12
-    return settings.stop_ns * 1e-9 + 2.0 * rise + rise / 0.8
+    lead = max(settings.lead_ps, 0.0) * 1e-12
+    return settings.stop_ns * 1e-9 + 2.0 * rise + rise / 0.8 + 2.0 * lead
 
 
 def edge_time(settings: TdrSettings) -> float:
-    """Where the deck's step crosses 50 % (subtracted from SPICE time)."""
+    """Where the deck's step, back from the port, crosses 50 % (subtracted from SPICE time)."""
     rise = settings.rise_ps * 1e-12
-    return 2.0 * rise + rise / 0.8 / 2.0
+    lead = max(settings.lead_ps, 0.0) * 1e-12
+    return 2.0 * rise + rise / 0.8 / 2.0 + 2.0 * lead
 
 
 def write_decks(project: Project, networks: Dict[str, Network], settings: TdrSettings,
@@ -593,7 +622,7 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
     curves: Dict[str, TdrCurve] = {}
     files, seen, sig = [], [], []
     done = failed = False
-    shift = edge_time(settings)
+    shift = deck.shift if deck.shift >= 0 else edge_time(settings)
     cache = {} if cache is None else cache
     for path in candidate_outputs(folder, since):
         try:
@@ -624,7 +653,7 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
             files.append(path)
     # every probe in a table is not enough: PrimeSim writes the .pt0 header
     # (every probe) first and the rows as it goes - the curves must reach the end
-    t_end = run_end(settings) - shift
+    t_end = (deck.stop if deck.stop >= 0 else run_end(settings)) - shift
     step = settings.step_ps * 1e-12
     complete = len(curves) == len(deck.probes) and all(
         len(c.time) and c.time[-1] >= t_end - 2 * step - 1e-15 for c in curves.values())
@@ -656,7 +685,10 @@ def deck_from_file(path: str) -> Optional[Deck]:
     probes = {}
     for k, port in re.findall(r"^\* copy (\d+): step on (.*) \(port \d+\)$", text, re.M):
         probes[f"tdr{k}"] = port
-    return Deck(path, m.group(1), probes, float(z.group(1)), text)
+    sh = re.search(r"^\* time shift: .* is at ([0-9.eE+-]+) s", text, re.M)
+    tr = re.search(r"^\.tran\s+\S+\s+([0-9.eE+-]+)", text, re.M | re.I)
+    return Deck(path, m.group(1), probes, float(z.group(1)), text,
+                float(sh.group(1)) if sh else -1.0, float(tr.group(1)) if tr else -1.0)
 
 
 # ----------------------------------------------------------------------

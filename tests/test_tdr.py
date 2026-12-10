@@ -85,7 +85,21 @@ class Builtin(unittest.TestCase):
         self.assertAlmostEqual(self.z_at(c, 100e-12), 40.0, delta=1.0)
         self.assertAlmostEqual(self.z_at(c, 300e-12), 70.0, delta=2.5)
         self.assertAlmostEqual(self.z_at(c, 0.9e-9), 50.0, delta=2.0)
-        self.assertAlmostEqual(self.z_at(c, -60e-12), 50.0, delta=0.5)  # before the edge
+        self.assertAlmostEqual(self.z_at(c, -60e-12), 50.0, delta=0.5)  # on the lead-in line
+
+    def test_lead_in_line(self):
+        """An ideal Z0 line before the port: edge at -2 x lead, flat Z0, then the port at 0."""
+        c = self.curve("A_SoC", lead_ps=80)
+        self.assertLess(c.time[0], -160e-12)
+        self.assertLess(self.z_at(c, -200e-12), 5.0)  # before the incident edge
+        for t in (-120e-12, -80e-12, -40e-12):
+            self.assertAlmostEqual(self.z_at(c, t), 50.0, delta=0.5)
+        self.assertAlmostEqual(self.z_at(c, 100e-12), 40.0, delta=1.0)  # the port's profile, as before
+        self.assertAlmostEqual(self.z_at(c, 300e-12), 70.0, delta=2.5)
+        # no lead: the profile does not move
+        c0 = self.curve("A_SoC", lead_ps=0)
+        self.assertAlmostEqual(self.z_at(c0, 100e-12), 40.0, delta=1.0)
+        self.assertAlmostEqual(self.z_at(c0, 300e-12), 70.0, delta=2.5)
 
     def test_other_ports_open_and_term_loads(self):
         c = self.curve("B_SoC", others="open")
@@ -159,11 +173,20 @@ class Spice(unittest.TestCase):
         # the shorted termination port goes to ground in the S element
         self.assertRegex(text, re.compile(r"^S1 c1_1 c1_2 c1_3 0 mname=chan$", re.M))
         self.assertIn("Rt1_2 c1_2 0 50", text)  # other signal port at Z0
-        self.assertIn("Rsrc1 src1 c1_1 50", text)
+        self.assertIn("Rsrc1 src1 in1 50", text)
+        self.assertIn("Tlead1 in1 0 c1_1 0 Z0=50 TD=1e-10", text)
+        self.assertIn("Etdr1 tdr1 0 in1 0 1", text)
         self.assertIn(".print tran v(tdr1) v(tdr2) v(tdr3)", text)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "ch", "ch.s4p")))
         again = tdr.deck_from_file(deck.path)
         self.assertEqual(again.probes, deck.probes)
+        self.assertAlmostEqual(again.shift, tdr.edge_time(self.st), delta=1e-15)
+        self.assertAlmostEqual(again.stop, tdr.run_end(self.st), delta=1e-15)
+        # without a lead-in the source drives the port directly
+        self.st.lead_ps = 0
+        (deck,) = tdr.write_decks(self.p, self.nets, self.st, ["ch"], log=lambda *_: None)
+        self.assertIn("Rsrc1 src1 c1_1 50", deck.text)
+        self.assertNotIn("Tlead", deck.text)
         self.assertEqual(again.model, "ch")
 
     def _copy(self, text, k):
