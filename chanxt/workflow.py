@@ -291,7 +291,8 @@ def terminated(project: Project, alias: str, network: Network) -> Tuple[Network,
     g = np.stack(gam, axis=1) if gam else np.zeros((network.npoints, 0), dtype=complex)
     s = reduce_complex(network.s, keep, loaded, g)
     out = Network(freq=network.freq.copy(), s=s, z0=network.z0[keep].copy(),
-                  port_names=[network.port_names[i] for i in keep], path="", names_from_file=True)
+                  port_names=[network.port_names[i] for i in keep], path="", names_from_file=True,
+                  data_format=network.data_format, freq_unit=network.freq_unit)
     if out.uniform_z0() is None:  # one reference for the file
         out = renormalize(out, float(out.z0[0]))
     return out, {"kept": [network.port_names[i] for i in keep], "loads": loads}

@@ -776,7 +776,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
         n_load = len(info["loads"])
         msg = (f"{spec.alias}: {net.nports} -> {out.nports} ports, {n_load} termination port(s) "
-               f"loaded and removed; saved {path}")
+               f"loaded and removed; saved {path} ({out.data_format}, {out.freq_unit} - as the original)")
         # read the file back and analyse both: every curve should agree
         self._busy(True)
         try:
@@ -827,7 +827,7 @@ class MainWindow(QtWidgets.QMainWindow):
         spec.path = os.path.abspath(path)
         net.path = spec.path
         self._show_model_info()
-        self._status(f"saved {path}")
+        self._status(f"saved {path} ({net.data_format}, {net.freq_unit} - as {spec.parts[0]})")
 
     def _fill_model_list(self) -> None:
         cur = self.list_models.currentRow()

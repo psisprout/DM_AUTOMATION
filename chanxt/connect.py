@@ -67,7 +67,8 @@ def resample(net: Network, freq: np.ndarray) -> Network:
             p = np.interp(freq, net.freq, ph[:, i, j])
             out[:, i, j] = m * np.exp(1j * p)
     return Network(freq=np.array(freq), s=out, z0=net.z0.copy(), port_names=list(net.port_names),
-                   path=net.path, names_from_file=net.names_from_file)
+                   path=net.path, names_from_file=net.names_from_file,
+                   data_format=net.data_format, freq_unit=net.freq_unit)
 
 
 def renormalize(net: Network, z0: float) -> Network:
@@ -77,7 +78,8 @@ def renormalize(net: Network, z0: float) -> Network:
         return net
     s = z_to_s(s_to_z(net.s, net.z0), target)
     return Network(freq=net.freq, s=s, z0=target, port_names=list(net.port_names),
-                   path=net.path, names_from_file=net.names_from_file)
+                   path=net.path, names_from_file=net.names_from_file,
+                   data_format=net.data_format, freq_unit=net.freq_unit)
 
 
 def join(nets: Sequence[Network], aliases: Sequence[str], connections: Sequence[Connection],
@@ -164,7 +166,8 @@ def join(nets: Sequence[Network], aliases: Sequence[str], connections: Sequence[
         else:
             out_names.append(nm)
     joined = Network(freq=np.array(freq), s=s_new, z0=np.full(len(k_idx), z_ref),
-                     port_names=out_names, path="", names_from_file=True)
+                     port_names=out_names, path="", names_from_file=True,
+                     data_format=nets[0].data_format, freq_unit=nets[0].freq_unit)
     return joined, report
 
 

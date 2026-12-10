@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chanxt.analysis import Analysis  # noqa: E402
 from chanxt.connect import auto_pairs, join, match_pairs, net_keys, renormalize, resample  # noqa: E402
 from chanxt.project import Project  # noqa: E402
-from chanxt.touchstone import Network, s_to_z, write_touchstone, y_to_s, z_to_s  # noqa: E402
+from chanxt.touchstone import Network, read_touchstone, s_to_z, write_touchstone, y_to_s, z_to_s  # noqa: E402
 from chanxt.workflow import add_combined, add_model, load_networks, users_of  # noqa: E402
 from tests import make_fixtures as fx  # noqa: E402
 
@@ -432,3 +432,42 @@ class Nested(unittest.TestCase):
                                links=[["ch", f"{x}_top", "dram", f"{x}_pad"] for x in ("DQ0", "DQ1")])
         self.assertEqual([b.title for b in pv.boxes], ["pkg", "brd", "dram"])
         self.assertEqual(pv.counts["connections"], 5)
+
+
+class SaveFormat(unittest.TestCase):
+    """A saved file follows the original's number format and frequency unit."""
+
+    def option_line(self, path):
+        with open(path) as fh:
+            return next(line.strip() for line in fh if line.startswith("#"))
+
+    def test_terminated_and_joined_follow_the_source(self):
+        f = np.linspace(1e8, 1e10, 21)
+        names = ["DQ0_SoC", "DQ1_SoC", "DQ0_DRAM", "DQ1_DRAM", "VSS_SoC"]
+        base = net_from_y(f, rc_y(f, 5, 4), names)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = {}
+            for fmt, unit in (("MA", "GHZ"), ("DB", "MHZ"), ("RI", "HZ")):
+                src = os.path.join(tmp, f"src_{fmt}.s5p")
+                write_touchstone(base, src, fmt=fmt, freq_unit=unit)
+                net = read_touchstone(src)
+                self.assertEqual((net.data_format, net.freq_unit), (fmt, unit))
+                p = Project()
+                add_model(p, net, "m")
+                from chanxt.workflow import terminated
+
+                red, _ = terminated(p, "m", net)  # VSS_SoC shorted and removed
+                path = os.path.join(tmp, f"term_{fmt}.s4p")
+                write_touchstone(red, path)
+                self.assertEqual(self.option_line(path), f"# {unit} S {fmt} R 50")
+                back = read_touchstone(path)
+                np.testing.assert_allclose(back.freq, red.freq, rtol=1e-11)
+                np.testing.assert_allclose(back.s, red.s, atol=1e-9)
+                out[fmt] = net
+            # a joined model takes the first part's format
+            joined, _ = join([out["DB"], out["MA"]], ["a", "b"], [(0, 2, 1, 0)])
+            self.assertEqual((joined.data_format, joined.freq_unit), ("DB", "MHZ"))
+            # asked for explicitly, another format still works
+            path = os.path.join(tmp, "x.s5p")
+            write_touchstone(out["MA"], path, fmt="RI", freq_unit="HZ")
+            self.assertEqual(self.option_line(path), "# HZ S RI R 50")

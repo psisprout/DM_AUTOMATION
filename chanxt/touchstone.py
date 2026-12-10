@@ -15,6 +15,8 @@ import re
 import warnings
 from dataclasses import dataclass, field
 
+from typing import Optional
+
 import numpy as np
 
 _FREQ_UNITS = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9, "THZ": 1e12}
@@ -47,6 +49,9 @@ class Network:
     source_param: str = "S"
     names_from_file: bool = False
     comments: list[str] = field(default_factory=list)
+    #: how the file it came from wrote its numbers: saving follows them
+    data_format: str = "RI"  # "RI", "MA" or "DB"
+    freq_unit: str = "HZ"  # "HZ", "KHZ", "MHZ", "GHZ", "THZ"
 
     @property
     def nports(self) -> int:
@@ -260,6 +265,8 @@ def read_touchstone(path: str) -> Network:
         version=version,
         source_param=param,
         names_from_file=from_file,
+        data_format=fmt,
+        freq_unit=freq_unit,
         comments=comments,
     )
 
@@ -362,8 +369,20 @@ def y_to_s(y: np.ndarray, z0: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------
 
 
-def write_touchstone(net: Network, path: str, fmt: str = "RI", names: bool = True) -> str:
-    """Write ``net`` as a Touchstone v1.0 file.  Returns the path written."""
+def write_touchstone(net: Network, path: str, fmt: Optional[str] = None, names: bool = True,
+                     freq_unit: Optional[str] = None) -> str:
+    """Write ``net`` as a Touchstone v1.0 file.  Returns the path written.
+
+    ``fmt`` (RI / MA / DB) and ``freq_unit`` default to the ones of the file
+    the network was read from (RI and HZ for a network made here).
+    """
+    fmt = (fmt or net.data_format or "RI").upper()
+    unit = (freq_unit or net.freq_unit or "HZ").upper()
+    if fmt not in ("RI", "MA", "DB"):
+        raise TouchstoneError(f"unknown data format {fmt!r}")
+    if unit not in _FREQ_UNITS:
+        raise TouchstoneError(f"unknown frequency unit {unit!r}")
+    scale = _FREQ_UNITS[unit]
     n = net.nports
     z = net.uniform_z0()
     if z is None:
@@ -371,16 +390,17 @@ def write_touchstone(net: Network, path: str, fmt: str = "RI", names: bool = Tru
     lines = ["! Written by chanxt"]
     if names:
         lines += [f"! Port[{i + 1}] = {nm}" for i, nm in enumerate(net.port_names)]
-    lines.append(f"# HZ S {fmt} R {z:g}")
-    for k, f in enumerate(net.freq):
+    lines.append(f"# {unit} S {fmt} R {z:g}")
+    for k, f_hz in enumerate(net.freq):
+        f = f_hz / scale
         m = net.s[k].T if n == 2 else net.s[k]  # v1 2-port order is S11 S21 S12 S22
         cells = [_fmt_cell(c, fmt) for c in m.reshape(-1)]
         if n <= 2:
-            lines.append(f"{f:.10g} " + " ".join(cells))
+            lines.append(f"{f:.12g} " + " ".join(cells))
             continue
         for row in range(n):
             chunk = cells[row * n : (row + 1) * n]
-            prefix = f"{f:.10g} " if row == 0 else " "
+            prefix = f"{f:.12g} " if row == 0 else " "
             for j in range(0, len(chunk), 4):
                 lines.append((prefix if j == 0 else " ") + " ".join(chunk[j : j + 4]))
     with open(path, "w") as fh:
