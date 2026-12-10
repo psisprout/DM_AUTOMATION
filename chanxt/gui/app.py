@@ -3153,6 +3153,12 @@ class TdrPanel(QtWidgets.QWidget):
         self.main = main
         self.curves: Dict[tuple, object] = {}  # (model, port, engine) -> TdrCurve
         self._procs: List[object] = []
+        self._exited: set = set()  # decks whose launcher has exited
+        self._cache: dict = {}  # output file -> parsed (only re-read when it changes)
+        self._changed: Dict[str, tuple] = {}  # deck -> (output signature, when it last changed)
+        self._job = None  # the background read in flight
+        self._pool = None
+        self._out_shown = 0.0
         self._queue: List[object] = []
         self._pending: List[tuple] = []  # (deck, launched at)
         self._started = 0.0
@@ -3286,6 +3292,7 @@ class TdrPanel(QtWidgets.QWidget):
         right.addWidget(self.table, 2)
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(2000)  # a chatty launcher must not slow the window
         self.log.setMaximumHeight(130)
         right.addWidget(self.log)
         lay.addLayout(right, 1)
@@ -3441,6 +3448,7 @@ class TdrPanel(QtWidgets.QWidget):
             return
         self._queue = list(decks)
         self._pending = []
+        self._exited, self._changed, self._job = set(), {}, None
         self._started = __import__("time").time()
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -3480,38 +3488,114 @@ class TdrPanel(QtWidgets.QWidget):
         proc = QtCore.QProcess(self)
         proc.setWorkingDirectory(folder)
         proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
-        proc.readyReadStandardOutput.connect(
-            lambda p=proc: self._log(bytes(p.readAllStandardOutput()).decode(errors="replace").rstrip()))
-        proc.finished.connect(lambda *_a, d=deck: (self._log(f"launcher exited: {d.path}"),
-                                                    self._launch_next()))
-        proc.errorOccurred.connect(lambda err, d=deck: self._log(f"cannot start {argv[0]!r} for {d.path}"))
+        out_path = os.path.join(folder, self.tdr.LAUNCHER_LOG)
+        proc.readyReadStandardOutput.connect(lambda p=proc, o=out_path: self._launcher_output(p, o))
+        proc.finished.connect(lambda *_a, d=deck: self._launcher_done(d, "exited"))
+        proc.errorOccurred.connect(
+            lambda err, d=deck: self._launcher_done(d, f"could not run {argv[0]!r}")
+            if err == QtCore.QProcess.FailedToStart else None)
         self._procs.append(proc)
         self._log(f"$ {text}   (in {folder})")
         proc.start(argv[0], argv[1:])
 
-    def _poll(self) -> None:
+    def _launcher_output(self, proc, out_path: str) -> None:
+        """Keep the launcher's whole output in a file; show only its latest line."""
         import time
 
+        data = bytes(proc.readAllStandardOutput())
+        try:
+            with open(out_path, "ab") as fh:
+                fh.write(data)
+        except OSError:
+            pass
+        now = time.time()
+        if now - self._out_shown > 0.5:
+            last = data.decode(errors="replace").strip().splitlines()
+            if last:
+                self._log("launcher: " + last[-1][:200])
+            self._out_shown = now
+
+    def _launcher_done(self, deck, how: str) -> None:
+        if deck.path in self._exited:
+            return
+        self._exited.add(deck.path)
+        self._log(f"launcher {how}: {deck.path}")
+        self._launch_next()
+
+    #: an output that stops changing this long after the launcher exited, with
+    #: no result in it, ends the wait for that deck
+    STALL_S = 120.0
+
+    def _poll(self) -> None:
+        """Every 2 s: read the decks' outputs in the background, never in the window's thread."""
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self._job is not None:
+            if not self._job.done():
+                return  # still reading: do not stack reads up
+            try:
+                results = self._job.result()
+            except Exception as exc:  # report and keep waiting
+                self._log(f"reading the results failed: {exc}")
+                results = []
+            self._job = None
+            self._take(results)
         st = self.settings()
-        still = []
-        for deck, since in self._pending:
-            curves, files, done = self.tdr.read_deck_results(deck, st, since)
-            if done:
-                self._add(curves)
-                missing = len(deck.probes) - len(curves)
-                self._log(f"{deck.path}: {len(curves)} curve(s) from "
-                          f"{', '.join(os.path.basename(f) for f in files) or 'no listing'}"
-                          + (f" - {missing} probe(s) missing, check the listing" if missing else ""))
-            else:
-                still.append((deck, since))
-        self._pending = still
         if not self._pending and not self._queue:
             self._finish("all decks done")
-        elif st.timeout_min and time.time() - self._started > st.timeout_min * 60:
+            return
+        if st.timeout_min and time.time() - self._started > st.timeout_min * 60:
             self._finish("gave up waiting")
+            return
+        if self._pending:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=1)
+            jobs = list(self._pending)
+            cache = self._cache
+            tdr = self.tdr
+            self._job = self._pool.submit(
+                lambda: [(d, since, tdr.read_deck_status(d, st, since, cache)) for d, since in jobs])
+
+    def _take(self, results) -> None:
+        import time
+
+        now = time.time()
+        done_paths = set()
+        for deck, since, status in results:
+            if status.done:
+                self._add(status.curves)
+                missing = len(deck.probes) - len(status.curves)
+                self._log(f"{deck.path}: {len(status.curves)} curve(s) from "
+                          f"{', '.join(os.path.basename(f) for f in status.files) or 'no listing'}"
+                          + (f" - {missing} probe(s) missing: {self._seen_text(status)}" if missing else ""))
+                done_paths.add(deck.path)
+                continue
+            sig, when = self._changed.get(deck.path, (None, now))
+            if status.signature != sig:
+                self._changed[deck.path] = (status.signature, now)
+                continue
+            if status.seen and deck.path in self._exited and now - when > self.STALL_S:
+                self._add(status.curves)
+                self._log(f"{deck.path}: the run looks finished (nothing changed for "
+                          f"{int(now - when)} s) but only {len(status.curves)} of "
+                          f"{len(deck.probes)} curve(s) were found. {self._seen_text(status)}. "
+                          f"Send the end of the listing (and a few lines around a .print table) "
+                          f"so the reader can be fixed; 'Read results in work dir' reads it again.")
+                done_paths.add(deck.path)
+        self._pending = [(d, s) for d, s in self._pending if d.path not in done_paths]
+
+    @staticmethod
+    def _seen_text(status) -> str:
+        if not status.seen:
+            return "no output file yet"
+        return "outputs: " + ", ".join(
+            f"{name} ({size / 1e6:.1f} MB, {tables} table(s), {'finish line' if done else 'no finish line'})"
+            for name, size, tables, done in status.seen)
 
     def _finish(self, why: str) -> None:
         self._timer.stop()
+        self._job = None  # a read still in flight is dropped
         for deck, _ in self._pending:
             self._log(f"no result yet for {deck.path} - 'Read results in work dir' reads it later")
         self._pending, self._queue = [], []

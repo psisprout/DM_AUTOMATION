@@ -39,6 +39,8 @@ DEFAULT_COMMAND = "primesim_sub -spice -cpu {cpu} -i {deck}"
 DEFAULT_OPTIONS = ".option probe post=1"
 #: files a run may print its .print table into
 OUTPUT_EXT = (".lis", ".print", ".out", ".log", ".csv", ".txt")
+#: where the GUI keeps the launcher's console output (never read as a result)
+LAUNCHER_LOG = "chanxt_launcher.log"
 
 
 @dataclass
@@ -361,63 +363,61 @@ def _probe_name(tok: str) -> str:
     return m.group(1) if m else t
 
 
-def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
-    """Columns of every ``.print`` table in a listing: name -> (time, values).
+_SUFFIX_RX = re.compile(r"(?<=[0-9.])(meg|[tgxkmunpfa])(?![a-z0-9])", re.I)
+_SUFFIX_EXP = {"t": "e12", "g": "e9", "x": "e6", "meg": "e6", "k": "e3", "m": "e-3",
+               "u": "e-6", "n": "e-9", "p": "e-12", "f": "e-15", "a": "e-18"}
+_DONE_RX = re.compile(r"job concluded|job aborted|simulation (completed|finished|ended|terminated)"
+                      r"|(run|analysis) (completed|finished)|primesim.*(completed|finished|exit)",
+                      re.I)
 
-    HSPICE-style listings put each table between a line ``x`` and a line
-    ``y``: header lines (``time  voltage ...`` and the node names), then one
-    row per time point with SPICE suffixes (``499.9m``).  A plain CSV / space
-    separated file with a header row (``time,v(tdr1),...``) is read too.
-    """
-    out: Dict[str, Tuple[List[float], List[float]]] = {}
-    lines = text.splitlines()
-    blocks: List[List[str]] = []
-    cur: Optional[List[str]] = None
+
+def _numeric_line(toks: List[str]) -> bool:
+    return bool(toks) and spice_number(toks[0]) is not None and spice_number(toks[-1]) is not None
+
+
+def _parse_block(lines: List[str], out: Dict[str, Tuple[list, list]]) -> None:
+    """One table: header lines, then rows of numbers (converted in one go)."""
+    header: List[str] = []
+    rows: List[str] = []
+    width = 0
     for line in lines:
-        s = line.strip()
-        if s == "x":
-            cur = []
+        toks = [t for t in re.split(r"[,\s;]+", line.strip()) if t]
+        if not toks:
             continue
-        if s == "y" and cur is not None:
-            blocks.append(cur)
-            cur = None
-            continue
-        if cur is not None:
-            cur.append(line)
-    if not blocks:  # CSV / plain table
-        blocks = [lines]
-    for blk in blocks:
-        header: List[str] = []
-        rows: List[List[float]] = []
-        for line in blk:
-            toks = [t for t in re.split(r"[,\s;]+", line.strip()) if t]
-            if not toks:
-                continue
-            vals = [spice_number(t) for t in toks]
-            if all(v is not None for v in vals):
-                rows.append(vals)  # type: ignore[arg-type]
-            elif not rows:
-                # keep the last header line that names the columns
-                if any(_probe_name(t) not in ("time", "voltage", "current") for t in toks) \
-                        or not header:
-                    header = toks
-        if not rows:
-            continue
-        width = max(len(r) for r in rows)
-        rows = [r for r in rows if len(r) == width]
-        arr = np.array(rows, dtype=float)
-        names = [_probe_name(t) for t in header]
-        if names and names[0] != "time" and len(names) == width - 1:
-            names = ["time"] + names
-        if len(names) != width:
-            names = ["time"] + [f"col{i}" for i in range(1, width)]
-        for c in range(1, width):
-            tl, vl = out.setdefault(names[c], ([], []))
-            tl.extend(arr[:, 0].tolist())
-            vl.extend(arr[:, c].tolist())
+        if _numeric_line(toks):
+            if not width:
+                width = len(toks)
+            if len(toks) == width:
+                rows.append(" ".join(toks))
+        elif not rows:
+            # keep the last header line that names the columns
+            if any(_probe_name(t) not in ("time", "voltage", "current") for t in toks) or not header:
+                header = toks
+    if not rows:
+        return
+    text = _SUFFIX_RX.sub(lambda m: _SUFFIX_EXP[m.group(1).lower()], " ".join(rows))
+    try:
+        arr = np.array(text.split(), dtype=float).reshape(len(rows), width)
+    except ValueError:  # a stray token: fall back to one value at a time
+        vals = [[spice_number(t) for t in r.split()] for r in rows]
+        arr = np.array([v for v in vals if all(x is not None for x in v)], dtype=float)
+        if arr.size == 0:
+            return
+    names = [_probe_name(t) for t in header]
+    if names and names[0] != "time" and len(names) == width - 1:
+        names = ["time"] + names
+    if len(names) != width:
+        names = ["time"] + [f"col{i}" for i in range(1, width)]
+    for c in range(1, width):
+        tl, vl = out.setdefault(names[c], ([], []))
+        tl.append(arr[:, 0])
+        vl.append(arr[:, c])
+
+
+def _finish_columns(out: Dict[str, Tuple[list, list]]) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     res = {}
     for k, (t, v) in out.items():
-        ta, va = np.array(t), np.array(v)
+        ta, va = np.concatenate(t), np.concatenate(v)
         order = np.argsort(ta, kind="stable")
         ta, va = ta[order], va[order]
         keep = np.concatenate(([True], np.diff(ta) > 0))
@@ -425,9 +425,71 @@ def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     return res
 
 
+@dataclass
+class Scan:
+    """What one output file holds."""
+
+    cols: Dict[str, Tuple[np.ndarray, np.ndarray]]
+    done: bool  # a "run finished" line was seen
+    tables: int  # .print tables found
+
+
+def scan_lines(lines: Iterable[str], plain_table: bool = False, look_for_end: bool = True) -> Scan:
+    """Read a listing line by line, keeping only the ``x`` ... ``y`` tables.
+
+    HSPICE-style listings put each ``.print`` table between a line ``x`` and
+    a line ``y``: header lines (``time  voltage ...`` and the node names),
+    then one row per time point with SPICE suffixes (``499.9m``).  With
+    ``plain_table`` (a .csv / .txt), a file without such tables is read as
+    one table with a header row (``time,v(tdr1),...``).
+    """
+    out: Dict[str, Tuple[list, list]] = {}
+    done, tables = False, 0
+    cur: Optional[List[str]] = None
+    keep_all: Optional[List[str]] = [] if plain_table else None
+    for line in lines:
+        if len(line) < 8:  # only a short line can be the x / y of a table
+            s = line.strip()
+            if s == "x":
+                cur = []
+                continue
+            if s == "y" and cur is not None:
+                _parse_block(cur, out)
+                tables += 1
+                cur = None
+                continue
+        if cur is not None:
+            cur.append(line)
+        elif look_for_end and not done and _DONE_RX.search(line):
+            done = True
+        if keep_all is not None:
+            keep_all.append(line)
+    if not tables and keep_all:
+        _parse_block(keep_all, out)
+    return Scan(_finish_columns(out), done, tables)
+
+
+def parse_print_tables(text: str) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Columns of every ``.print`` table in ``text`` (or of a plain table): name -> (time, values)."""
+    return scan_lines(text.splitlines(), plain_table=True).cols
+
+
+def scan_file(path: str) -> Scan:
+    """Tables from the whole file; the "finished" line from its last 256 kB."""
+    plain = path.lower().endswith((".csv", ".txt"))
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        scan = scan_lines(fh, plain_table=plain, look_for_end=False)
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - 262144))
+        tail = fh.read().decode("utf-8", errors="replace")
+    scan.done = bool(_DONE_RX.search(tail))
+    return scan
+
+
 def listing_done(text: str) -> bool:
-    low = text.lower()
-    return "job concluded" in low or "job aborted" in low or "simulation completed" in low
+    return bool(_DONE_RX.search(text))
 
 
 def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
@@ -438,7 +500,7 @@ def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
         return out
     for name in names:
         full = os.path.join(folder, name)
-        if not os.path.isfile(full) or not name.lower().endswith(OUTPUT_EXT):
+        if not os.path.isfile(full) or not name.lower().endswith(OUTPUT_EXT) or name == LAUNCHER_LOG:
             continue
         try:
             if os.path.getmtime(full) < since - 1.0:
@@ -449,25 +511,57 @@ def candidate_outputs(folder: str, since: float = 0.0) -> List[str]:
     return sorted(out, key=lambda p: (not p.lower().endswith(".lis"), p))
 
 
+@dataclass
+class DeckStatus:
+    curves: List[TdrCurve]
+    files: List[str]  # files the curves came from
+    done: bool  # every probe found, or the run says it finished
+    seen: List[Tuple[str, int, int, bool]]  # (file, bytes, tables, finished line) of every output
+    signature: tuple  # changes whenever an output file changes
+
+
 def read_deck_results(deck: Deck, settings: TdrSettings, since: float = 0.0,
-                      ) -> Tuple[List[TdrCurve], List[str], bool]:
-    """Curves found next to ``deck``; also the files read and whether the run is over."""
+                      cache: Optional[dict] = None):
+    """Curves found next to ``deck``.
+
+    Returns ``(curves, files, done)``; with ``cache`` (a dict kept between
+    calls) a file is parsed again only when its size or time changed, and
+    ``read_deck_status`` gives the full :class:`DeckStatus`.
+    """
+    st = read_deck_status(deck, settings, since, cache)
+    return st.curves, st.files, st.done
+
+
+def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
+                     cache: Optional[dict] = None) -> DeckStatus:
     folder = os.path.dirname(deck.path)
     curves: Dict[str, TdrCurve] = {}
-    files, done = [], False
+    files, seen, sig = [], [], []
+    done = False
     shift = edge_time(settings)
+    cache = {} if cache is None else cache
     for path in candidate_outputs(folder, since):
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+            stt = os.stat(path)
         except OSError:
             continue
-        done = done or listing_done(text)
-        cols = parse_print_tables(text)
+        key = (stt.st_size, stt.st_mtime)
+        sig.append((path,) + key)
+        hit_cache = cache.get(path)
+        if hit_cache is not None and hit_cache[0] == key:
+            scan = hit_cache[1]
+        else:
+            try:
+                scan = scan_file(path)
+            except OSError:
+                continue
+            cache[path] = (key, scan)
+        seen.append((os.path.basename(path), stt.st_size, scan.tables, scan.done))
+        done = done or scan.done
         hit = False
         for probe, port in deck.probes.items():
-            if probe in cols and port not in curves:
-                t, v = cols[probe]
+            if probe in scan.cols and port not in curves:
+                t, v = scan.cols[probe]
                 curves[port] = TdrCurve(deck.model, port, t - shift, v, deck.z0, "spice")
                 hit = True
         if hit:
@@ -475,7 +569,8 @@ def read_deck_results(deck: Deck, settings: TdrSettings, since: float = 0.0,
     if len(curves) == len(deck.probes):
         done = True
     order = list(deck.probes.values())
-    return sorted(curves.values(), key=lambda c: order.index(c.port)), files, done
+    return DeckStatus(sorted(curves.values(), key=lambda c: order.index(c.port)), files, done,
+                      seen, tuple(sig))
 
 
 def load_deck_dir(work_dir: str) -> List[str]:

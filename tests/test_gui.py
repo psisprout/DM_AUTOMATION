@@ -631,6 +631,93 @@ class GuiTests(unittest.TestCase):
         tp.load_results()
         self.assertEqual(tp.table.rowCount(), 2)
 
+    def _run_and_watch(self, tp, seconds):
+        """Run the TDR panel's SPICE path; return the longest the window went without
+        processing events (its responsiveness) and whether it finished."""
+        import time
+
+        gaps, last = [0.0], [time.time()]
+
+        def beat():
+            now = time.time()
+            gaps.append(now - last[0])
+            last[0] = now
+
+        hb = QtCore.QTimer()
+        hb.setInterval(50)
+        hb.timeout.connect(beat)
+        hb.start()
+        tp.run()
+        t0 = time.time()
+        while tp._timer.isActive() and time.time() - t0 < seconds:
+            self.app.processEvents()
+            time.sleep(0.01)
+        hb.stop()
+        return max(gaps), not tp._timer.isActive()
+
+    def _tdr_ready(self, script):
+        from chanxt.touchstone import write_touchstone
+        from tests.test_tdr import two_lines
+
+        path = os.path.join(self.tmp.name, "lines.s4p")
+        write_touchstone(two_lines(), path)
+        w = self.w
+        w.add_model_files([path])
+        tp = w.tdr_panel
+        self._pick(tp.pick, "_SoC")
+        tp._drive(True)
+        fake = os.path.join(self.tmp.name, "sim.py")
+        with open(fake, "w") as fh:
+            fh.write(script)
+        set_combo(tp.combo_engine, "spice")
+        tp.edit_dir.setText(os.path.join(self.tmp.name, "run"))
+        tp.edit_cmd.setText(f"{sys.executable} {fake} {{deck}}")
+        return tp
+
+    def test_tdr_window_stays_responsive_when_the_listing_is_not_understood(self):
+        tp = self._tdr_ready(BIG_UNREADABLE_SIM)
+        tp.STALL_S = 3.0
+        worst, finished = self._run_and_watch(tp, 40)
+        self.assertTrue(finished, "the wait never ended")
+        self.assertLess(worst, 1.0, f"the window froze for {worst:.1f} s")
+        log = tp.log.toPlainText()
+        self.assertIn("the run looks finished", log)
+        self.assertIn("tdr.lis", log)
+        self.assertIn("0 table(s)", log)
+
+    def test_tdr_chatty_launcher(self):
+        tp = self._tdr_ready(CHATTY_SIM)
+        worst, finished = self._run_and_watch(tp, 40)
+        self.assertTrue(finished)
+        self.assertLess(worst, 1.0, f"the window froze for {worst:.1f} s")
+        self.assertEqual(len(tp.curves), 2)
+        out = os.path.join(self.tmp.name, "run", "lines", "tdr", "chanxt_launcher.log")
+        self.assertGreater(os.path.getsize(out), 10_000_000)  # the full output is kept
+
+
+# a run that finishes but writes a big listing this reader does not understand
+BIG_UNREADABLE_SIM = """import os, sys
+base = os.path.splitext(sys.argv[1])[0]
+with open(base + ".lis", "w") as fh:
+    for i in range(600000):
+        fh.write("  step %d  time= %.6e  dt= 1.000e-12  iter= 3  newton converged\\n" % (i, i * 1e-12))
+    fh.write("  bye\\n")
+"""
+
+# a launcher that floods its console, then leaves a proper listing
+CHATTY_SIM = """import os, re, sys
+deck = open(sys.argv[1]).read()
+for i in range(200000):
+    sys.stdout.write("chatter line %d ......................................................................\\n" % i)
+sys.stdout.flush()
+probes = re.findall(r"v\\((tdr\\d+)\\)", deck)
+rows = ["x", "", "  time  " + "  ".join("voltage" for _ in probes), "        " + "  ".join(probes)]
+for i in range(200):
+    rows.append("  %.3fp " % (i * 10.0) + " ".join("500.0000m" for _ in probes))
+rows += ["y", "  ***** job concluded"]
+open(os.path.splitext(sys.argv[1])[0] + ".lis", "w").write("\\n".join(rows) + "\\n")
+"""
+
 
 FAKE_SIM = """import os, re, sys
 deck = open(sys.argv[1]).read()
