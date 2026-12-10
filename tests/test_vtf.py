@@ -234,3 +234,40 @@ class Terminated(unittest.TestCase):
         p.set_port_role("DQ6_SoC", ROLE_TERM, "ch")
         out2, _ = terminated(p, "ch", net)
         self.assertNotIn("DQ6_SoC", out2.port_names)
+
+
+class TerminatedMatchesAnalysis(unittest.TestCase):
+    """Analysing the saved, terminated file gives the original's curves."""
+
+    def test_every_curve_agrees(self):
+        import tempfile
+
+        from chanxt.touchstone import read_touchstone, write_touchstone
+        from chanxt.workflow import check_terminated, terminated
+
+        net, _ = fx.channel()
+        p = Project()
+        add_model(p, net, "ch")
+        fx.lp5_scenarios(p, "SoC", "DRAM", gbps=8.0)
+        w = p.scenario("WRITE")
+        w.vtf = True
+        w.vtf_rx = TermRule(type="rc_parallel", r=60.0, c=0.5e-12)
+        w.set_vtf_net("CA0", "tx", TermRule(type="r", r=48.0))
+        p.set_port_role("DQ7_SoC", ROLE_TERM, "ch")   # this model only
+        p.set_port_role("DQ7_DRAM", ROLE_TERM, "ch")
+        p.set_port_load("DQ7_SoC", TermRule(type="r", r=30.0), "ch")
+        out, _ = terminated(p, "ch", net)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, f"ch_term.s{out.nports}p")
+            write_touchstone(out, path)
+            back = read_touchstone(path)
+        chk = check_terminated(p, "ch", net, back)
+        self.assertGreater(chk.curves, 500)
+        self.assertEqual(chk.missing, [])
+        self.assertLess(chk.max_db, 1e-3, chk.text())
+        # and the check notices a wrong file: drop one load and the curves move
+        p2 = Project.from_dict(p.to_dict())
+        p2.set_port_load("NC1_DRAM", TermRule(type="short"))
+        wrong, _ = terminated(p2, "ch", net)
+        bad = check_terminated(p, "ch", net, wrong)
+        self.assertGreater(bad.max_db, 0.01, bad.text())

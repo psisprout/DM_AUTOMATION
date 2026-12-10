@@ -749,7 +749,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_save_terminated(self, alias: Optional[str] = None, path: Optional[str] = None,
                            ask_add: bool = True) -> Optional[str]:
         """Write ``alias`` with its termination ports loaded and removed."""
-        from ..workflow import terminated
+        from ..workflow import check_terminated, terminated
 
         spec = self._current_model() if alias is None else next(
             (m for m in self.project.models if m.alias == alias), None)
@@ -777,7 +777,21 @@ class MainWindow(QtWidgets.QMainWindow):
         n_load = len(info["loads"])
         msg = (f"{spec.alias}: {net.nports} -> {out.nports} ports, {n_load} termination port(s) "
                f"loaded and removed; saved {path}")
-        self._status(msg)
+        # read the file back and analyse both: every curve should agree
+        self._busy(True)
+        try:
+            chk = check_terminated(self.project, spec.alias, net, read_touchstone(path))
+            check = "Check (the original analysed with its terminations vs this file): " + chk.text()
+            ok = chk.max_db < 0.01 and not chk.missing
+        except Exception as exc:  # the save itself worked; say why the check did not
+            check, ok = f"Check could not run: {exc}", False
+        finally:
+            self._busy(False)
+        self.last_term_check = check
+        msg += "\n\n" + check
+        self._status(msg.replace("\n\n", "   ·   "))
+        if not ok:
+            self._warn("Save with terminations", msg)
         if ask_add and QtWidgets.QMessageBox.question(
                 self, "Saved", msg + "\n\nAdd it to the project as a model?") == QtWidgets.QMessageBox.Yes:
             self.add_model_files([path])

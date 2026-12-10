@@ -265,6 +265,8 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(net.nports, 41 - 3)  # VDDQ x2 and NC1 removed
         self.assertNotIn("VDDQ_SoC", net.port_names)
         self.assertIn("DQ0_SoC", net.port_names)
+        self.assertIn("largest difference", w.last_term_check)
+        self.assertEqual(self.warnings, [])  # the check passed
         # from tab 3 with a model chosen under Apply to
         set_combo(w.scope_combos[2], "lp5_revB")
         out2 = os.path.join(self.tmp.name, "revB_term.s38p")

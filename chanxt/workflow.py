@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -294,6 +295,70 @@ def terminated(project: Project, alias: str, network: Network) -> Tuple[Network,
     if out.uniform_z0() is None:  # one reference for the file
         out = renormalize(out, float(out.z0[0]))
     return out, {"kept": [network.port_names[i] for i in keep], "loads": loads}
+
+
+@dataclass
+class TermCheck:
+    curves: int  # compared
+    max_db: float  # largest |difference| in dB (curve values above the floor)
+    worst: str  # label of that curve
+    missing: List[str]  # curves the original has and the reduced model does not
+
+    def text(self) -> str:
+        if not self.curves:
+            return "nothing to compare (no scenario curves)"
+        out = (f"{self.curves} curve(s) compared: largest difference {self.max_db:.2e} dB"
+               + (f" ({self.worst})" if self.worst else ""))
+        if self.missing:
+            out += f"; {len(self.missing)} curve(s) missing, e.g. {self.missing[0]}"
+        return out
+
+
+def check_terminated(project: Project, alias: str, original: Network, reduced: Network,
+                     floor_db: float = -150.0) -> TermCheck:
+    """Analyse ``original`` (terminations applied while analysing) and ``reduced``
+    (a saved, terminated file read back) with the same scenarios and compare
+    every curve: IL, RL, XT, PSXT ... and VTF.  They should agree to the
+    precision of the file."""
+    import copy
+    import math
+
+    proj = copy.deepcopy(project)
+    proj.path = ""
+    spec = next(m for m in proj.models if m.alias == alias)
+    test = "~reduced~"
+    by_name = dict(zip(original.port_names, spec.ports))
+    red = ModelSpec(path="", alias=test, name_rule="custom",
+                    ports=[PortMap(by_name[n].net, by_name[n].loc) for n in reduced.port_names],
+                    port_names=list(reduced.port_names))
+    for m in proj.models:
+        m.analyse = m.alias == alias
+    proj.models.append(red)
+    # the model's own settings (and those it inherits) hold for the copy too
+    for name in reduced.port_names:
+        proj.set_port_role(name, proj.role_of_port(name, alias), test)
+        for sc in proj.scenarios:
+            proj.set_port_dir(sc, name, proj.dir_of(sc, name, alias), test)
+    a = Analysis(proj, {alias: original, test: reduced}).build()
+    worst, wkey, n, missing = 0.0, "", 0, []
+    have = set(a.keys(test))
+    for key in a.keys(alias):
+        if key not in have:
+            missing.append(a.label(key))
+            continue
+        x, y = a.curve(alias, key), a.curve(test, key)
+        if len(x) != len(y):
+            missing.append(a.label(key))
+            continue
+        mask = np.maximum(x, y) > floor_db
+        n += 1
+        if mask.any():
+            d = float(np.max(np.abs(x[mask] - y[mask])))
+            if d > worst or not wkey:
+                worst, wkey = d, a.label(key)
+    if math.isnan(worst):
+        worst = float("inf")
+    return TermCheck(n, worst, wkey, missing)
 
 
 def build(project: Project, networks: Dict[str, Network], log=print) -> Analysis:
