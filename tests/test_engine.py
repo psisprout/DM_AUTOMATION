@@ -629,6 +629,10 @@ class ExportTests(unittest.TestCase):
         self.assertIn('id="cleanview"', page)
         self.assertIn("body.cx-clean .bar", page)
         self.assertIn("@media print", page)
+        # cursors: per plot and for the selected plots, saved with the layout, CSV export
+        for bit in ('id="sel-cadd"', 'id="sel-cexp"', 'class="cx-cur"', "cursors: p.cursors.slice()",
+                    "plotly_relayout", "_cursors.csv"):
+            self.assertIn(bit, page)
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))
         self.assertEqual([x["alias"] for x in data["models"]], ["revA", "revB"])

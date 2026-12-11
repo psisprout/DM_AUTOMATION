@@ -92,16 +92,26 @@
   .cx-tr select { padding: 0 2px; font-size: 12px; }
   .cx-x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
   .cx-x:hover { color: #d33; }
+  .cx-cur .cx-cbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0; }
+  .cx-cur .cx-cbar input[type=number] { width: 80px; }
+  .cx-cur .cx-cbar button, .cx-cur .cx-cbar label { font-size: 12px; }
+  .cx-cur .cx-cbar button { padding: 0 6px; }
+  .cx-ctab { max-height: 240px; overflow: auto; }
+  .cx-ctab table { border-collapse: collapse; font-size: 12px; width: 100%; }
+  .cx-ctab th, .cx-ctab td { border-bottom: 1px solid var(--line); padding: 1px 6px; text-align: right; white-space: nowrap; }
+  .cx-ctab th:first-child, .cx-ctab td:first-child { text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .cx-ctab th input { width: 74px; font-size: 12px; padding: 0 3px; }
+  .cx-ctab .cx-sw { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
   /* clean view (for screenshots): the page title and the plots only */
   body.cx-clean .bar, body.cx-clean aside, body.cx-clean .meta, body.cx-clean .cx-head,
-  body.cx-clean details.cx-tl, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
+  body.cx-clean details.cx-tl, body.cx-clean details.cx-cur, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
   body.cx-clean .wrap { grid-template-columns: minmax(0, 1fr); }
   body.cx-clean .card, body.cx-clean .card.active { border-color: var(--line); }
   #cx-exit { position: fixed; top: 6px; right: 8px; z-index: 50; display: none; opacity: 0; transition: opacity .2s; }
   body.cx-clean #cx-exit { display: block; }
   body.cx-clean #cx-exit:hover, body.cx-clean #cx-exit.cx-flash { opacity: 1; }
   @media print {
-    .bar, aside, .cx-head, details.cx-tl, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
+    .bar, aside, .cx-head, details.cx-tl, details.cx-cur, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
     .wrap { grid-template-columns: minmax(0, 1fr); }
     .card { break-inside: avoid; }
   }
@@ -142,6 +152,10 @@
     <button id="sel-apply" class="primary" title="Set these axes on every selected plot (an empty box = automatic)">Apply axes</button>
     <button id="sel-clear" title="Remove every curve from the selected plots">Clear curves</button>
     <button id="sel-del" title="Delete the selected plots">Delete plots</button>
+    <span class="muted">Cursor X</span><input type="number" id="sel-cx" placeholder="x" step="any">
+    <button id="sel-cadd" title="Put a cursor at this X on every selected plot">Add cursor</button>
+    <button id="sel-cclr" title="Remove every cursor from the selected plots">Clear cursors</button>
+    <button id="sel-cexp" title="Download the curve values at the cursors of the selected plots (CSV)">Export cursors</button>
   </div>
 </div>
 <button id="cx-exit" title="Show the controls again (Esc or C)">Show controls</button>
@@ -216,7 +230,8 @@
   var uid = 0;
   function pane(title, items) {
     return { id: ++uid, title: title, items: (items || []).filter(function (id) { return id in BYID; })
-             .map(function (id) { return { id: id }; }), ymin: "", ymax: "", xmin: "", xmax: "", xlog: "" };
+             .map(function (id) { return { id: id }; }), ymin: "", ymax: "", xmin: "", xmax: "", xlog: "",
+             cursors: [] };
   }
   function initial() {
     return { panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
@@ -238,7 +253,7 @@
              side: S.side,
              panes: S.panes.map(function (p) {
                return { title: p.title, ymin: p.ymin, ymax: p.ymax, xmin: p.xmin, xmax: p.xmax,
-                        xlog: p.xlog, items: p.items.map(function (t) {
+                        xlog: p.xlog, cursors: p.cursors.slice(), items: p.items.map(function (t) {
                  var o = { id: t.id };
                  ["color", "width", "dash", "hidden"].forEach(function (k) { if (t[k] !== undefined) o[k] = t[k]; });
                  return o; }) };
@@ -251,6 +266,7 @@
       var p = pane(lp.title || "Plot");
       p.ymin = lp.ymin || ""; p.ymax = lp.ymax || "";
       p.xmin = lp.xmin || ""; p.xmax = lp.xmax || ""; p.xlog = lp.xlog || "";
+      p.cursors = (lp.cursors || []).map(Number).filter(isFinite);
       (lp.items || []).forEach(function (t) {
         if (t.id in BYID) { var o = { id: t.id }; ["color", "width", "dash", "hidden"].forEach(function (k) {
           if (t[k] !== undefined) o[k] = t[k]; }); p.items.push(o); }
@@ -441,7 +457,15 @@
       '<button class="cx-bshow">Show</button><button class="cx-bhide">Hide</button>' +
       '<button class="cx-breset" title="Back to the theme colour / width / solid">Reset</button>' +
       '<button class="cx-brm" title="Remove the ticked traces from this plot">Remove</button></div>' +
-      '<div class="cx-traces"></div></details>';
+      '<div class="cx-traces"></div></details>' +
+      '<details class="cx-cur"><summary></summary><div class="cx-cbar">' +
+      '<input type="number" class="cx-cx" placeholder="x" step="any" title="X of a new cursor">' +
+      '<button class="cx-cadd">Add</button>' +
+      '<label title="While ticked, a click on a curve puts a cursor at that point"><input type="checkbox" class="cx-cclick"> click on plot adds</label>' +
+      '<button class="cx-cclr" title="Remove every cursor">Clear</button>' +
+      '<button class="cx-cexp" title="Download the values at the cursors (CSV)">Export CSV</button>' +
+      '<span class="muted" style="font-size:11px">drag a cursor line to move it</span></div>' +
+      '<div class="cx-ctab"></div></details>';
     var q = function (s) { return card.querySelector(s); };
     q(".cx-ttl").value = p.title;
     q(".cx-ymin").value = p.ymin; q(".cx-ymax").value = p.ymax;
@@ -460,6 +484,7 @@
       var c = pane(p.title + " (copy)");
       ["ymin", "ymax", "xmin", "xmax", "xlog"].forEach(function (k) { c[k] = p[k]; });
       c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
+      c.cursors = p.cursors.slice();
       S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setTargets([c.id]); layoutCards(); save(); });
     // bulk changes to the ticked traces
     function nothing() {
@@ -513,6 +538,23 @@
       else if (ev.target.classList.contains("cx-rs")) { delete t.color; delete t.width; delete t.dash; render(p); save(); }
     });
     q(".cx-tl").open = p.items.length <= 12;
+    // cursors
+    q(".cx-cadd").addEventListener("click", function () {
+      var v = q(".cx-cx").value;
+      if (v === "" || !isFinite(+v)) { q(".cx-cx").focus(); return; }
+      addCursor(p, +v); });
+    q(".cx-cx").addEventListener("keydown", function (e) { if (e.key === "Enter") q(".cx-cadd").click(); });
+    q(".cx-cclr").addEventListener("click", function () { p.cursors = []; render(p, true); save(); });
+    q(".cx-cexp").addEventListener("click", function () { exportCursors([p]); });
+    q(".cx-ctab").addEventListener("change", function (ev) {
+      var el = ev.target; if (!el.classList.contains("cx-cv")) return;
+      var j = +el.dataset.j;
+      if (el.value === "" || !isFinite(+el.value)) p.cursors.splice(j, 1); else p.cursors[j] = +el.value;
+      render(p, true); save(); });
+    q(".cx-ctab").addEventListener("click", function (ev) {
+      if (!ev.target.classList.contains("cx-cdel")) return;
+      p.cursors.splice(+ev.target.dataset.j, 1); render(p, true); save(); });
+    q(".cx-cur").open = p.cursors.length > 0;
     return card;
   }
   function traceRows(p) {
@@ -614,6 +656,10 @@
     q(".cx-n").textContent = nsel ? nsel + " ticked:" : "tick traces, then:";
     q(".cx-all").checked = nsel > 0 && nsel === p.items.length;
     q(".cx-all").indeterminate = nsel > 0 && nsel < p.items.length;
+    var cv = cursorValues(p);
+    q(".cx-cur summary").textContent = "Cursors (" + p.cursors.length + ")" +
+      (p.cursors.length ? "" : " - put one at an X, read every curve's value there, export");
+    q(".cx-ctab").innerHTML = cursorTable(p, cv);
     if (!visible[p.id]) return;
     var el = q(".cx-plot");
     if (!p.items.length) {
@@ -663,13 +709,33 @@
     var shapes = S.markers ? Object.keys(marks).map(function (x) {
       return { type: "line", xref: "x", yref: "paper", x0: +x, x1: +x, y0: 0, y1: 1,
                line: { color: css("--muted"), width: 1, dash: "dot" } }; }) : [];
+    // cursors: a draggable line each, the X on top, a dot where it crosses every shown curve
+    var nFixed = shapes.length, annotations = [];
+    p.cursors.forEach(function (cx, j) {
+      var xv = p.xlog ? (cx > 0 ? Math.log10(cx) : null) : cx;
+      if (xv === null) return;
+      shapes.push({ type: "line", xref: "x", yref: "paper", x0: xv, x1: xv, y0: 0, y1: 1, editable: true,
+                    line: { color: ink, width: 1.2, dash: "dash" } });
+      annotations.push({ x: xv, xref: "x", y: 1, yref: "paper", yanchor: "bottom", showarrow: false,
+                         text: "C" + (j + 1) + ": " + fmt(cx), font: { size: 10, color: ink },
+                         bgcolor: css("--card"), borderpad: 1 });
+      var px = [], py = [], pc = [], pt = [];
+      cv.rows.forEach(function (r) {
+        var v = r.ys[j]; if (v === null) return;
+        px.push(cx); py.push(v); pc.push(r.color); pt.push(r.name);
+      });
+      if (px.length) traces.push({ x: px, y: py, type: "scatter", mode: "markers", showlegend: false,
+        marker: { color: pc, size: 6, line: { color: ink, width: 0.5 } }, text: pt,
+        hovertemplate: "C" + (j + 1) + " %{x:.4g}, %{y:.4g}<extra>%{text}</extra>" });
+    });
     var layout = { title: { text: esc(p.title), font: { size: 13 } }, margin: { l: 56, r: 12, t: 34, b: 42 },
       paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: ink, size: 11 },
       xaxis: xa, yaxis: y,
       showlegend: S.legend === "on" || (S.legend === "auto" && traces.length <= 12),
-      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes,
+      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes, annotations: annotations,
       // a zoom survives redraws, but new axis settings take effect
       uirevision: [p.id, p.xmin, p.xmax, p.xlog, p.ymin, p.ymax].join("|") };
+    if (p.cursors.length) layout.margin.t += 10;
     // a narrow window: the legend goes under the plot, and the window grows by
     // the legend's height so the plot keeps its size
     var below = layout.showlegend && el.clientWidth < 760;
@@ -688,6 +754,91 @@
     }
     Plotly.react(el, traces, layout, { responsive: true, displaylogo: false });
     el.dataset.drawn = 1;
+    el._nFixed = nFixed;
+    if (!el._cursorHooks) {
+      el._cursorHooks = true;
+      // a dragged cursor line: its new X
+      el.on("plotly_relayout", function (ev) {
+        var moved = false;
+        Object.keys(ev).forEach(function (k) {
+          var m = /^shapes\[(\d+)\]\.x0$/.exec(k); if (!m) return;
+          var j = +m[1] - (el._nFixed || 0); if (j < 0 || j >= p.cursors.length) return;
+          var v = +ev[k]; if (p.xlog) v = Math.pow(10, v);
+          if (isFinite(v)) { p.cursors[j] = +v.toPrecision(6); moved = true; }
+        });
+        if (moved) { render(p, true); save(); }
+      });
+      el.on("plotly_click", function (ev) {
+        if (!cards[p.id] || !cards[p.id].querySelector(".cx-cclick").checked || !ev.points.length) return;
+        addCursor(p, +ev.points[0].x);
+      });
+    }
+  }
+  // ---------------------------------------------------------------- cursors
+  function fmt(v) { return v === null || v === undefined ? "" : String(+(+v).toPrecision(6)); }
+  function interp(xa, ya, x) {
+    var n = xa.length; if (!n) return null;
+    var asc = xa[n - 1] >= xa[0], lo = 0, hi = n - 1;
+    var first = asc ? xa[0] : xa[n - 1], last = asc ? xa[n - 1] : xa[0];
+    if (x < first || x > last) return null;
+    while (hi - lo > 1) { var mid = (lo + hi) >> 1; if ((xa[mid] <= x) === asc) lo = mid; else hi = mid; }
+    var y0 = ya[lo], y1 = ya[hi];
+    if (y0 === null || y1 === null) return xa[lo] === x ? y0 : xa[hi] === x ? y1 : null;
+    var dx = xa[hi] - xa[lo];
+    return dx ? y0 + (y1 - y0) * (x - xa[lo]) / dx : y0;
+  }
+  function cursorValues(p) {
+    var rows = [];
+    p.items.forEach(function (t, i) {
+      if (t.hidden) return;
+      var si = BYID[t.id], s = D.series[si], xa = xs(s[2]), ya = ys(si);
+      rows.push({ name: traceName(si), color: style(t, i).color,
+                  ys: p.cursors.map(function (cx) { return interp(xa, ya, cx); }) });
+    });
+    return { rows: rows };
+  }
+  function cursorTable(p, cv) {
+    if (!p.cursors.length) return "";
+    var two = p.cursors.length === 2;
+    var h = "<table><tr><th>" + esc(D.ylabel || "value") + " at</th>" + p.cursors.map(function (cx, j) {
+      return '<th>C' + (j + 1) + ' <input type="number" step="any" class="cx-cv" data-j="' + j + '" value="' + fmt(cx) +
+        '"><button class="cx-x cx-cdel" data-j="' + j + '" title="Remove this cursor">×</button></th>'; }).join("") +
+      (two ? "<th>C2 − C1</th>" : "") + "</tr>";
+    cv.rows.forEach(function (r) {
+      h += '<tr><td title="' + esc(r.name) + '"><span class="cx-sw" style="background:' + r.color + '"></span>' +
+        esc(r.name) + "</td>" + r.ys.map(function (v) { return "<td>" + fmt(v) + "</td>"; }).join("") +
+        (two ? "<td>" + (r.ys[0] === null || r.ys[1] === null ? "" : fmt(r.ys[1] - r.ys[0])) + "</td>" : "") + "</tr>";
+    });
+    if (!cv.rows.length) h += '<tr><td class="muted">no curve shown</td></tr>';
+    return h + "</table>";
+  }
+  function addCursor(p, x) {
+    if (!isFinite(x)) return;
+    p.cursors.push(+(+x).toPrecision(6));
+    var c = cards[p.id]; if (c) c.querySelector(".cx-cur").open = true;
+    render(p, true); save();
+  }
+  function csvCell(v) { v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function cursorCsv(ps) {
+    var out = [["plot", "trace", "cursor", D.xlabel || "x", D.ylabel || "y"].map(csvCell).join(",")];
+    ps.forEach(function (p) {
+      var cv = cursorValues(p);
+      cv.rows.forEach(function (r) {
+        p.cursors.forEach(function (cx, j) {
+          out.push([p.title, r.name, "C" + (j + 1), fmt(cx), fmt(r.ys[j])].map(csvCell).join(","));
+        });
+      });
+    });
+    return out.join("\r\n") + "\r\n";
+  }
+  function exportCursors(ps) {
+    var n = ps.length;
+    ps = ps.filter(function (p) { return p.cursors.length; });
+    if (!ps.length) { alert("No cursor on " + (n === 1 ? "this plot" : "the selected plots") + " yet."); return; }
+    var blob = new Blob(["\ufeff" + cursorCsv(ps)], { type: "text/csv" });
+    var a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = (D.title || "plots").replace(/[^\w.-]+/g, "_") + "_cursors.csv"; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
   function changed(p) { render(p); drawList(); save(); }
   function changedMany(ps) { ps.forEach(function (p) { render(p); }); drawList(); save(); }
@@ -784,6 +935,14 @@
     });
     save();
   });
+  document.getElementById("sel-cadd").addEventListener("click", function () {
+    var v = document.getElementById("sel-cx").value;
+    if (v === "" || !isFinite(+v)) { document.getElementById("sel-cx").focus(); return; }
+    targetPanes().forEach(function (p) { addCursor(p, +v); });
+  });
+  document.getElementById("sel-cclr").addEventListener("click", function () {
+    targetPanes().forEach(function (p) { p.cursors = []; render(p, true); }); save(); });
+  document.getElementById("sel-cexp").addEventListener("click", function () { exportCursors(targetPanes()); });
   document.getElementById("sel-clear").addEventListener("click", function () {
     var tp = targetPanes().filter(function (p) { return p.items.length; });
     if (!tp.length || !confirm("Remove every curve from " + tp.length + " plot(s)?")) return;
@@ -800,7 +959,8 @@
   S.panes.forEach(addCard);
   applyView(); layoutCards(); drawList();
   window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
-                         targets: function () { return targets.slice(); }, clean: setClean };
+                         targets: function () { return targets.slice(); }, clean: setClean,
+                         cursorCsv: function () { return cursorCsv(S.panes); } };
 })();
 </script>
 </body>
