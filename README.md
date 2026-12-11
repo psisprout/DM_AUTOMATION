@@ -209,6 +209,14 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * 만든 창과 스타일은 브라우저에 자동 저장되어 같은 파일을 다시 열면 그대로입니다.
     *Layout → Save*로 JSON을 받아 두면 다른 리포트(예: revC 모델로 다시 만든 리포트)에서 *Load*로 같은 구성을 불러옵니다.
     곡선은 이름(모델 + 시나리오/지표/위치/victim/aggressor)으로 찾으므로 없는 곡선만 빠집니다. *Reset*은 처음 구성으로 돌아갑니다.
+  * **바구니(Picks) — 검색해서 담고, 한 번에 넣기/빼기**: 검색창에 `IL DQ` 입력 → **Enter**(또는 *+ Pick listed*) → `IL DM` → Enter …
+    이렇게 여러 번 담으면 검색창 아래에 담은 묶음이 `IL DQ 144 ×`처럼 쌓입니다(×로 묶음 빼기). 그다음
+    *Add picks to plot*(선택된 창 모두에 한 번에 넣기), *Remove picks from plot*(한 번에 빼기), *Show picks*(담은 곡선만 목록에),
+    *Clear picks*. *Make plots*도 *from the picks*로 담은 곡선만 나눠 그릴 수 있습니다(첫 묶음을 담으면 자동으로 바뀜).
+    * 검색은 글자 포함이라 `DQ`는 `DQS`도 잡습니다. DQ만 원하면 `/DQ\d/`처럼 정규식(슬래시로 감쌈)을 쓰거나 Net group 칩을 쓰세요.
+  * **모델 이름 줄이기**: 자동으로 모든 모델에 공통인 앞·뒤·가운데 부분을 빼고 보여 줍니다
+    (`SoC_LP5X_PKG_typA_rev3_board_v2_ch0_extracted` → `typA_ch0`). 직접 정하려면 위 막대의 *Model names*에서
+    모델마다 짧은 이름을 적습니다(목록, 칩, 범례, 창 제목에 쓰이고 자동 저장·레이아웃 Save/Load에 들어감). 전체 이름은 맨 위 *model names*를 펼치면 보입니다.
   * **한 번에 많이 그리기 (Make plots)** — 왼쪽 목록 위 파란 상자:
     1. 칩으로 거릅니다. **칩 클릭 = 켜기/끄기, 더블클릭 = 그것만**(다시 더블클릭 = 모두), 줄 끝 *all* = 모두 켜기.
        *Net group* 칩(CA/CK/WCK/DQS/DQ/DM …)과 *Channel* 칩은 net 이름에서 자동으로 만듭니다

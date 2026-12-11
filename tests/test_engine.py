@@ -636,7 +636,9 @@ class ExportTests(unittest.TestCase):
                     'id="tabs"', 'id="sel-copyto"', 'id="sel-moveto"', "function sendPanes", "function sendTraces",
                     'class="cx-bcopy"', 'class="cx-bmove"', "sheets: S.sheets.map",
                     # make plots from the listed curves, chips "only this", model name parts
-                    'id="mk-go"', 'id="mk-color"', "function makePlots", "Model part ", "dblclick"):
+                    'id="mk-go"', 'id="mk-color"', "function makePlots", "Model part ", "dblclick",
+                    # picks (search, pick, ... add / remove all at once), model names
+                    'id="pick-add"', 'id="pick-in"', 'id="pick-out"', 'id="mk-src"', 'id="mnames"', "mnames: S.mnames"):
             self.assertIn(bit, page)
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))

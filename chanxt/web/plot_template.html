@@ -102,6 +102,18 @@
   .cx-sheetname { display: none; color: var(--muted); font-size: 14px; }
   body.cx-clean.cx-multi .cx-sheetname { display: block; }
   .cx-move select { font-size: 12px; padding: 0 2px; }
+  .picks { display: flex; flex-wrap: wrap; gap: 3px 4px; align-items: center; }
+  .picks .pk { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 11px; padding: 0 4px 0 8px;
+               font-size: 12px; white-space: nowrap; }
+  .picks .pk .cx-x { font-size: 13px; padding: 0 2px; }
+  #pick-acts { background: var(--accent-soft); border-radius: 4px; padding: 4px; }
+  #pick-acts[hidden] { display: none; }
+  dialog#mnames { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
+                  max-width: min(900px, 96vw); max-height: 86vh; }
+  dialog#mnames table { border-collapse: collapse; font-size: 12px; }
+  dialog#mnames td { padding: 2px 6px; border-bottom: 1px solid var(--line); }
+  dialog#mnames td:first-child { color: var(--muted); max-width: 520px; overflow-wrap: anywhere; }
+  dialog#mnames input { width: 180px; }
   .facet .all { font-size: 11px; color: var(--accent); cursor: pointer; margin-left: 2px; user-select: none; }
   .mk { border: 1px solid var(--accent); border-radius: 6px; padding: 6px; background: var(--accent-soft);
         display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
@@ -155,6 +167,7 @@
 <div class="bar">
   <button class="primary" id="newpane">+ New plot</button>
   <button id="toggleside" title="Show / hide the curve list">Curve list</button>
+  <button id="mnamebtn" title="Short names for the models (used in the list, chips, legends and plot titles)">Model names</button>
   <button id="cleanview" title="Hide every control: only the title and the plots stay (for a screenshot). Esc or C brings them back.">Clean view</button>
   <label>Columns <select id="cols"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
   <label>Height <select id="height"><option value="320">S</option><option value="440" selected>M</option><option value="620">L</option><option value="820">XL</option></select></label>
@@ -186,11 +199,27 @@
     <select id="sel-moveto" class="cx-sheetsel" title="Move the selected plots to another sheet"><option value="">Move plots to sheet…</option></select>
   </div>
 </div>
+<dialog id="mnames"><b>Model names</b>
+  <div class="muted" style="font-size:12px;margin:4px 0 8px">The name shown for each model in this page (an empty box = the automatic short name).</div>
+  <div id="mnames-tab"></div>
+  <div style="margin-top:8px;display:flex;gap:6px;justify-content:flex-end">
+    <button id="mnames-auto" title="Every model back to its automatic short name">Automatic</button>
+    <button id="mnames-cancel">Cancel</button><button id="mnames-ok" class="primary">OK</button></div>
+</dialog>
 <button id="cx-exit" title="Show the controls again (Esc or C)">Show controls</button>
 <div class="wrap" id="wrap">
   <aside>
     <div class="target">Adding to: <b id="target"></b></div>
-    <input type="search" id="q" placeholder="DQ3   or   XT DQ3 CA   or   /PSXT.*DQ[0-3]$/">
+    <input type="search" id="q" placeholder="DQ3   or   XT DQ3 CA   or   /PSXT.*DQ[0-3]$/"
+           title="Enter: put the listed curves into the picks, then search the next ones">
+    <div class="picks"><button id="pick-add" title="Put every listed curve into the picks (Enter in the search box). Search again and pick more; then add them all at once.">+ Pick listed</button><span id="pick-list"></span></div>
+    <div class="acts" id="pick-acts" hidden>
+      <span>Picks: <b id="pick-n"></b></span>
+      <button class="primary" id="pick-in" title="Add every picked curve to the selected plot(s)">Add picks to plot</button>
+      <button id="pick-out" title="Remove every picked curve from the selected plot(s)">Remove picks from plot</button>
+      <button id="pick-show" title="List only the picked curves">Show picks</button>
+      <button id="pick-clr">Clear picks</button>
+    </div>
     <div id="facets"></div>
     <div class="acts">
       <button id="addshown" title="Add every listed curve to the plot">Add listed</button>
@@ -203,6 +232,7 @@
         Then one plot per:</span>
       <span id="mk-dims"></span>
       <label>colour by <select id="mk-color" title="Same colour for the same value (e.g. one colour per package)"></select></label>
+      <select id="mk-src" title="Which curves the plots are made from"><option value="list">from the listed curves</option><option value="picks">from the picks</option></select>
       <select id="mk-dest" title="Where the new plots go"><option value="new">on a new sheet</option><option value="here">on this sheet</option></select>
       <button class="primary" id="mk-go">Make plots</button>
       <span class="muted" id="mk-n"></span>
@@ -258,9 +288,20 @@
     pre = pre.replace(/[^_\-. ]*$/, "");  // cut at a separator so "revA" stays whole
     suf = suf.replace(/^[^_\-. ]*/, "");
     var out = names.map(function (n) { return n.slice(pre.length, n.length - suf.length) || n; });
+    // parts every name shares in the middle go too (typA_rev3_board_ch0 -> typA_ch0)
+    var toks = out.map(function (n) { return n.split(/[_\-. ]+/); });
+    if (toks.every(function (t) { return t.length === toks[0].length && t.length > 2; })) {
+      var keep = toks[0].map(function (x, j) { return toks.some(function (t) { return t[j] !== x; }); });
+      var mid = toks.map(function (t) { return t.filter(function (x, j) { return keep[j]; }).join("_"); });
+      if (new Set(mid).size === mid.length && mid.every(Boolean)) out = mid;
+    }
     return new Set(out).size === out.length ? out : names.slice();
   }
-  var MSHORT = shortNames(D.models.map(function (m) { return m.alias; }));
+  var AUTOSHORT = shortNames(D.models.map(function (m) { return m.alias; }));
+  var MSHORT = AUTOSHORT.slice();  // the shown names: the user's (Model names) or the automatic ones
+  function applyNames() {
+    MSHORT = D.models.map(function (m, i) { return (S.mnames && S.mnames[m.alias]) || AUTOSHORT[i]; });
+  }
   var SEARCH = D.keys.map(function (k) { return (k.l + " " + k.g.join(" ")).toLowerCase(); });
 
   // ---------------------------------------------------------------- state
@@ -273,7 +314,7 @@
   }
   function initial() {
     return sheetsOk({ panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
-             markers: true, legend: "auto", theme: "", side: true, sheets: [], sheet: 0 });
+             markers: true, legend: "auto", theme: "", side: true, sheets: [], sheet: 0, mnames: {} });
   }
   // every state has at least one sheet, a current one, and every plot on a sheet
   function sheetsOk(st) {
@@ -298,13 +339,14 @@
     return null;
   }
   fillSheet();
+  applyNames();
   // the plots curves go into: one or several (Ctrl/⌘-click, Shift-click)
   var targets = [sheetPanes()[0].id], anchor = targets[0];
   var facetOn = D.facets.map(function () { return {}; });
   var modelOn = D.models.map(function () { return true; });
 
   function toLayout() {
-    return { chanxt_layout: 1, cols: S.cols, h: S.h, markers: S.markers, legend: S.legend, theme: S.theme,
+    return { chanxt_layout: 1, mnames: S.mnames || {}, cols: S.cols, h: S.h, markers: S.markers, legend: S.legend, theme: S.theme,
              side: S.side,
              sheets: S.sheets.map(function (x) { return x.name; }),
              sheet: Math.max(0, S.sheets.map(function (x) { return x.id; }).indexOf(S.sheet)),
@@ -319,6 +361,7 @@
   function fromLayout(L) {
     var missing = 0, st = { cols: L.cols || 2, h: L.h || 440, markers: L.markers !== false,
       legend: L.legend === false ? "off" : (L.legend === true || !L.legend ? "auto" : L.legend), theme: L.theme || "", side: L.side !== false, panes: [],
+      mnames: L.mnames && typeof L.mnames === "object" ? L.mnames : {},
       sheets: (L.sheets || []).map(function (n) { return { id: ++suid, name: String(n || "Sheet") }; }), sheet: 0 };
     if (st.sheets.length) st.sheet = (st.sheets[L.sheet] || st.sheets[0]).id;
     (L.panes || []).forEach(function (lp) {
@@ -347,10 +390,19 @@
   // ---------------------------------------------------------------- header
   document.getElementById("title").textContent = D.title;
   var nser = D.series.length;
-  document.getElementById("meta").textContent = "Generated " + D.generated + " · " + D.keys.length +
-    " curve(s)" + (D.models.length > 1 ? " × " + D.models.length + " models (" + nser + " traces)" : "") +
-    (D.meta ? " · " + D.meta : "") + (D.models.length > 1 ? " · models: " + D.models.map(function (m, i) {
-      return (MSHORT[i] !== m.alias ? MSHORT[i] + " = " : "") + m.alias; }).join(", ") : "");
+  function writeMeta() {
+    var head = "Generated " + D.generated + " · " + D.keys.length +
+      " curve(s)" + (D.models.length > 1 ? " × " + D.models.length + " models (" + nser + " traces)" : "") +
+      (D.meta ? " · " + D.meta : "");
+    var list = D.models.map(function (m, i) {
+      return (MSHORT[i] !== m.alias ? MSHORT[i] + " = " : "") + m.alias; }).join(", ");
+    var el = document.getElementById("meta");
+    if (D.models.length < 2) el.textContent = head;
+    else if (D.models.length <= 4) el.textContent = head + " · models: " + list;
+    else el.innerHTML = esc(head) + ' · <details style="display:inline"><summary style="display:inline">model names</summary> ' +
+      esc(list) + "</details>";
+  }
+  writeMeta();
   document.getElementById("markerlab").textContent = D.marker || "Markers";
   if (!D.marker) document.getElementById("markers").parentNode.style.display = "none";
 
@@ -381,6 +433,7 @@
     all.addEventListener("click", function () { values.forEach(function (w) { on[w] = true; }); paint(); });
     row.appendChild(all);
     fdiv.appendChild(row);
+    return chips;
   }
   D.facets.forEach(function (f, fi) {
     var vals = [];
@@ -389,12 +442,12 @@
   });
   var mvals = D.models.map(function (m, i) { return i; });
   var mon = {};
-  facetRow("Models", mvals, mon, function (i) { return MSHORT[i]; });
+  var modelChips = facetRow("Models", mvals, mon, function (i) { return MSHORT[i]; }) || [];
   // parts of the model names (pkgA_ch0 ... pkgD_ch3: "pkgA".."pkgD" and "ch0".."ch3"), when
   // every name splits into the same number of parts: filters and plot splits of their own
   var MPARTS = (function () {
     if (D.models.length < 3) return [];
-    var toks = MSHORT.map(function (n) { return n.split(/[_\-. ]+/).filter(Boolean); });
+    var toks = AUTOSHORT.map(function (n) { return n.split(/[_\-. ]+/).filter(Boolean); });
     var len = toks[0].length;
     if (len < 2 || !toks.every(function (t) { return t.length === len; })) return [];
     var out = [];
@@ -433,6 +486,11 @@
   }
   var shown = [], listFrom = 0, lastClick = -1;
   function filtered() {
+    if (showPicks) {
+      var seen = {}, ks = [];
+      pickIds().forEach(function (id) { var k = D.series[BYID[id]][0]; if (!seen[k]) { seen[k] = 1; ks.push(k); } });
+      return ks;
+    }
     var m = matcher(document.getElementById("q").value), mo = modelsOn(), out = [];
     for (var k = 0; k < D.keys.length; k++) {
       var g = D.keys[k].g, ok = true;
@@ -1117,6 +1175,84 @@
     });
   });
 
+  // ---------------------------------------------------------------- picks
+  // search, pick, search the next, pick ... then add (or remove) them all at once
+  var picks = [], showPicks = false;
+  function pickIds() {
+    var seen = {}, out = [];
+    picks.forEach(function (pk) { pk.ids.forEach(function (id) { if (!seen[id]) { seen[id] = 1; out.push(id); } }); });
+    return out;
+  }
+  function drawPicks() {
+    document.getElementById("pick-list").innerHTML = picks.map(function (pk, i) {
+      return '<span class="pk" title="' + esc(pk.ids.length + " trace(s)") + '">' + esc(pk.label) +
+        ' <span class="muted">' + pk.ids.length + '</span><button class="cx-x" data-i="' + i + '" title="Drop this pick">×</button></span>';
+    }).join("");
+    var n = pickIds().length;
+    document.getElementById("pick-acts").hidden = !picks.length;
+    document.getElementById("pick-n").textContent = n + " trace(s)";
+    document.getElementById("pick-show").textContent = showPicks ? "Back to search" : "Show picks";
+    if (!picks.length && showPicks) { showPicks = false; drawList(); }
+    mkCount();
+  }
+  function pickListed() {
+    if (showPicks) return;
+    var ids = [];
+    shown.forEach(function (k) { keySeries(k).forEach(function (si) { ids.push(SID[si]); }); });
+    var q = document.getElementById("q");
+    if (!ids.length) { q.style.outline = "2px solid #d62728"; setTimeout(function () { q.style.outline = ""; }, 800); return; }
+    var off = [];
+    D.facets.forEach(function (f, fi) { if (Object.keys(facetOn[fi]).some(function (v) { return facetOn[fi][v] === false; })) off.push(f); });
+    var label = q.value.trim() || (off.length ? "filter: " + off.join(", ") : "all listed");
+    picks.push({ label: label, ids: ids });
+    if (picks.length === 1) document.getElementById("mk-src").value = "picks";
+    q.value = ""; listFrom = 0; lastClick = -1; drawList(); drawPicks(); q.focus();
+  }
+  document.getElementById("pick-add").addEventListener("click", pickListed);
+  document.getElementById("q").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); clearTimeout(qTimer); listFrom = 0; drawList(); pickListed(); } });
+  document.getElementById("pick-list").addEventListener("click", function (e) {
+    if (!e.target.dataset.i) return;
+    picks.splice(+e.target.dataset.i, 1); drawPicks(); if (showPicks) drawList(); });
+  document.getElementById("pick-clr").addEventListener("click", function () {
+    picks = []; showPicks = false; drawPicks(); drawList(); });
+  document.getElementById("pick-show").addEventListener("click", function () {
+    showPicks = !showPicks; listFrom = 0; lastClick = -1; drawPicks(); drawList(); });
+  document.getElementById("pick-in").addEventListener("click", function () {
+    var tp = targetPanes(), ids = pickIds(); if (!tp.length || !ids.length) return;
+    if (ids.length > 300 && !confirm("Add " + ids.length + " traces to " + (tp.length > 1 ? "each of " + tp.length + " plots" : "the plot") + "?")) return;
+    tp.forEach(function (p) {
+      var have = {}; p.items.forEach(function (t) { have[t.id] = 1; });
+      ids.forEach(function (id) { if (!have[id]) { p.items.push({ id: id }); have[id] = 1; } });
+    });
+    changedMany(tp);
+  });
+  document.getElementById("pick-out").addEventListener("click", function () {
+    var tp = targetPanes(), drop = {}; pickIds().forEach(function (id) { drop[id] = 1; });
+    tp.forEach(function (p) { p.items = p.items.filter(function (t) { return !drop[t.id]; }); });
+    changedMany(tp);
+  });
+
+  // ---------------------------------------------------------------- model names
+  var dlg = document.getElementById("mnames");
+  document.getElementById("mnamebtn").addEventListener("click", function () {
+    document.getElementById("mnames-tab").innerHTML = "<table>" + D.models.map(function (m, i) {
+      return "<tr><td>" + esc(m.alias) + '</td><td><input type="text" data-i="' + i + '" placeholder="' + esc(AUTOSHORT[i]) +
+        '" value="' + esc((S.mnames || {})[m.alias] || "") + '"></td></tr>'; }).join("") + "</table>";
+    dlg.showModal();
+  });
+  document.getElementById("mnames-cancel").addEventListener("click", function () { dlg.close(); });
+  document.getElementById("mnames-auto").addEventListener("click", function () {
+    dlg.querySelectorAll("input[data-i]").forEach(function (el) { el.value = ""; }); });
+  document.getElementById("mnames-ok").addEventListener("click", function () {
+    var names = {};
+    dlg.querySelectorAll("input[data-i]").forEach(function (el) {
+      var v = el.value.trim(); if (v) names[D.models[+el.dataset.i].alias] = v; });
+    S.mnames = names; applyNames();
+    modelChips.forEach(function (x) { x.c.textContent = MSHORT[x.v]; });
+    writeMeta(); drawList(); redrawAll(); save(); dlg.close();
+  });
+
   // ---------------------------------------------------------------- make plots
   // one plot per combination of the ticked dimensions, from the curves the list shows now
   var DIMS = [];
@@ -1147,8 +1283,13 @@
   function mkGroups() {
     if (!DIMS) return [];
     var dims = DIMS.filter(function (d) { return mkOn[d.name]; }), groups = {}, order = [];
-    shown.forEach(function (k) {
-      keySeries(k).forEach(function (si) {
+    var src = [];
+    if (document.getElementById("mk-src").value === "picks")
+      pickIds().forEach(function (id) { var si = BYID[id]; src.push([D.series[si][0], [si]]); });
+    else shown.forEach(function (k) { src.push([k, keySeries(k)]); });
+    src.forEach(function (pair) {
+      var k = pair[0];
+      pair[1].forEach(function (si) {
         var vals = dims.map(function (d) { return d.val(k, si); });
         var id = vals.join("\u0001");
         if (!groups[id]) {
@@ -1167,11 +1308,12 @@
   function mkCount() {
     if (!DIMS) return;
     var g = mkGroups(), n = g.reduce(function (s, x) { return s + x.items.length; }, 0);
-    document.getElementById("mk-n").textContent = shown.length ? g.length + " plot(s), " + n + " trace(s)" : "no curve listed";
+    document.getElementById("mk-n").textContent = n ? g.length + " plot(s), " + n + " trace(s)" : "no curve";
   }
   function makePlots() {
     var g = mkGroups();
-    if (!g.length) { alert("No curve is listed - loosen the search or the chips."); return; }
+    if (!g.length) { alert(document.getElementById("mk-src").value === "picks" ? "No curve is picked yet." :
+                           "No curve is listed - loosen the search or the chips."); return; }
     if (g.length > 60 && !confirm("Make " + g.length + " plots?")) return;
     var dest = document.getElementById("mk-dest").value, sheet = S.sheet;
     if (dest === "new") {
@@ -1197,6 +1339,7 @@
     cards[made[0].id].scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
   document.getElementById("mk-go").addEventListener("click", makePlots);
+  document.getElementById("mk-src").addEventListener("change", mkCount);
 
   // ---------------------------------------------------------------- toolbar
   function applyView() {
