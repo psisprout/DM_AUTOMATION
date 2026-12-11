@@ -215,7 +215,8 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     커서가 2개면 `C2 − C1` 차이 열도 나옵니다. 표 머리의 X칸을 고치면 커서가 그 값으로 가고, ×로 지웁니다(숨긴 곡선은 빠짐).
     *Export CSV*는 `plot, trace, cursor, X, Y` 형식으로 내려받습니다(엑셀에서 바로 열리게 UTF-8 BOM).
     위쪽 *Selected plots* 막대의 *Cursor X → Add cursor / Clear cursors / Export cursors*는 **고른 창 모두에** 적용됩니다.
-    커서는 창 복제(*Copy*), 브라우저 자동 저장, 레이아웃 Save/Load에 같이 들어가고, Clean view에서는 선과 값 점만 남습니다.
+    커서는 창 복제(*Copy*), 브라우저 자동 저장, 레이아웃 Save/Load에 같이 들어갑니다.
+    Clean view(와 인쇄)에서는 입력칸·버튼만 숨고 커서 선, 값 점, **값 표**(커서 X는 글자로)가 그대로 보입니다. 커서가 없는 창은 표 자리 없이 그래프만 나옵니다.
   * **Clean view**(캡처용): 위 막대의 *Clean view* 버튼 또는 키보드 **C**를 누르면 컨트롤 막대, 곡선 목록, 창별 제목칸·Y칸·버튼,
     곡선 목록(트레이스 표), Plotly 툴바, 빈 창이 모두 숨겨지고 **페이지 제목과 그래프(그래프 제목·축·범례)만** 남습니다.
     곡선 목록 자리까지 그래프가 넓어집니다. **Esc**나 **C**를 다시 누르면 돌아오고, 오른쪽 위 구석에 마우스를 올리면 *Show controls* 버튼도 보입니다.

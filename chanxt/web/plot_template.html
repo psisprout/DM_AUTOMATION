@@ -104,16 +104,24 @@
   .cx-ctab .cx-sw { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
   /* clean view (for screenshots): the page title and the plots only */
   body.cx-clean .bar, body.cx-clean aside, body.cx-clean .meta, body.cx-clean .cx-head,
-  body.cx-clean details.cx-tl, body.cx-clean details.cx-cur, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
+  body.cx-clean details.cx-tl, body.cx-clean .card.cx-nocur details.cx-cur, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
   body.cx-clean .wrap { grid-template-columns: minmax(0, 1fr); }
+  /* the cursor table stays in the clean view, as plain text */
+  .cx-cvt { display: none; }
+  body.cx-clean .cx-cur > summary, body.cx-clean .cx-cbar, body.cx-clean .cx-cv, body.cx-clean .cx-cdel { display: none !important; }
+  body.cx-clean .cx-cvt { display: inline; }
+  body.cx-clean .cx-ctab { max-height: none; overflow: visible; }
   body.cx-clean .card, body.cx-clean .card.active { border-color: var(--line); }
   #cx-exit { position: fixed; top: 6px; right: 8px; z-index: 50; display: none; opacity: 0; transition: opacity .2s; }
   body.cx-clean #cx-exit { display: block; }
   body.cx-clean #cx-exit:hover, body.cx-clean #cx-exit.cx-flash { opacity: 1; }
   @media print {
-    .bar, aside, .cx-head, details.cx-tl, details.cx-cur, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
+    .bar, aside, .cx-head, details.cx-tl, .card.cx-nocur details.cx-cur, .cx-cur > summary, .cx-cbar,
+    .cx-cv, .cx-cdel, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
     .wrap { grid-template-columns: minmax(0, 1fr); }
     .card { break-inside: avoid; }
+    .cx-cvt { display: inline; }
+    .cx-ctab { max-height: none; overflow: visible; }
   }
   @media (max-width: 900px) {
     .wrap { grid-template-columns: minmax(0, 1fr); }
@@ -660,6 +668,7 @@
     q(".cx-cur summary").textContent = "Cursors (" + p.cursors.length + ")" +
       (p.cursors.length ? "" : " - put one at an X, read every curve's value there, export");
     q(".cx-ctab").innerHTML = cursorTable(p, cv);
+    card.classList.toggle("cx-nocur", !p.cursors.length);
     if (!visible[p.id]) return;
     var el = q(".cx-plot");
     if (!p.items.length) {
@@ -801,7 +810,7 @@
     if (!p.cursors.length) return "";
     var two = p.cursors.length === 2;
     var h = "<table><tr><th>" + esc(D.ylabel || "value") + " at</th>" + p.cursors.map(function (cx, j) {
-      return '<th>C' + (j + 1) + ' <input type="number" step="any" class="cx-cv" data-j="' + j + '" value="' + fmt(cx) +
+      return '<th>C' + (j + 1) + ' <span class="cx-cvt">= ' + fmt(cx) + '</span><input type="number" step="any" class="cx-cv" data-j="' + j + '" value="' + fmt(cx) +
         '"><button class="cx-x cx-cdel" data-j="' + j + '" title="Remove this cursor">×</button></th>'; }).join("") +
       (two ? "<th>C2 − C1</th>" : "") + "</tr>";
     cv.rows.forEach(function (r) {
@@ -865,11 +874,21 @@
   document.getElementById("toggleside").addEventListener("click", function () {
     S.side = !S.side; applyView(); setTimeout(redrawAll, 50); save(); });
   // clean view: title + plots only; Esc / C (or the corner button, shown on hover) brings the controls back
+  // a closed <details> hides its table whatever the CSS: open the ones with cursors, put them back after
+  function openCursorTables(on) {
+    S.panes.forEach(function (p) {
+      var c = cards[p.id]; if (!c) return;
+      var d = c.querySelector(".cx-cur");
+      if (on) { if (d.dataset.was === undefined) d.dataset.was = d.open ? "1" : ""; if (p.cursors.length) d.open = true; }
+      else if (d.dataset.was !== undefined) { d.open = !!d.dataset.was; delete d.dataset.was; }
+    });
+  }
   function setClean(on) {
     on = on === undefined ? !document.body.classList.contains("cx-clean") : on;
     S.panes.forEach(function (p) {
       var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
     document.body.classList.toggle("cx-clean", on);
+    openCursorTables(on);
     var x = document.getElementById("cx-exit");
     if (on) { x.classList.add("cx-flash"); setTimeout(function () { x.classList.remove("cx-flash"); }, 1500); }
     setTimeout(function () {
@@ -886,6 +905,10 @@
   });
   window.addEventListener("beforeprint", function () {
     S.panes.forEach(function (p) { var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
+    if (!document.body.classList.contains("cx-clean")) openCursorTables(true);
+  });
+  window.addEventListener("afterprint", function () {
+    if (!document.body.classList.contains("cx-clean")) openCursorTables(false);
   });
   document.getElementById("cols").addEventListener("change", function (e) { S.cols = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
   document.getElementById("height").addEventListener("change", function (e) { S.h = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
