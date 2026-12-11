@@ -14,8 +14,9 @@
 ## 1. 설치
 
 ```bash
+mkdir -p /MCP_TEMP_/scripts/1_primesim_dm
 cd /proj/tools/primesim-dm
-python3 mcp/deploy.py <MCP.py 폴더>/scripts
+python3 mcp/deploy.py /MCP_TEMP_/scripts/1_primesim_dm
 ```
 
 `mcp/MCP_tools.py` 내용을 `MCP.py`의 **"TOOL 정의" 구역**에 붙여 넣고 MCP 서버를 재시작합니다.
@@ -25,7 +26,7 @@ python3 mcp/deploy.py <MCP.py 폴더>/scripts
 ```bash
 cd /proj/tools/primesim-dm
 git pull
-python3 mcp/deploy.py <MCP.py 폴더>/scripts --overwrite
+python3 mcp/deploy.py /MCP_TEMP_/scripts/1_primesim_dm --overwrite
 ```
 
 재시작은 필요 없습니다. (`MCP_tools.py`가 바뀐 경우만 다시 붙여 넣고 재시작)
@@ -45,6 +46,7 @@ agent에게 덱 **절대 경로**와 함께 부탁합니다.
 
 | 상황 | 해결 |
 |---|---|
-| 중간에 끊김 (큰 덱) | `MCP.py`의 `run_script` 시간 제한을 늘림 |
+| 폴더 이름이 다름 | `MCP_tools.py`의 `DM_SCRIPTS = "1_primesim_dm"` 을 고침 (`SCRIPTS_DIR` 아래 하위 폴더 이름) |
+| 중간에 끊김 (큰 덱) | `MCP_tools.py`의 `DM_TIMEOUT_SEC` (기본 600초)를 늘림. 넘기지 않으면 `run_script` 기본 60초 |
 | 노드마다 골라서 종단 | 직접 실행: `primesim-dm terminate /abs/deck.sp --gui` |
-| 동작 확인 | `cd <MCP.py 폴더>/scripts` 후 `python3 check_dm_deck_errors.py --deck /abs/deck.sp --json` |
+| 동작 확인 | `cd /MCP_TEMP_/scripts/1_primesim_dm` 후 `python3 check_dm_deck_errors.py --deck /abs/deck.sp --json` |
