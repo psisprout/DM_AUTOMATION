@@ -3679,7 +3679,8 @@ class TdrPanel(QtWidgets.QWidget):
                                                             "HTML (*.html)")
         if not path:
             return
-        self.tdr.write_html(list(self.curves.values()), path, settings=self.settings())
+        self.tdr.write_html(list(self.curves.values()), path, settings=self.settings(),
+                            project=self.project)
         self.main._status(f"saved {path}")
 
     def save_csv(self, path: Optional[str] = None) -> None:

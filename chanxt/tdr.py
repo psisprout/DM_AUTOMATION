@@ -709,9 +709,23 @@ def write_csv(curves: Sequence[TdrCurve], path: str) -> None:
 
 
 def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",
-               settings: Optional[TdrSettings] = None, max_points: int = 4000) -> None:
-    """The plot-builder page (as the S-parameter report): one window per port to start."""
+               settings: Optional[TdrSettings] = None, max_points: int = 4000,
+               project: Optional[Project] = None) -> None:
+    """The plot-builder page (as the S-parameter report): one window per port to start.
+
+    With ``project`` the ports' nets (port mapping) give the Net group / Channel
+    filters; without it the port names do."""
+    from .connect import net_groups
     from .export import plot_page_data, render_html, series_id
+
+    port_net: Dict[tuple, str] = {}
+    if project is not None:
+        for spec in project.models:
+            for name, pm in zip(spec.port_names, spec.ports):
+                if pm.net.strip():
+                    port_net[(spec.alias, name)] = pm.net.strip()
+    net_of = {c.port: port_net.get((c.model, c.port), c.port) for c in curves}
+    groups = net_groups(sorted(set(net_of.values())))
 
     models: List[str] = []
     keys: List[dict] = []
@@ -723,8 +737,9 @@ def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",
         kk = (c.port, c.source)
         if kk not in kidx:
             kidx[kk] = len(keys)
+            grp, chan = groups.get(net_of[c.port], ("", ""))
             keys.append({"id": f"{c.port}|{c.source}", "l": f"{c.port} ({c.source})",
-                         "g": [c.source], "n": 0})
+                         "g": [c.source, grp, chan], "n": 0})
         step = max(1, len(c.time) // max_points)
         xs.append(c.time[::step] * 1e9)
         series.append((kidx[kk], models.index(c.model), len(xs) - 1, c.ohm[::step]))
@@ -735,7 +750,7 @@ def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",
                 f"{'open' if settings.others == 'open' else 'at Z0'}, termination ports with "
                 "their loads; one port driven at a time")
     data = plot_page_data(
-        title, xlabel="Time (ns)", ylabel="Impedance (Ω)", facets=["Engine"],
+        title, xlabel="Time (ns)", ylabel="Impedance (Ω)", facets=["Engine", "Net group", "Channel"],
         models=[{"alias": m, "path": ""} for m in models], xs=xs, keys=keys, series=series,
         panes=([{"title": "All ports", "items": [i for v in panes.values() for i in v]}]
                + [{"title": p, "items": items} for p, items in panes.items()])

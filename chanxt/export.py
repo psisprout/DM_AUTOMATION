@@ -160,12 +160,16 @@ def build_report(
 
     all_keys = sort_keys(analysis, all_keys)
     kidx = {k: i for i, k in enumerate(all_keys)}
+    from .connect import net_groups
+
+    groups = net_groups(sorted({k.victim for k in all_keys if k.victim}))
     key_rows = []
     for key in all_keys:
+        grp, chan = groups.get(key.victim, ("", ""))
         key_rows.append({
             "id": key_id(key),
             "l": analysis.label(key),
-            "g": [key.scen, _metric(key), key.obs],
+            "g": [key.scen, _metric(key), key.obs, grp, chan],
             "n": round(analysis.nyquist_hz(key) / 1e9, 6),
         })
     series = []
@@ -194,7 +198,7 @@ def build_report(
         title,
         xlabel="Frequency (GHz)",
         ylabel="dB",
-        facets=["Scenario", "Metric", "Observed at"],
+        facets=["Scenario", "Metric", "Observed at", "Net group", "Channel"],
         models=[{"alias": m, "path": analysis.models[m].network.path} for m in models],
         xs=[analysis.models[m].freq / 1e9 for m in models],
         keys=key_rows,

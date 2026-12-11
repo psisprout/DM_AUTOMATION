@@ -318,6 +318,42 @@ def net_keys(names: Sequence[str]) -> Dict[str, NetKey]:
     return keys
 
 
+#: signal words a group name is reduced to (swck / pwck / nwck -> WCK)
+NET_BASES = ("wck", "rdqs", "dqs", "dq", "dmi", "dm", "ca", "cs", "ck", "cke", "reset", "zq", "odt")
+_NOT_CHANNEL = (set(_POL_TOKENS) | {"t", "c", "n", "p"}) - {"b"}  # a "b" left over is channel B
+
+
+def net_group(k: NetKey) -> Tuple[str, str]:
+    """``(group, channel)`` of a net: ``LP5X_DQ3_A`` -> ("DQ", "A"), ``swckb0`` ->
+    ("WCK", ""), ``CH1_DM0`` -> ("DM", "1"), ``DQ12_CH2`` -> ("DQ", "2")."""
+    word, ow, on = k.word, list(k.other_words), list(k.other_nums)
+    chan = ""
+    if word == "ch" and k.index is not None:  # DQ12_CH2: the index belongs to the channel
+        chan = str(k.index)
+        word = next((w for w in reversed(ow) if len(w) >= 2 and w != "ch"), word)
+    if word not in NET_BASES:
+        for b in NET_BASES:
+            if len(word) == len(b) + 1 and word.endswith(b) and word[0] in "spn":
+                word = b
+                break
+    if not chan:
+        for w in ow:
+            m = re.match(r"^ch([a-z]|\d+)?$", w)
+            if m:
+                chan = (m.group(1) or (str(on[0]) if on else "")).upper()
+                break
+        else:
+            singles = [w for w in ow if len(w) == 1 and w not in _NOT_CHANNEL]
+            if singles:
+                chan = singles[-1].upper()
+    return word.upper(), chan
+
+
+def net_groups(names: Sequence[str]) -> Dict[str, Tuple[str, str]]:
+    """:func:`net_group` of every name (read together, as :func:`net_keys`)."""
+    return {n: net_group(k) for n, k in net_keys(names).items()}
+
+
 #: words that name the same signal
 SYNONYMS = {"clk": "ck", "rst": "reset", "dm": "dmi"}
 

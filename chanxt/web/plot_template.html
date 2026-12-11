@@ -102,6 +102,12 @@
   .cx-sheetname { display: none; color: var(--muted); font-size: 14px; }
   body.cx-clean.cx-multi .cx-sheetname { display: block; }
   .cx-move select { font-size: 12px; padding: 0 2px; }
+  .facet .all { font-size: 11px; color: var(--accent); cursor: pointer; margin-left: 2px; user-select: none; }
+  .mk { border: 1px solid var(--accent); border-radius: 6px; padding: 6px; background: var(--accent-soft);
+        display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .mk > b { flex-basis: 100%; }
+  .mk label { white-space: nowrap; font-size: 12px; }
+  .mk .muted { font-size: 11px; flex-basis: 100%; }
   .cx-cur .cx-cbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0; }
   .cx-cur .cx-cbar input[type=number] { width: 80px; }
   .cx-cur .cx-cbar button, .cx-cur .cx-cbar label { font-size: 12px; }
@@ -190,6 +196,16 @@
       <button id="addshown" title="Add every listed curve to the plot">Add listed</button>
       <button id="remshown" title="Remove every listed curve from the plot">Remove listed</button>
       <span class="muted" id="nshown"></span>
+    </div>
+    <div class="mk" id="mk">
+      <b>Make plots from the listed curves</b>
+      <span class="muted">Filter the list first (chips: click = on / off, double-click = only this; search: <code>DQ, DM</code> = either).
+        Then one plot per:</span>
+      <span id="mk-dims"></span>
+      <label>colour by <select id="mk-color" title="Same colour for the same value (e.g. one colour per package)"></select></label>
+      <select id="mk-dest" title="Where the new plots go"><option value="new">on a new sheet</option><option value="here">on this sheet</option></select>
+      <button class="primary" id="mk-go">Make plots</button>
+      <span class="muted" id="mk-n"></span>
     </div>
     <div class="muted" style="font-size:12px">Click a curve to add it to / remove it from the selected plot(s). Shift-click adds the run since the last click. Ctrl/⌘-click plots to select several.</div>
     <div id="list"></div>
@@ -345,14 +361,25 @@
     var row = document.createElement("div");
     row.className = "facet";
     row.innerHTML = "<b>" + esc(name) + "</b>";
+    var chips = [];
+    function paint() { chips.forEach(function (x) { x.c.classList.toggle("off", on[x.v] === false); }); listFrom = 0; drawList(); }
     values.forEach(function (v) {
       var c = document.createElement("span");
       c.className = "chip"; c.textContent = label ? label(v) : (v || "(none)");
-      c.addEventListener("click", function () {
-        on[v] = on[v] === false; c.classList.toggle("off", on[v] === false); listFrom = 0; drawList();
+      c.title = "Click: on / off.  Double-click: only this one (again: all)";
+      c.addEventListener("click", function () { on[v] = on[v] === false; paint(); });
+      c.addEventListener("dblclick", function () {
+        var solo = values.every(function (w) { return (w === v) === (on[w] !== false); });
+        values.forEach(function (w) { on[w] = solo || w === v; });
+        paint();
       });
+      chips.push({ c: c, v: v });
       row.appendChild(c);
     });
+    var all = document.createElement("span");
+    all.className = "all"; all.textContent = "all"; all.title = "Every value on";
+    all.addEventListener("click", function () { values.forEach(function (w) { on[w] = true; }); paint(); });
+    row.appendChild(all);
     fdiv.appendChild(row);
   }
   D.facets.forEach(function (f, fi) {
@@ -363,6 +390,23 @@
   var mvals = D.models.map(function (m, i) { return i; });
   var mon = {};
   facetRow("Models", mvals, mon, function (i) { return MSHORT[i]; });
+  // parts of the model names (pkgA_ch0 ... pkgD_ch3: "pkgA".."pkgD" and "ch0".."ch3"), when
+  // every name splits into the same number of parts: filters and plot splits of their own
+  var MPARTS = (function () {
+    if (D.models.length < 3) return [];
+    var toks = MSHORT.map(function (n) { return n.split(/[_\-. ]+/).filter(Boolean); });
+    var len = toks[0].length;
+    if (len < 2 || !toks.every(function (t) { return t.length === len; })) return [];
+    var out = [];
+    for (var j = 0; j < len; j++) {
+      var vals = [];
+      toks.forEach(function (t) { if (vals.indexOf(t[j]) < 0) vals.push(t[j]); });
+      if (vals.length > 1 && vals.length < D.models.length)
+        out.push({ name: "Model part " + (j + 1), vals: vals, of: toks.map(function (t) { return t[j]; }), on: {} });
+    }
+    return out.length > 1 ? out : [];
+  })();
+  MPARTS.forEach(function (mp) { facetRow(mp.name, mp.vals, mp.on); });
 
   function matcher(q) {
     q = q.trim();
@@ -371,10 +415,22 @@
       try { var rx = new RegExp(q.slice(1, -1), "i"); return function (s) { return rx.test(s); }; }
       catch (e) { /* use words */ }
     }
-    var words = q.toLowerCase().split(/\s+/);
-    return function (s) { for (var i = 0; i < words.length; i++) if (s.indexOf(words[i]) < 0) return false; return true; };
+    // "a b" = both words; "a b, c" = (a and b) or c
+    var alts = q.toLowerCase().split(",").map(function (x) { return x.trim().split(/\s+/).filter(Boolean); })
+      .filter(function (w) { return w.length; });
+    return function (s) {
+      for (var a = 0; a < alts.length; a++) {
+        var ok = true;
+        for (var i = 0; i < alts[a].length; i++) if (s.indexOf(alts[a][i]) < 0) { ok = false; break; }
+        if (ok) return true;
+      }
+      return !alts.length;
+    };
   }
-  function modelsOn() { return D.models.map(function (m, i) { return mon[i] !== false; }); }
+  function modelsOn() {
+    return D.models.map(function (m, i) {
+      return mon[i] !== false && MPARTS.every(function (mp) { return mp.on[mp.of[i]] !== false; }); });
+  }
   var shown = [], listFrom = 0, lastClick = -1;
   function filtered() {
     var m = matcher(document.getElementById("q").value), mo = modelsOn(), out = [];
@@ -420,6 +476,7 @@
     list.innerHTML = html.join("");
     list.querySelectorAll(".row[data-some] input").forEach(function (i) { i.indeterminate = true; });
     document.getElementById("nshown").textContent = shown.length + " curve(s) listed";
+    if (typeof mkCount === "function" && document.getElementById("mk-n")) mkCount();
     var names = tp.map(function (p) { return p.title; });
     document.getElementById("target").textContent = !tp.length ? "(no plot - press + New plot)" :
       (names.length > 3 ? names.slice(0, 3).join(", ") + " …" : names.join(", ")) +
@@ -1060,6 +1117,87 @@
     });
   });
 
+  // ---------------------------------------------------------------- make plots
+  // one plot per combination of the ticked dimensions, from the curves the list shows now
+  var DIMS = [];
+  if (D.models.length > 1) DIMS.push({ name: "Model", val: function (k, si) { return MSHORT[D.series[si][1]]; },
+                                       ord: function (k, si) { return D.series[si][1]; } });
+  MPARTS.forEach(function (mp) {
+    DIMS.push({ name: mp.name, val: function (k, si) { return mp.of[D.series[si][1]]; },
+                ord: function (k, si) { return mp.vals.indexOf(mp.of[D.series[si][1]]); } });
+  });
+  D.facets.forEach(function (f, fi) {
+    var vals = [];
+    D.keys.forEach(function (k) { if (vals.indexOf(k.g[fi]) < 0) vals.push(k.g[fi]); });
+    if (vals.length < 2) return;
+    DIMS.push({ name: f, val: function (k) { return D.keys[k].g[fi] || "(none)"; },
+                ord: function (k) { return vals.indexOf(D.keys[k].g[fi]); } });
+  });
+  DIMS.push({ name: "Curve", val: function (k) { return D.keys[k].l; }, ord: function (k) { return k; } });
+  var mkOn = {};
+  DIMS.forEach(function (d) { mkOn[d.name] = d.name === "Model" || d.name === "Metric"; });
+  if (!DIMS.some(function (d) { return mkOn[d.name]; }) && DIMS.length > 1) mkOn[DIMS[0].name] = true;
+  document.getElementById("mk-dims").innerHTML = DIMS.map(function (d, i) {
+    return '<label><input type="checkbox" data-i="' + i + '"' + (mkOn[d.name] ? " checked" : "") + "> " + esc(d.name) + "</label>";
+  }).join(" ");
+  document.getElementById("mk-color").innerHTML = '<option value="">order in the plot</option>' +
+    DIMS.map(function (d, i) { return d.name === "Curve" ? "" : '<option value="' + i + '">' + esc(d.name) + "</option>"; }).join("");
+  document.getElementById("mk-dims").addEventListener("change", function (e) {
+    var d = DIMS[+e.target.dataset.i]; if (d) mkOn[d.name] = e.target.checked; mkCount(); });
+  function mkGroups() {
+    if (!DIMS) return [];
+    var dims = DIMS.filter(function (d) { return mkOn[d.name]; }), groups = {}, order = [];
+    shown.forEach(function (k) {
+      keySeries(k).forEach(function (si) {
+        var vals = dims.map(function (d) { return d.val(k, si); });
+        var id = vals.join("\u0001");
+        if (!groups[id]) {
+          groups[id] = { title: vals.join(" · ") || "Listed curves", items: [],
+                         ord: dims.map(function (d) { return d.ord(k, si); }) };
+          order.push(id);
+        }
+        groups[id].items.push(SID[si]);
+        (groups[id].src || (groups[id].src = [])).push([k, si]);
+      });
+    });
+    return order.map(function (id) { return groups[id]; }).sort(function (a, b) {
+      for (var i = 0; i < a.ord.length; i++) if (a.ord[i] !== b.ord[i]) return a.ord[i] - b.ord[i];
+      return 0; });
+  }
+  function mkCount() {
+    if (!DIMS) return;
+    var g = mkGroups(), n = g.reduce(function (s, x) { return s + x.items.length; }, 0);
+    document.getElementById("mk-n").textContent = shown.length ? g.length + " plot(s), " + n + " trace(s)" : "no curve listed";
+  }
+  function makePlots() {
+    var g = mkGroups();
+    if (!g.length) { alert("No curve is listed - loosen the search or the chips."); return; }
+    if (g.length > 60 && !confirm("Make " + g.length + " plots?")) return;
+    var dest = document.getElementById("mk-dest").value, sheet = S.sheet;
+    if (dest === "new") {
+      var dims = DIMS.filter(function (d) { return mkOn[d.name]; }).map(function (d) { return d.name; });
+      var name = prompt("Name of the new sheet", dims.length ? "By " + dims.join(" × ") : "Listed curves");
+      if (name === null) return;
+      sheet = newSheet(name.trim() || undefined).id;
+    }
+    // a lone empty plot on this sheet is replaced
+    var here = sheetPanes(sheet);
+    if (here.length === 1 && !here[0].items.length) {
+      var i0 = S.panes.indexOf(here[0]); S.panes.splice(i0, 1); dropCard(here[0], i0);
+    }
+    var cdim = DIMS[document.getElementById("mk-color").value];
+    var made = g.map(function (x) {
+      var p = pane(x.title, x.items); p.sheet = sheet;
+      if (cdim) p.items.forEach(function (t, i) {
+        var o = cdim.ord(x.src[i][0], x.src[i][1]); t.color = PALETTE[Math.max(0, o) % PALETTE.length]; });
+      S.panes.push(p); addCard(p); return p; });
+    if (sheet !== S.sheet) S.sheet = sheet;
+    targets = [made[0].id]; anchor = targets[0];
+    layoutCards(); drawList(); save();
+    cards[made[0].id].scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  document.getElementById("mk-go").addEventListener("click", makePlots);
+
   // ---------------------------------------------------------------- toolbar
   function applyView() {
     main.style.setProperty("--cols", S.cols);
@@ -1192,7 +1330,7 @@
   window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
                          targets: function () { return targets.slice(); }, clean: setClean,
                          cursorCsv: function () { return cursorCsv(S.panes); }, showSheet: showSheet,
-                         sendPanes: sendPanes, sendTraces: sendTraces };
+                         sendPanes: sendPanes, sendTraces: sendTraces, makePlots: makePlots };
 })();
 </script>
 </body>

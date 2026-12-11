@@ -12,7 +12,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from chanxt.analysis import Analysis  # noqa: E402
-from chanxt.connect import auto_pairs, join, match_pairs, net_keys, renormalize, resample  # noqa: E402
+from chanxt.connect import auto_pairs, join, match_pairs, net_groups, net_keys, renormalize, resample  # noqa: E402
 from chanxt.project import Project  # noqa: E402
 from chanxt.touchstone import Network, read_touchstone, s_to_z, write_touchstone, y_to_s, z_to_s  # noqa: E402
 from chanxt.workflow import add_combined, add_model, load_networks, users_of  # noqa: E402
@@ -196,6 +196,22 @@ class SimilarNames(unittest.TestCase):
     def test_ties_are_flagged(self):
         got = self.pairs(["dq3"], ["DQ3_A", "DQ3_B"])
         self.assertTrue(got["dq3"][2])
+
+
+class NetGroups(unittest.TestCase):
+    """Net group / channel of a net name, for the report's filters and plot splits."""
+
+    def test_groups_and_channels(self):
+        want = {
+            "LP5X_DQ0_A": ("DQ", "A"), "LP5X_DM0_B": ("DM", "B"), "LP5X_DQS0_T_A": ("DQS", "A"),
+            "LP5X_WCK0_C_A": ("WCK", "A"), "LP5X_CA3_A": ("CA", "A"), "LP5X_CK_T_A": ("CK", "A"),
+            "CHA_DQ3": ("DQ", "A"), "CHB_DQ3": ("DQ", "B"), "CH1_DM0": ("DM", "1"), "DQ12_CH2": ("DQ", "2"),
+            "swck0": ("WCK", ""), "swckb0": ("WCK", ""), "pwck1": ("WCK", ""), "nwck1": ("WCK", ""),
+            "DQ3": ("DQ", ""), "RDQS0_t": ("RDQS", ""), "RESET_n": ("RESET", ""),
+        }
+        got = net_groups(list(want))
+        for name, g in want.items():
+            self.assertEqual(got[name], g, name)
 
 
 class Workflow(unittest.TestCase):

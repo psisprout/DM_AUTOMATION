@@ -209,6 +209,14 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * 만든 창과 스타일은 브라우저에 자동 저장되어 같은 파일을 다시 열면 그대로입니다.
     *Layout → Save*로 JSON을 받아 두면 다른 리포트(예: revC 모델로 다시 만든 리포트)에서 *Load*로 같은 구성을 불러옵니다.
     곡선은 이름(모델 + 시나리오/지표/위치/victim/aggressor)으로 찾으므로 없는 곡선만 빠집니다. *Reset*은 처음 구성으로 돌아갑니다.
+  * **한 번에 많이 그리기 (Make plots)** — 왼쪽 목록 위 파란 상자:
+    1. 칩으로 거릅니다. **칩 클릭 = 켜기/끄기, 더블클릭 = 그것만**(다시 더블클릭 = 모두), 줄 끝 *all* = 모두 켜기.
+       *Net group* 칩(CA/CK/WCK/DQS/DQ/DM …)과 *Channel* 칩은 net 이름에서 자동으로 만듭니다
+       (`LP5X_DQ3_A` → DQ / A, `swckb0` → WCK, `CH1_DM0` → DM / 1). 검색창에서 쉼표는 "또는"입니다(`DQ, DM`).
+    2. 모델 이름이 같은 개수의 부분으로 나뉘면(`pkgA_ch0` … `pkgD_ch3`) *Model part 1*(pkgA..D), *Model part 2*(ch0..3) 칩도 생깁니다.
+    3. *one plot per*에서 나눌 기준을 고르고(Model, Model part, Metric, Scenario, Observed at, Net group, Channel, Curve)
+       *colour by*로 같은 값끼리 같은 색을 고른 뒤 *Make plots* → 조합마다 창이 하나씩 **새 시트**(또는 이 시트)에 생깁니다.
+    * 예) DQ·DM만, IL만 → *Model* 기준 → 모델마다 창 1개(16개). *Model part 2* 기준 + *colour by Model part 1* → 채널마다 창 1개에 패키지 4종이 색별로.
   * **시트(페이지)**: 위의 *Sheets* 줄에서 *+ Sheet*로 시트를 더하고, 탭을 눌러 오가고, **더블클릭으로 이름을 바꾸고**, 현재 시트의 ×로 지웁니다.
     시트마다 그래프 창이 따로 있고, 새 시트는 빈 창 하나로 시작합니다. 탭 옆 숫자는 그 시트의 창 수입니다.
     * **창을 다른 시트로**: 창의 제목줄(제목칸 바깥 빈 곳)을 **끌어 시트 탭에 놓으면 이동**, **Ctrl(⌘)을 누른 채 놓으면 복사**입니다

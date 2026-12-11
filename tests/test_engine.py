@@ -634,11 +634,15 @@ class ExportTests(unittest.TestCase):
                     "plotly_relayout", "_cursors.csv", "body.cx-clean .cx-cvt", "openCursorTables",
                     # sheets, plots moved / copied between them, traces moved / copied between plots
                     'id="tabs"', 'id="sel-copyto"', 'id="sel-moveto"', "function sendPanes", "function sendTraces",
-                    'class="cx-bcopy"', 'class="cx-bmove"', "sheets: S.sheets.map"):
+                    'class="cx-bcopy"', 'class="cx-bmove"', "sheets: S.sheets.map",
+                    # make plots from the listed curves, chips "only this", model name parts
+                    'id="mk-go"', 'id="mk-color"', "function makePlots", "Model part ", "dblclick"):
             self.assertIn(bit, page)
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))
         self.assertEqual([x["alias"] for x in data["models"]], ["revA", "revB"])
+        self.assertEqual(data["facets"], ["Scenario", "Metric", "Observed at", "Net group", "Channel"])
+        self.assertTrue(all(len(k["g"]) == 5 for k in data["keys"]))
         # the windows it opens with: (IL, PSXT) x (WRITE, READ) x 2 models
         self.assertEqual(len(data["panes"]), 8)
         self.assertEqual(sum(len(p["items"]) for p in data["panes"]), 2 * len(self.keys))
