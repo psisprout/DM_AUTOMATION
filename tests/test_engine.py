@@ -631,7 +631,10 @@ class ExportTests(unittest.TestCase):
         self.assertIn("@media print", page)
         # cursors: per plot and for the selected plots, saved with the layout, CSV export
         for bit in ('id="sel-cadd"', 'id="sel-cexp"', 'class="cx-cur"', "cursors: p.cursors.slice()",
-                    "plotly_relayout", "_cursors.csv", "body.cx-clean .cx-cvt", "openCursorTables"):
+                    "plotly_relayout", "_cursors.csv", "body.cx-clean .cx-cvt", "openCursorTables",
+                    # sheets, plots moved / copied between them, traces moved / copied between plots
+                    'id="tabs"', 'id="sel-copyto"', 'id="sel-moveto"', "function sendPanes", "function sendTraces",
+                    'class="cx-bcopy"', 'class="cx-bmove"', "sheets: S.sheets.map"):
             self.assertIn(bit, page)
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
         data = json.loads(m.group(1))

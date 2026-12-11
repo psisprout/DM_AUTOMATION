@@ -92,6 +92,16 @@
   .cx-tr select { padding: 0 2px; font-size: 12px; }
   .cx-x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; }
   .cx-x:hover { color: #d33; }
+  .tabs { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding-top: 4px;
+          border-top: 1px dashed var(--line); }
+  .tabs .tab { border-radius: 4px 4px 0 0; padding: 2px 10px; }
+  .tabs .tab.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .tabs .tab .n { color: var(--muted); font-weight: 400; font-size: 11px; margin-left: 4px; }
+  .tabs .tab .cx-x { font-size: 13px; padding: 0 0 0 6px; }
+  .tabs .tab.drop { outline: 2px dashed var(--accent); }
+  .cx-sheetname { display: none; color: var(--muted); font-size: 14px; }
+  body.cx-clean.cx-multi .cx-sheetname { display: block; }
+  .cx-move select { font-size: 12px; padding: 0 2px; }
   .cx-cur .cx-cbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0; }
   .cx-cur .cx-cbar input[type=number] { width: 80px; }
   .cx-cur .cx-cbar button, .cx-cur .cx-cbar label { font-size: 12px; }
@@ -103,7 +113,7 @@
   .cx-ctab th input { width: 74px; font-size: 12px; padding: 0 3px; }
   .cx-ctab .cx-sw { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
   /* clean view (for screenshots): the page title and the plots only */
-  body.cx-clean .bar, body.cx-clean aside, body.cx-clean .meta, body.cx-clean .cx-head,
+  body.cx-clean .bar, body.cx-clean aside, body.cx-clean .tabs, body.cx-clean .meta, body.cx-clean .cx-head,
   body.cx-clean details.cx-tl, body.cx-clean .card.cx-nocur details.cx-cur, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
   body.cx-clean .wrap { grid-template-columns: minmax(0, 1fr); }
   /* the cursor table stays in the clean view, as plain text */
@@ -133,6 +143,7 @@
 <body>
 <header>
   <h1 id="title"></h1>
+  <div class="cx-sheetname" id="sheetname"></div>
   <div class="meta" id="meta"></div>
 </header>
 <div class="bar">
@@ -149,6 +160,7 @@
   <button id="loadlayout">Load</button>
   <button id="resetlayout" title="Back to the windows this report opened with">Reset</button>
   <input type="file" id="layoutfile" accept=".json,application/json" hidden>
+  <div class="tabs" id="tabs" title="Sheets: each holds its own plots. Double-click a sheet to rename it; drag a plot's title bar onto a sheet to move it (Ctrl/⌘: copy)."></div>
   <div class="bar2" id="sel-bar">
     <b>Selected plots</b> <span class="muted" id="sel-n"></span>
     <button id="sel-all" title="Select every plot (Ctrl/⌘-click a plot to add or drop it, Shift-click for a run)">Select all plots</button>
@@ -164,6 +176,8 @@
     <button id="sel-cadd" title="Put a cursor at this X on every selected plot">Add cursor</button>
     <button id="sel-cclr" title="Remove every cursor from the selected plots">Clear cursors</button>
     <button id="sel-cexp" title="Download the curve values at the cursors of the selected plots (CSV)">Export cursors</button>
+    <select id="sel-copyto" class="cx-sheetsel" title="Copy the selected plots to another sheet"><option value="">Copy plots to sheet…</option></select>
+    <select id="sel-moveto" class="cx-sheetsel" title="Move the selected plots to another sheet"><option value="">Move plots to sheet…</option></select>
   </div>
 </div>
 <button id="cx-exit" title="Show the controls again (Esc or C)">Show controls</button>
@@ -235,32 +249,51 @@
 
   // ---------------------------------------------------------------- state
   var STORE = "chanxt-plots:" + D.title + ":" + D.generated;
-  var uid = 0;
+  var uid = 0, suid = 0;
   function pane(title, items) {
-    return { id: ++uid, title: title, items: (items || []).filter(function (id) { return id in BYID; })
+    return { id: ++uid, sheet: 0, title: title, items: (items || []).filter(function (id) { return id in BYID; })
              .map(function (id) { return { id: id }; }), ymin: "", ymax: "", xmin: "", xmax: "", xlog: "",
              cursors: [] };
   }
   function initial() {
-    return { panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
-             markers: true, legend: "auto", theme: "", side: true };
+    return sheetsOk({ panes: D.panes.map(function (p) { return pane(p.title, p.items); }), cols: 2, h: 440,
+             markers: true, legend: "auto", theme: "", side: true, sheets: [], sheet: 0 });
   }
+  // every state has at least one sheet, a current one, and every plot on a sheet
+  function sheetsOk(st) {
+    if (!st.sheets || !st.sheets.length) st.sheets = [{ id: ++suid, name: "Sheet 1" }];
+    var ids = st.sheets.map(function (x) { return x.id; });
+    st.panes.forEach(function (p) { if (ids.indexOf(p.sheet) < 0) p.sheet = ids[0]; });
+    if (ids.indexOf(st.sheet) < 0) st.sheet = ids[0];
+    return st;
+  }
+  function sheetPanes(id) {
+    id = id === undefined ? S.sheet : id;
+    return S.panes.filter(function (p) { return p.sheet === id; });
+  }
+  function sheetById(id) { for (var i = 0; i < S.sheets.length; i++) if (S.sheets[i].id === id) return S.sheets[i]; return null; }
   var S = initial();
   try {
     var saved = JSON.parse(localStorage.getItem(STORE) || "null");
     if (saved && saved.panes) S = fromLayout(saved).state;
   } catch (e) { /* private window or blocked storage: start fresh */ }
-  if (!S.panes.length) S.panes.push(pane("Plot 1"));
+  function fillSheet() {
+    if (!sheetPanes().length) { var p0 = pane("Plot 1"); p0.sheet = S.sheet; S.panes.push(p0); return p0; }
+    return null;
+  }
+  fillSheet();
   // the plots curves go into: one or several (Ctrl/⌘-click, Shift-click)
-  var targets = [S.panes[0].id], anchor = S.panes[0].id;
+  var targets = [sheetPanes()[0].id], anchor = targets[0];
   var facetOn = D.facets.map(function () { return {}; });
   var modelOn = D.models.map(function () { return true; });
 
   function toLayout() {
     return { chanxt_layout: 1, cols: S.cols, h: S.h, markers: S.markers, legend: S.legend, theme: S.theme,
              side: S.side,
+             sheets: S.sheets.map(function (x) { return x.name; }),
+             sheet: Math.max(0, S.sheets.map(function (x) { return x.id; }).indexOf(S.sheet)),
              panes: S.panes.map(function (p) {
-               return { title: p.title, ymin: p.ymin, ymax: p.ymax, xmin: p.xmin, xmax: p.xmax,
+               return { sheet: S.sheets.map(function (x) { return x.id; }).indexOf(p.sheet), title: p.title, ymin: p.ymin, ymax: p.ymax, xmin: p.xmin, xmax: p.xmax,
                         xlog: p.xlog, cursors: p.cursors.slice(), items: p.items.map(function (t) {
                  var o = { id: t.id };
                  ["color", "width", "dash", "hidden"].forEach(function (k) { if (t[k] !== undefined) o[k] = t[k]; });
@@ -269,9 +302,12 @@
   }
   function fromLayout(L) {
     var missing = 0, st = { cols: L.cols || 2, h: L.h || 440, markers: L.markers !== false,
-      legend: L.legend === false ? "off" : (L.legend === true || !L.legend ? "auto" : L.legend), theme: L.theme || "", side: L.side !== false, panes: [] };
+      legend: L.legend === false ? "off" : (L.legend === true || !L.legend ? "auto" : L.legend), theme: L.theme || "", side: L.side !== false, panes: [],
+      sheets: (L.sheets || []).map(function (n) { return { id: ++suid, name: String(n || "Sheet") }; }), sheet: 0 };
+    if (st.sheets.length) st.sheet = (st.sheets[L.sheet] || st.sheets[0]).id;
     (L.panes || []).forEach(function (lp) {
       var p = pane(lp.title || "Plot");
+      var sh = st.sheets[lp.sheet]; if (sh) p.sheet = sh.id;
       p.ymin = lp.ymin || ""; p.ymax = lp.ymax || "";
       p.xmin = lp.xmin || ""; p.xmax = lp.xmax || ""; p.xlog = lp.xlog || "";
       p.cursors = (lp.cursors || []).map(Number).filter(isFinite);
@@ -282,7 +318,7 @@
       });
       st.panes.push(p);
     });
-    return { state: st, missing: missing };
+    return { state: sheetsOk(st), missing: missing };
   }
   var saveTimer = null;
   function flush() {
@@ -464,7 +500,9 @@
       DASHES.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select>" +
       '<button class="cx-bshow">Show</button><button class="cx-bhide">Hide</button>' +
       '<button class="cx-breset" title="Back to the theme colour / width / solid">Reset</button>' +
-      '<button class="cx-brm" title="Remove the ticked traces from this plot">Remove</button></div>' +
+      '<button class="cx-brm" title="Remove the ticked traces from this plot">Remove</button>' +
+      '<span class="cx-move"><select class="cx-bcopy" title="Copy the ticked traces (with their styles) to another plot"><option value="">copy to…</option></select>' +
+      '<select class="cx-bmove" title="Move the ticked traces (with their styles) to another plot"><option value="">move to…</option></select></span></div>' +
       '<div class="cx-traces"></div></details>' +
       '<details class="cx-cur"><summary></summary><div class="cx-cbar">' +
       '<input type="number" class="cx-cx" placeholder="x" step="any" title="X of a new cursor">' +
@@ -487,13 +525,54 @@
     q(".cx-del").addEventListener("click", function () {
       if (p.items.length && !confirm("Delete the plot '" + p.title + "'?")) return;
       var i = S.panes.indexOf(p); S.panes.splice(i, 1);
-      dropCard(p, i); layoutCards(); drawList(); save(); });
+      dropCard(p, i); var p0 = fillSheet(); if (p0) { addCard(p0); targets = [p0.id]; }
+      layoutCards(); drawList(); save(); });
     q(".cx-dup").addEventListener("click", function () {
-      var c = pane(p.title + " (copy)");
-      ["ymin", "ymax", "xmin", "xmax", "xlog"].forEach(function (k) { c[k] = p[k]; });
-      c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
-      c.cursors = p.cursors.slice();
+      var c = clonePane(p, p.title + " (copy)");
       S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setTargets([c.id]); layoutCards(); save(); });
+    // drag the title bar onto a sheet tab: move (Ctrl/⌘: copy) the plot there
+    var head = q(".cx-head");
+    head.draggable = true;
+    head.addEventListener("dragstart", function (e) {
+      if (e.target.closest && e.target !== head && e.target.closest("input, select, button")) { e.preventDefault(); return; }
+      dragPane = p.id; e.dataTransfer.effectAllowed = "copyMove";
+      try { e.dataTransfer.setData("text/plain", p.title); } catch (err) { /* old browsers */ }
+    });
+    head.addEventListener("dragend", function () { dragPane = null; });
+    // copy / move the ticked traces to another plot
+    function fillPaneSel(sel, label) {
+      var multi = S.sheets.length > 1, h = '<option value="">' + label + "</option>";
+      S.sheets.forEach(function (sh) {
+        var ps = sheetPanes(sh.id).filter(function (o) { return o !== p; });
+        if (!ps.length) return;
+        h += multi ? '<optgroup label="' + esc(sh.name) + '">' : "";
+        ps.forEach(function (o) { h += '<option value="' + o.id + '">' + esc(o.title) + "</option>"; });
+        h += multi ? "</optgroup>" : "";
+      });
+      sel.innerHTML = h + '<option value="new">(new plot)</option>';
+    }
+    ["cx-bcopy", "cx-bmove"].forEach(function (cls) {
+      var el = q("." + cls), label = cls === "cx-bcopy" ? "copy to…" : "move to…";
+      var fill = function () { fillPaneSel(el, label); };
+      el.addEventListener("mousedown", fill); el.addEventListener("focus", fill);
+      el.addEventListener("change", function () {
+        var v = el.value; el.value = "";
+        if (!v) return;
+        var ts = selected(p);
+        if (!ts.length) { nothing(); return; }
+        var to;
+        if (v === "new") {
+          to = pane(p.title + " (" + (cls === "cx-bcopy" ? "copy" : "moved") + ")"); to.sheet = p.sheet;
+          ["ymin", "ymax", "xmin", "xmax", "xlog"].forEach(function (k) { to[k] = p[k]; });
+          S.panes.splice(S.panes.indexOf(p) + 1, 0, to); addCard(to); layoutCards();
+        } else {
+          to = S.panes.filter(function (o) { return o.id === +v; })[0];
+        }
+        if (!to) return;
+        sendTraces(p, to, ts, cls === "cx-bmove");
+        flashNote(q(".cx-n"), ts.length + " trace(s) " + (cls === "cx-bmove" ? "moved" : "copied") + " to '" + to.title + "'");
+      });
+    });
     // bulk changes to the ticked traces
     function nothing() {
       var n = q(".cx-n"); n.textContent = "tick traces first ←"; n.style.color = "#d62728";
@@ -597,20 +676,27 @@
         if (cards[p.id] !== card) continue;
         if (lastW[p.id] === w) return;
         var before = lastW[p.id]; lastW[p.id] = w;
-        if (before === undefined || !e.target.dataset.drawn) return;
+        if (before === undefined || !e.target.dataset.drawn || !w || !e.target.isConnected) return;
         clearTimeout(e.target._fit);
-        e.target._fit = setTimeout(function () { render(p, true); Plotly.Plots.resize(e.target); }, 80);
+        e.target._fit = setTimeout(function () {
+          if (!e.target.isConnected || !e.target.dataset.drawn) return;  // on a sheet not shown now
+          render(p, true); Plotly.Plots.resize(e.target); }, 80);
       }
     });
   });
   function layoutCards() {
-    S.panes.forEach(function (p) { main.appendChild(cards[p.id]); });
-    markTargets();
+    S.panes.forEach(function (p) {
+      var c = cards[p.id]; if (!c) return;
+      if (p.sheet === S.sheet) main.appendChild(c); else if (c.parentNode) c.parentNode.removeChild(c);
+    });
+    targets = targets.filter(function (id) { return sheetPanes().some(function (p) { return p.id === id; }); });
+    if (!targets.length && sheetPanes().length) { targets = [sheetPanes()[0].id]; anchor = targets[0]; }
+    markTargets(); drawTabs();
   }
   function markTargets() {
     Object.keys(cards).forEach(function (id) { cards[id].classList.toggle("active", targets.indexOf(+id) >= 0); });
     var n = targets.length;
-    document.getElementById("sel-n").textContent = n ? n + " of " + S.panes.length : "none";
+    document.getElementById("sel-n").textContent = n ? n + " of " + sheetPanes().length : "none";
     var first = targetPanes()[0];
     if (first) {
       ["xmin", "xmax", "ymin", "ymax"].forEach(function (k) { document.getElementById("sel-" + k).value = first[k] || ""; });
@@ -624,7 +710,7 @@
   // a plain click makes the plot the only target (unless it lands on a control of a
   // plot that is already selected); Ctrl/⌘ adds or drops it; Shift selects the run
   function pick(id, ev) {
-    var order = S.panes.map(function (p) { return p.id; });
+    var order = sheetPanes().map(function (p) { return p.id; });
     if (ev.ctrlKey || ev.metaKey) {
       var at = targets.indexOf(id), next = targets.slice();
       if (at >= 0) next.splice(at, 1); else next.push(id);
@@ -641,7 +727,8 @@
     var el = cards[p.id]; Plotly.purge(el.querySelector(".cx-plot")); el.remove(); delete cards[p.id];
     var at = targets.indexOf(p.id);
     if (at >= 0) targets.splice(at, 1);
-    if (!targets.length && S.panes.length) targets = [S.panes[Math.max(0, Math.min(i, S.panes.length) - 1)].id];
+    var rest = sheetPanes();
+    if (!targets.length && rest.length) targets = [rest[0].id];
   }
 
   var visible = {};
@@ -852,6 +939,127 @@
   function changed(p) { render(p); drawList(); save(); }
   function changedMany(ps) { ps.forEach(function (p) { render(p); }); drawList(); save(); }
 
+  // ---------------------------------------------------------------- sheets
+  var dragPane = null;
+  function clonePane(p, title) {
+    var c = pane(title); c.sheet = p.sheet;
+    ["ymin", "ymax", "xmin", "xmax", "xlog"].forEach(function (k) { c[k] = p[k]; });
+    c.items = p.items.map(function (t) { return JSON.parse(JSON.stringify(t)); });
+    c.cursors = p.cursors.slice();
+    return c;
+  }
+  function flashNote(el, text) {
+    if (!el) return;
+    el.textContent = text; el.style.color = "var(--accent)";
+    setTimeout(function () { el.style.color = ""; }, 2000);
+  }
+  // copy / move traces (styles kept); a trace already in the target is left as it is there
+  function sendTraces(from, to, ts, move) {
+    var have = {}; to.items.forEach(function (t) { have[t.id] = 1; });
+    ts.forEach(function (t) { if (!have[t.id]) { to.items.push(JSON.parse(JSON.stringify(t))); have[t.id] = 1; } });
+    if (move && to !== from) {
+      var drop = {}; ts.forEach(function (t) { drop[t.id] = 1; });
+      from.items = from.items.filter(function (t) { return !drop[t.id]; });
+    }
+    picked[from.id] = {};
+    render(from); render(to); drawList(); save();
+  }
+  function drawTabs() {
+    var el = document.getElementById("tabs"), h = "";
+    S.sheets.forEach(function (sh) {
+      var n = sheetPanes(sh.id).length;
+      h += '<button class="tab' + (sh.id === S.sheet ? " on" : "") + '" data-s="' + sh.id + '" title="Double-click to rename">' +
+        esc(sh.name) + '<span class="n">' + n + "</span>" +
+        (S.sheets.length > 1 && sh.id === S.sheet ? '<span class="cx-x cx-sdel" title="Delete this sheet">×</span>' : "") + "</button>";
+    });
+    el.innerHTML = '<span class="muted">Sheets</span>' + h +
+      '<button id="addsheet" title="A new sheet with an empty plot">+ Sheet</button>';
+    document.body.classList.toggle("cx-multi", S.sheets.length > 1);
+    var cur = sheetById(S.sheet);
+    document.getElementById("sheetname").textContent = cur ? cur.name : "";
+  }
+  function newSheet(name) {
+    var sh = { id: ++suid, name: name || "Sheet " + (S.sheets.length + 1) };
+    S.sheets.push(sh); return sh;
+  }
+  function showSheet(id) {
+    S.sheet = id;
+    var p0 = fillSheet(); if (p0) addCard(p0);
+    targets = []; layoutCards(); drawList(); save();
+  }
+  // send plots to another sheet: move them, or copy them (title, curves, styles, axes, cursors)
+  function sendPanes(ps, sheetId, copy) {
+    if (!ps.length) return;
+    ps.forEach(function (p) {
+      if (copy) { var c = clonePane(p, p.title); c.sheet = sheetId; S.panes.push(c); addCard(c); }
+      else p.sheet = sheetId;
+    });
+    var p0 = fillSheet(); if (p0) addCard(p0);
+    layoutCards(); drawList(); save();
+  }
+  function askSheet(v) {
+    if (v !== "new") return +v;
+    var name = prompt("Name of the new sheet", "Sheet " + (S.sheets.length + 1));
+    if (name === null) return 0;
+    var sh = newSheet(name.trim()); drawTabs(); return sh.id;
+  }
+  var tabsEl = document.getElementById("tabs");
+  tabsEl.addEventListener("click", function (e) {
+    if (e.target.id === "addsheet") { var sh = newSheet(); showSheet(sh.id); return; }
+    var tab = e.target.closest(".tab"); if (!tab) return;
+    var id = +tab.dataset.s;
+    if (e.target.classList.contains("cx-sdel")) {
+      var ps = sheetPanes(id), curves = ps.some(function (p) { return p.items.length; });
+      var sh = sheetById(id);
+      if (curves && !confirm("Delete the sheet '" + sh.name + "' and its " + ps.length + " plot(s)?")) return;
+      ps.forEach(function (p) { var i = S.panes.indexOf(p); S.panes.splice(i, 1); dropCard(p, i); });
+      S.sheets = S.sheets.filter(function (x) { return x.id !== id; });
+      showSheet(S.sheets[0].id); return;
+    }
+    if (id !== S.sheet) showSheet(id);
+  });
+  tabsEl.addEventListener("dblclick", function (e) {
+    var tab = e.target.closest(".tab"); if (!tab) return;
+    var sh = sheetById(+tab.dataset.s);
+    var name = prompt("Sheet name", sh.name);
+    if (name !== null && name.trim()) { sh.name = name.trim(); drawTabs(); save(); }
+  });
+  tabsEl.addEventListener("dragover", function (e) {
+    var tab = e.target.closest(".tab"); if (!tab || dragPane === null) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? "copy" : "move";
+    tabsEl.querySelectorAll(".tab.drop").forEach(function (t) { if (t !== tab) t.classList.remove("drop"); });
+    tab.classList.add("drop");
+  });
+  tabsEl.addEventListener("dragleave", function (e) {
+    var tab = e.target.closest(".tab"); if (tab) tab.classList.remove("drop"); });
+  tabsEl.addEventListener("drop", function (e) {
+    var tab = e.target.closest(".tab"); if (!tab || dragPane === null) return;
+    e.preventDefault(); tab.classList.remove("drop");
+    var id = +tab.dataset.s, p = S.panes.filter(function (o) { return o.id === dragPane; })[0];
+    dragPane = null;
+    if (!p) return;
+    var copy = e.ctrlKey || e.metaKey;
+    if (id === p.sheet && !copy) return;
+    // the plot and the other selected plots of its sheet go together
+    var ps = targets.indexOf(p.id) >= 0 ? targetPanes() : [p];
+    sendPanes(ps, id, copy);
+  });
+  document.querySelectorAll(".cx-sheetsel").forEach(function (el) {
+    var copy = el.id === "sel-copyto", label = copy ? "Copy plots to sheet…" : "Move plots to sheet…";
+    var fill = function () {
+      el.innerHTML = '<option value="">' + label + "</option>" + S.sheets.filter(function (sh) {
+        return copy || sh.id !== S.sheet; }).map(function (sh) {
+        return '<option value="' + sh.id + '">' + esc(sh.name) + (sh.id === S.sheet ? " (this sheet)" : "") + "</option>"; }).join("") +
+        '<option value="new">(new sheet…)</option>';
+    };
+    el.addEventListener("mousedown", fill); el.addEventListener("focus", fill);
+    el.addEventListener("change", function () {
+      var v = el.value; el.value = ""; if (!v) return;
+      var id = askSheet(v); if (!id) return;
+      sendPanes(targetPanes(), id, copy);
+    });
+  });
+
   // ---------------------------------------------------------------- toolbar
   function applyView() {
     main.style.setProperty("--cols", S.cols);
@@ -867,7 +1075,7 @@
   }
   function redrawAll() { S.panes.forEach(function (p) { render(p); }); }
   document.getElementById("newpane").addEventListener("click", function () {
-    var p = pane("Plot " + (S.panes.length + 1)); S.panes.push(p); addCard(p); layoutCards(); setTargets([p.id]);
+    var p = pane("Plot " + (sheetPanes().length + 1)); p.sheet = S.sheet; S.panes.push(p); addCard(p); layoutCards(); setTargets([p.id]);
     if (!S.side) { S.side = true; applyView(); }
     cards[p.id].scrollIntoView({ behavior: "smooth", block: "nearest" }); save();
   });
@@ -920,8 +1128,8 @@
   function rebuild() {
     Object.keys(cards).forEach(function (id) { Plotly.purge(cards[id].querySelector(".cx-plot")); cards[id].remove(); });
     cards = {}; visible = {};
-    if (!S.panes.length) S.panes.push(pane("Plot 1"));
-    targets = [S.panes[0].id]; anchor = targets[0];
+    fillSheet();
+    targets = [sheetPanes()[0].id]; anchor = targets[0];
     S.panes.forEach(addCard); applyView(); layoutCards(); drawList(); save();
   }
   document.getElementById("savelayout").addEventListener("click", function () {
@@ -946,7 +1154,7 @@
   });
 
   document.getElementById("sel-all").addEventListener("click", function () {
-    setTargets(S.panes.map(function (p) { return p.id; })); });
+    setTargets(sheetPanes().map(function (p) { return p.id; })); });
   document.getElementById("sel-apply").addEventListener("click", function () {
     var tp = targetPanes(), v = function (k) { return document.getElementById("sel-" + k).value; };
     tp.forEach(function (p) {
@@ -975,7 +1183,7 @@
     var tp = targetPanes();
     if (!tp.length || !confirm("Delete " + tp.length + " plot(s)?")) return;
     tp.forEach(function (p) { var i = S.panes.indexOf(p); S.panes.splice(i, 1); dropCard(p, i); });
-    if (!S.panes.length) { var p0 = pane("Plot 1"); S.panes.push(p0); addCard(p0); targets = [p0.id]; }
+    var p0 = fillSheet(); if (p0) { addCard(p0); targets = [p0.id]; }
     layoutCards(); drawList(); save();
   });
 
@@ -983,7 +1191,8 @@
   applyView(); layoutCards(); drawList();
   window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
                          targets: function () { return targets.slice(); }, clean: setClean,
-                         cursorCsv: function () { return cursorCsv(S.panes); } };
+                         cursorCsv: function () { return cursorCsv(S.panes); }, showSheet: showSheet,
+                         sendPanes: sendPanes, sendTraces: sendTraces };
 })();
 </script>
 </body>
