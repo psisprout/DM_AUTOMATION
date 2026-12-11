@@ -20,26 +20,30 @@ primesim-dm 기능 4개를 사내 AI agent(codemate / opencode)가 쓰는 tool �
 | 저장소 파일 | 사내 위치 | 내용 |
 |---|---|---|
 | `mcp/MCP_tools.py` | `MCP.py` 의 **"TOOL 정의" 구역** (`draw_rabbit` 아래, "서버 실행" 위) 에 붙여 넣기 | `@mcp.tool()` 함수 4개 + `DM_SITE_ARGS` |
-| `mcp/scripts/*.py` (4개) | `scripts/` | tool 마다 하나씩 실행되는 스크립트 |
-| `primesim_dm/*.py` | `scripts/primesim_dm_*.py` | 위 스크립트들이 쓰는 검사 코드 (스크립트의 리소스, 하위 폴더 없이 평평한 파일) |
+| `mcp/scripts/*.py` (4개) | `scripts/1_primesim_dm/` | tool 마다 하나씩 실행되는 스크립트 |
+| `primesim_dm/*.py` | `scripts/1_primesim_dm/primesim_dm_*.py` | 위 스크립트들이 쓰는 검사 코드 (스크립트 옆에 평평한 파일로) |
 
-`scripts/` 로 넣는 건 배포 스크립트 한 줄입니다:
+`scripts/1_primesim_dm/` 로 넣는 건 배포 스크립트 한 줄입니다 (폴더는 먼저 만듦):
 
 ```bash
-python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py 폴더>/scripts
+mkdir -p /MCP_TEMP_/scripts/1_primesim_dm
+python3 /proj/tools/primesim-dm/mcp/deploy.py /MCP_TEMP_/scripts/1_primesim_dm
 # 다시 넣을 때 (primesim-dm 을 고친 뒤)
-python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py 폴더>/scripts --overwrite
+python3 /proj/tools/primesim-dm/mcp/deploy.py /MCP_TEMP_/scripts/1_primesim_dm --overwrite
 ```
 
 - 같은 이름 파일이 있으면 아무것도 쓰지 않고 멈춥니다 (`--overwrite` 로만 덮어씀).
 - 예전 이름의 primesim-dm 스크립트(`dm_*.py`)가 남아 있으면 이름을 알려줍니다. 지워도 됩니다.
-- 실행해도 `scripts/` 에 `__pycache__/` 같은 하위 폴더가 생기지 않습니다.
+- 실행해도 `__pycache__/` 같은 하위 폴더가 생기지 않습니다.
+- `run_script` 는 `SCRIPTS_DIR / script_name` 을 실행하므로, `MCP_tools.py` 는 `DM_SCRIPTS = "1_primesim_dm"` 를 이름 앞에 붙여 넘깁니다 (`run_script(f"{DM_SCRIPTS}/check_dm_si_fanout.py", ...)`).
+- 시간 제한은 `run_script` 기본 60초 대신 `DM_TIMEOUT_SEC` (600초) 를 넘깁니다.
+- 예전 위치(`/MCP_TMEP/scripts`)에 남은 primesim-dm 파일(스크립트 4개, `primesim_dm_*.py`)은 직접 지우세요.
 
 ## 2. Step 1 — 스크립트 규약 (가이드 2장)
 
 | 규약 | primesim-dm 스크립트 |
 |---|---|
-| 위치 `scripts/`, `.py` | `scripts/check_dm_si_fanout.py` 등 4개 |
+| 위치 `scripts/`, `.py` | `scripts/1_primesim_dm/check_dm_si_fanout.py` 등 4개 |
 | 입력은 argparse 옵션만, `input()` 금지 | 모두 옵션. 스크립트마다 자기 tool 에 필요한 옵션만 받음 (`--help`) |
 | `--json` 이면 stdout 마지막 줄에 JSON 한 줄 | `json.dumps(..., ensure_ascii=False)` 한 줄 |
 | 성공 JSON | `status`, `summary`(무엇을 했고 결과가 어디에), `created`, `modified` 항상 포함 |
@@ -48,7 +52,7 @@ python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py 폴더>/scripts --overwrit
 | 종료 코드 | 성공 0, 실패 2 |
 | 결과의 경로는 절대경로 | `deck`, `output`, `where`(`절대경로:줄`), `missing_includes[].from` |
 | 덮어쓰기 기본 금지 | `--overwrite` 있을 때만. 저장 폴더가 없으면 만들지 않고 되물음 |
-| 실행 시간 | 스크립트 자체 제한 없음 (MCP 서버 `run_script` 의 제한을 따름). 큰 덱이 오래 걸리면 서버 쪽 시간 제한을 늘리세요. `--timeout SEC` 를 주면 그 시간에 스스로 멈추고 JSON 으로 이유를 답함 |
+| 실행 시간 | 스크립트 자체 제한 없음. `MCP_tools.py` 가 `run_script(..., timeout_sec=DM_TIMEOUT_SEC)` 로 600초를 넘김 (안 넘기면 60초). 큰 덱이면 `DM_TIMEOUT_SEC` 를 늘리세요. `--timeout SEC` 를 주면 그 시간에 스스로 멈추고 JSON 으로 이유를 답함 |
 | 상대경로 금지 / 자기 리소스는 `Path(__file__).parent` | 상대경로 덱·저장경로는 거부. 검사 코드는 `Path(__file__).parent` 의 `primesim_dm_*.py` |
 | 한글 깨짐 (LANG=C) | stdout/stderr 를 UTF-8 로 맞춤 |
 | 결과를 크게 만들지 않기 | 목록은 기본 20개(`limit`), 나머지는 `not_shown` 개수만. 결과는 대략 2~3천 자 |
@@ -60,7 +64,7 @@ python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py 폴더>/scripts --overwrit
 ## 3. Step 2 — 터미널에서 단독 테스트 (가이드 3장)
 
 ```bash
-cd <MCP.py 폴더>/scripts
+cd /MCP_TEMP_/scripts/1_primesim_dm
 
 # 1) 사람이 보는 모드
 python check_dm_si_fanout.py --deck /proj/sim/lpddr.sp

@@ -3,8 +3,9 @@
 #
 # Paste everything below into MCP.py's "TOOL 정의" section (under
 # draw_rabbit, above "서버 실행").  Each tool runs its own script from
-# scripts/; put them there with
-#   python3 /proj/tools/primesim-dm/mcp/deploy.py <MCP.py folder>/scripts
+# scripts/1_primesim_dm/ (DM_SCRIPTS below); put them there with
+#   mkdir -p <SCRIPTS_DIR>/1_primesim_dm
+#   python3 /proj/tools/primesim-dm/mcp/deploy.py <SCRIPTS_DIR>/1_primesim_dm
 #
 # Uses what MCP.py already has: mcp, require_user_path, run_script,
 # OUTPUT_PATH_DESC, OVERWRITE_DESC, and from typing / pydantic: Annotated,
@@ -13,6 +14,14 @@
 #
 # Four tools: SI fan-out, deck errors, the graph, terminations.
 # =====================================================================
+
+# The sub-folder of SCRIPTS_DIR the primesim-dm scripts are deployed to;
+# run_script joins SCRIPTS_DIR / script_name, so the folder goes in the name.
+DM_SCRIPTS = "1_primesim_dm"
+
+# run_script stops a script after 60 s unless told otherwise; a big deck
+# takes longer than that to read and draw.
+DM_TIMEOUT_SEC = 600
 
 # Site options passed to every primesim-dm script: where the models live,
 # which trees to keep out, which nets are power.  Same meaning as the CLI's.
@@ -87,7 +96,8 @@ def check_dm_si_fanout(
         args += ["--keep-net", rx]
     if ignore_passives:
         args.append("--ignore-passives")
-    return run_script("check_dm_si_fanout.py", args)
+    return run_script(f"{DM_SCRIPTS}/check_dm_si_fanout.py", args,
+                      timeout_sec=DM_TIMEOUT_SEC)
 
 
 @mcp.tool()
@@ -130,7 +140,9 @@ def check_dm_deck_errors(
     - "[사용자 확인 필요]" 오류를 받으면 그 내용을 설명하고 사용자에게 필요한 값을 물어보세요.
     """
     src = require_user_path(deck_path, param="deck_path", what="검사할 덱 파일")
-    return run_script("check_dm_deck_errors.py", _dm_args(src) + ["--limit", limit])
+    return run_script(f"{DM_SCRIPTS}/check_dm_deck_errors.py",
+                      _dm_args(src) + ["--limit", limit],
+                      timeout_sec=DM_TIMEOUT_SEC)
 
 
 @mcp.tool()
@@ -170,8 +182,9 @@ def draw_dm_deck_graph(
     args = _dm_args(src) + ["--output", dst]
     if overwrite:
         args.append("--overwrite")
-    return run_script("draw_dm_deck_graph.py", args,
-                      watch_dirs=[str(Path(dst).parent)])
+    return run_script(f"{DM_SCRIPTS}/draw_dm_deck_graph.py", args,
+                      watch_dirs=[str(Path(dst).parent)],
+                      timeout_sec=DM_TIMEOUT_SEC)
 
 
 @mcp.tool()
@@ -238,5 +251,6 @@ def make_dm_termination(
         args += ["--exclude", rx]
     if overwrite:
         args.append("--overwrite")
-    return run_script("make_dm_termination.py", args,
-                      watch_dirs=[str(Path(dst).parent)])
+    return run_script(f"{DM_SCRIPTS}/make_dm_termination.py", args,
+                      watch_dirs=[str(Path(dst).parent)],
+                      timeout_sec=DM_TIMEOUT_SEC)
