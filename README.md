@@ -272,8 +272,12 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     * *at Nyquist*: 각 net 속도의 Nyquist에서 dB 값.
     * *data-spectrum weighted*: 전체 주파수의 전력 평균을 데이터 스펙트럼으로 가중합니다(IEEE 802.3 ICN 가중치).
       `W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸)`, `f_t = 0.2365 / t_r(20–80 %)`, `f_r = (RX bandwidth) × f_b`,
-      지표 = `10·log10(Σ W|M|²Δf / Σ W Δf)`. *driver edge*는 TX IO만(채널 없이) 잰 에지이고 10–90 %로 줘도 됩니다(가우시안 에지로 환산).
-      0이면 TX 필터를 뺍니다. 가중치의 5 % 넘게 파일 최고 주파수 밖에 있으면 경고합니다.
+      지표 = `10·log10(Σ W|M|²Δf / Σ W Δf)`.
+      * `sinc²`: 랜덤 NRZ 데이터의 스펙트럼(f_b = 비트레이트, f_b에서 0).
+      * *driver edge*: 채널 없이 본 드라이버 자체의 에지(데이터가 얼마나 빨리 바뀌는지). 10–90 %로 줘도 됩니다(가우시안 에지로 환산). 0이면 TX 필터를 뺍니다.
+        VTF에서 Driver를 R‖C로 주면 Ron·C_io 롤오프가 이미 VTF에 있으므로 **패드 C를 뺀 에지**를 줍니다(패드에서 잰 에지는 그 RC를 두 번 셉니다).
+        S-parameter 기준이면 패드에서 잰 에지가 맞습니다.
+      * *RX bandwidth f_r*: 리시버 입력의 대역폭(f_b의 배수). 그 위는 리시버가 보지 못한다고 봅니다. 802.3은 0.75(Nyquist는 0.5). 0이면 RX 필터를 뺍니다. 가중치의 5 % 넘게 파일 최고 주파수 밖에 있으면 경고합니다.
     * 덤으로 `IL − PSXT`(신호 대비 크로스톡, dB)도 같이 봅니다.
   * **결과**(시나리오 × 대상(eye_ps / eye_mv) × 읽는 방법마다)
     * 지표별 Pearson r과 95 % 구간(Fisher z), Spearman ρ(순위), 기울기(ps/dB 또는 mV/dB).
