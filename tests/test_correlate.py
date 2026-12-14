@@ -608,6 +608,26 @@ class ProjectAndCli(unittest.TestCase):
             self.assertEqual(sorted({r["net"] for r in rows}), ["DQ0", "DQ1"])
             self.assertTrue(os.path.exists(os.path.join(tmp, "vals_xt.csv")))
             self.assertTrue(os.path.exists(os.path.join(tmp, "vals.html")))
+            # a VTF setup file replaces the project's terminations for the run
+            setup = os.path.join(tmp, "vtf.json")
+            q = Project.load(path)
+            q.scenario("WRITE").vtf_rx = TermRule(type="r", r=240.0)
+            q.save_vtf_setup(setup)
+            vals2 = os.path.join(tmp, "vals2.csv")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main([path, "--vtf-setup", setup, "--eye-values", vals2, "--victims", "DQ0"])
+            self.assertEqual(code, 0)
+            self.assertIn("VTF setup: WRITE: VTF on, driver", out.getvalue())
+            def il(p_):
+                with open(p_, encoding="utf-8-sig") as fh:
+                    return {(r["scenario"], r["net"]): r for r in csv.DictReader(fh)}
+            k, col = ("WRITE", "DQ0"), next(c for c in il(vals)[("WRITE", "DQ0")]
+                                            if c.startswith("VTF-IL") and "nyq" in c.lower())
+            self.assertNotEqual(il(vals)[k][col], il(vals2)[k][col])
+            self.assertEqual(il(vals)[("READ", "DQ0")][col], il(vals2)[("READ", "DQ0")][col])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main([path, "--vtf-setup", os.path.join(tmp, "none.json")]), 2)
             self.assertIn("wrote", out.getvalue())
 
 

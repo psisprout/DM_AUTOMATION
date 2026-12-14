@@ -421,6 +421,14 @@ VTF-RL의 기준 저항은 종단의 R 값입니다(R, R‖C, R+C). C/L/short/op
 계산은 포트 부하의 반사계수 Γ로 `b = (I − SΓ)⁻¹ S c`, `V = √Z0 (1+Γ) b`입니다(VTF-RL은 같은 해에서 `M_kk = S'_kk/(1 − Γ_k S'_kk)`로 들여다본 반사를 구함). VTF-IL / VTF-XT(net별 Ron·ODT 포함), VTF-RL 모두 같은 채널을 nodal 해석(Y 행렬 + Norton 전원 + 부하 어드미턴스, 입력 임피던스)으로 푼 값과 0.001 dB 안으로 맞는 것을 테스트로 확인했습니다.
 VTF 항목은 4번 탭 Metric, HTML, CSV에서 IL/XT와 똑같이 고르고 볼 수 있습니다. Driver/Receiver 값은 시나리오마다 따로라서 WRITE(SoC Ron → DRAM ODT)와 READ(DRAM Ron → SoC ODT)를 다르게 줄 수 있습니다.
 
+**VTF 종단 설정 파일** - VTF 상자 오른쪽 위 *Save setup...*은 모든 시나리오의 VTF 설정(켜짐/꺼짐, 기본 Driver/Receiver,
+net별 값)을 JSON 하나로 저장하고, *Load setup...*은 그 파일을 다른 프로젝트에 넣습니다.
+* 파일의 시나리오는 **이름이 같은 시나리오**(대소문자 무시)로 들어가고, 그 시나리오의 VTF 설정을 통째로 바꿉니다.
+  이름이 맞는 게 없고 파일에 시나리오가 하나뿐이면 지금 고른 시나리오에 넣습니다.
+* net별 값은 net 이름(대소문자 무시)으로 맞추고, 이 프로젝트에 없는 net은 건너뛰고 알려 줍니다.
+* 프로젝트에 없는 시나리오는 넣지 않고 알려 줍니다. 불러온 결과는 VTF 상자 아래에 나옵니다.
+* CLI: `--vtf-setup vtf_setup.json`은 그 실행에서만 프로젝트의 VTF 설정을 바꿉니다(프로젝트 파일은 그대로).
+
 IN/OUT이 아닌 포트(Quiet net, multi-drop의 idle drop)는 계산에서 정한 부하로 종단됩니다.
 차동 신호(`_t/_c`)는 각각 single-ended net으로 다룹니다.
 
@@ -432,6 +440,7 @@ python -m chanxt.cli project.json --html out.html --split metric,model   # 모�
 python -m chanxt.cli project.json --html small.html --html-selected-only    # 선택한 곡선만
 python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
+python -m chanxt.cli project.json --vtf-setup vtf_setup.json --html vtf.html   # 저장해 둔 VTF 종단으로
 python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv \
        --rise-ui 0.2 --rise-def 0-100 --rx-bw 0.75           # eye correlation (에지는 --rise-ps 30처럼 ps로도; 빠진 옵션은 프로젝트 설정)
 python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   # eye 데이터 없이 값 + 크로스톡 기여표(vals_xt.csv) + vals.html

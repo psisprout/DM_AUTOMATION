@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import sys
 import unittest
 
@@ -212,6 +214,45 @@ class VTF(unittest.TestCase):
         self.assertEqual(s.vtf_tx_of("CA0").r, 48.0)
         self.assertEqual(s.vtf_tx_of("DQ0").r, 40.0)
         self.assertEqual(s.vtf_rx_of("CA0").type, "rc_parallel")
+
+
+    def test_setup_file_into_another_project(self):
+        self.scen.set_vtf_net("CA0", "tx", TermRule(type="r", r=48.0))
+        self.scen.set_vtf_net("CA0", "rx", TermRule(type="r", r=80.0))
+        self.scen.set_vtf_net("NOT_HERE", "rx", TermRule(type="r", r=99.0))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "vtf.json")
+                self.p.save_vtf_setup(path)
+                # another project: the same ports, its scenarios with no VTF, one named in other case
+                q = Project.from_dict(self.p.to_dict())
+                for s in q.scenarios:
+                    s.vtf, s.vtf_tx, s.vtf_rx, s.vtf_nets = False, TermRule(type="r", r=1.0), \
+                        TermRule(type="r", r=1.0), {}
+                q.scenario("WRITE").name = "write"
+                notes = q.load_vtf_setup(path)
+                s = q.scenario("write")
+                self.assertTrue(s.vtf)
+                self.assertEqual((s.vtf_rx.type, s.vtf_rx.r, s.vtf_rx.c), ("rc_parallel", 60.0, 0.6e-12))
+                self.assertEqual((s.vtf_tx_of("CA0").r, s.vtf_rx_of("CA0").r), (48.0, 80.0))
+                self.assertNotIn("NOT_HERE", s.vtf_nets)
+                self.assertIn("1 net(s) not in this project skipped: NOT_HERE", "\n".join(notes))
+                self.assertFalse(q.scenario("READ").vtf)  # saved off, loaded off
+                # one scenario's file goes to the current scenario when no name matches
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(self.p.vtf_setup(["WRITE"]), fh)
+                r = Project.from_dict(self.p.to_dict())
+                r.scenario("WRITE").name = "WR_A"
+                r.scenario("WR_A").vtf = False
+                with self.assertRaises(ValueError):
+                    r.load_vtf_setup(path)
+                notes = r.load_vtf_setup(path, current="WR_A")
+                self.assertTrue(r.scenario("WR_A").vtf)
+                self.assertIn("-> WR_A", notes[0])
+                with self.assertRaises(ValueError):
+                    r.apply_vtf_setup({"kind": "other"})
+        finally:
+            self.scen.vtf_nets = {}
 
 
 if __name__ == "__main__":

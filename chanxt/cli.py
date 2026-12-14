@@ -5,6 +5,7 @@
     python -m chanxt.cli project.json --model revB=/new/path/revB.s41p --html cmp.html
     python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv
     python -m chanxt.cli project.json --eye-values values.csv --victims "DQ*, DM*" --rise-ui 0.2
+    python -m chanxt.cli project.json --vtf-setup vtf_setup.json --html out.html
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ def main(argv=None) -> int:
     ap.add_argument("--freqs", help="frequencies for --csv, e.g. '2.67, 5.33 GHz'")
     ap.add_argument("--no-nyquist", action="store_true", help="omit the Nyquist column")
     ap.add_argument("--list", action="store_true", help="print the selected curves")
+    ap.add_argument("--vtf-setup", metavar="JSON",
+                    help="VTF terminations saved with the GUI's 'Save setup...': they replace the "
+                         "project's for the scenarios of the same name")
     eye = ap.add_argument_group(
         "eye correlation", "eye data (net, eye_ps and / or eye_mv; optional scenario, model, byte, "
         "rx) against IL, RL and PSXT, at Nyquist and data-spectrum weighted (PSXT: the ICN); "
@@ -83,6 +87,13 @@ def main(argv=None) -> int:
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if args.vtf_setup:
+        try:
+            for line in project.load_vtf_setup(args.vtf_setup):
+                print(f"VTF setup: {line}")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     analysis = build(project, networks)
 
     if args.preset:

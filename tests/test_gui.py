@@ -344,6 +344,18 @@ class GuiTests(unittest.TestCase):
         self._pick(w.pick_dir, "CA1")
         w._set_vtf_nets(None)
         self.assertNotIn("CA1", s.vtf_nets)
+        # the VTF setup goes to a file and back into a project without it
+        setup = os.path.join(self.tmp.name, "vtf_setup.json")
+        w.on_vtf_save(setup)
+        for x in w.project.scenarios:
+            x.vtf, x.vtf_nets = False, {}
+        w.on_vtf_load(setup)
+        self.assertEqual(self.warnings, [])
+        self.assertTrue(s.vtf)
+        self.assertFalse(w.project.scenario("READ").vtf)
+        self.assertEqual(s.vtf_tx_of("CA0").r, 48.0)
+        self.assertTrue(w.check_vtf.isChecked() == w._scen().vtf)
+        self.assertIn("Loaded vtf_setup.json", w.lbl_vtf.text())
 
     def test_save_with_terminations_applied(self):
         w = self._loaded()

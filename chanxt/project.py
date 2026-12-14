@@ -19,9 +19,11 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 FORMAT_VERSION = 2
+#: the "kind" of a VTF setup file (Save / Load VTF setup)
+VTF_SETUP_KIND = "chanxt-vtf-setup"
 
 ROLE_SIGNAL = "signal"
 ROLE_TERM = "term"
@@ -456,6 +458,82 @@ class Project:
         return self.gbps_of(net) * 1e9 / 2.0
 
     # -- scenarios -------------------------------------------------------
+
+    # -- VTF setup files --------------------------------------------------
+
+    def vtf_setup(self, names: Optional[Sequence[str]] = None) -> dict:
+        """The scenarios' VTF terminations (on / off, default driver and receiver,
+        each net's own) as a file of their own, to bring to another project."""
+        out = []
+        for s in self.scenarios:
+            if names is not None and s.name not in names:
+                continue
+            out.append({"name": s.name, "vtf": s.vtf, "vtf_tx": _term_dict(s.vtf_tx),
+                        "vtf_rx": _term_dict(s.vtf_rx),
+                        "vtf_nets": {n: {k: _term_dict(t) for k, t in d.items()}
+                                     for n, d in s.vtf_nets.items()}})
+        return {"kind": VTF_SETUP_KIND, "version": 1, "scenarios": out}
+
+    def apply_vtf_setup(self, data: dict, current: str = "") -> List[str]:
+        """Put a VTF setup into the scenarios of the same name (case ignored); a file of one
+        scenario goes to ``current`` when no name matches.  Replaces what those scenarios had.
+        Returns what happened, one line each."""
+        if not isinstance(data, dict) or data.get("kind") != VTF_SETUP_KIND:
+            raise ValueError("not a chanxt VTF setup file")
+        entries = list(data.get("scenarios") or [])
+        if not entries:
+            raise ValueError("the VTF setup file has no scenario")
+        by_name = {s.name.lower(): s for s in self.scenarios}
+        known = {n.lower(): n for n in self.all_nets()}
+        pairs = []
+        for e in entries:
+            s = by_name.get(str(e.get("name", "")).lower())
+            if s is not None:
+                pairs.append((e, s))
+        notes = []
+        if not pairs and len(entries) == 1 and self.scenario(current) is not None:
+            pairs = [(entries[0], self.scenario(current))]
+            notes.append(f"{entries[0].get('name', '?')} (the file's only scenario) -> {current}")
+        if not pairs:
+            raise ValueError("no scenario of the file is in the project (file: "
+                             + ", ".join(str(e.get("name", "?")) for e in entries) + "; project: "
+                             + (", ".join(s.name for s in self.scenarios) or "none") + ")")
+        done = {id(e) for e, _ in pairs}
+        for e, s in pairs:
+            tx = _term_from(e["vtf_tx"]) if "vtf_tx" in e else s.vtf_tx
+            rx = _term_from(e["vtf_rx"]) if "vtf_rx" in e else s.vtf_rx
+            own, missing = {}, []
+            for n, d in (e.get("vtf_nets") or {}).items():
+                net = known.get(n.lower(), n if not known else None)
+                if net is None:
+                    missing.append(n)
+                    continue
+                own[net] = {k: _term_from(t) for k, t in d.items() if k in ("tx", "rx")}
+            s.vtf, s.vtf_tx, s.vtf_rx = bool(e.get("vtf", True)), tx, rx
+            s.vtf_nets = {n: d for n, d in own.items() if d}
+            s.auto = False
+            line = (f"{s.name}: VTF {'on' if s.vtf else 'off'}, driver {tx.describe()}, receiver "
+                    f"{rx.describe()}, {len(s.vtf_nets)} net(s) with their own")
+            if missing:
+                line += (f"; {len(missing)} net(s) not in this project skipped: "
+                         + ", ".join(missing[:8]) + (" ..." if len(missing) > 8 else ""))
+            notes.append(line)
+        unused = [str(e.get("name", "?")) for e in entries if id(e) not in done]
+        if unused:
+            notes.append("not in the project, left out: " + ", ".join(unused))
+        return notes
+
+    def save_vtf_setup(self, path: str, names: Optional[Sequence[str]] = None) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self.vtf_setup(names), fh, indent=1)
+
+    def load_vtf_setup(self, path: str, current: str = "") -> List[str]:
+        with open(path, encoding="utf-8") as fh:
+            try:
+                data = json.load(fh)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}: not JSON ({exc})") from None
+        return self.apply_vtf_setup(data, current)
 
     def scenario(self, name: str) -> Optional[Scenario]:
         for s in self.scenarios:

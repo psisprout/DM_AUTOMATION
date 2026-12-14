@@ -989,7 +989,19 @@ class MainWindow(QtWidgets.QMainWindow):
             "driver R || C = Ron from the source, C from the pad to ground.\n"
             "Each OUT port: the receiver load (ODT, optionally || C to ground).\n"
             "VTF = V(victim OUT) / Vs(victim IN); XT-VTF = V(victim OUT) / Vs(aggressor IN).")
-        g.addWidget(self.check_vtf, 0, 0, 1, 3)
+        g.addWidget(self.check_vtf, 0, 0, 1, 1)
+        self.btn_vtf_save = small_button(
+            "Save setup...", "Save every scenario's VTF terminations (on / off, driver, receiver, "
+                             "each net's own) to a file, to load into another project")
+        self.btn_vtf_load = small_button(
+            "Load setup...", "Load a saved VTF setup: it goes to the scenarios of the same name "
+                             "(a file of one scenario goes to this scenario when no name matches) "
+                             "and replaces their VTF terminations")
+        row0 = QtWidgets.QHBoxLayout()
+        row0.addStretch(1)
+        row0.addWidget(self.btn_vtf_save)
+        row0.addWidget(self.btn_vtf_load)
+        g.addLayout(row0, 0, 1, 1, 2)
         self.vtf_body = QtWidgets.QWidget()
         g.addWidget(self.vtf_body, 1, 0, 1, 3)
         g = QtWidgets.QGridLayout(self.vtf_body)
@@ -1096,6 +1108,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_dir_shared.clicked.connect(lambda: self._set_dirs(None))
         self.btn_idle.clicked.connect(self.on_set_idle)
         self.btn_vtf.clicked.connect(self.on_set_vtf)
+        self.btn_vtf_save.clicked.connect(lambda: self.on_vtf_save())
+        self.btn_vtf_load.clicked.connect(lambda: self.on_vtf_load())
         self.btn_vtf_net_tx.clicked.connect(lambda: self._set_vtf_nets("tx"))
         self.btn_vtf_net_rx.clicked.connect(lambda: self._set_vtf_nets("rx"))
         self.btn_vtf_net_clear.clicked.connect(lambda: self._set_vtf_nets(None))
@@ -1329,6 +1343,54 @@ class MainWindow(QtWidgets.QMainWindow):
         s.auto = False
         self._show_vtf(s)
         self.mark_stale()
+
+    def _vtf_dir(self, name: str) -> str:
+        base = os.path.dirname(self.project.path) if self.project.path else os.getcwd()
+        return os.path.join(base, name)
+
+    def on_vtf_save(self, path: Optional[str] = None) -> None:
+        if not self.project.scenarios:
+            self._status("no scenario to save")
+            return
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Save VTF setup", self._vtf_dir("vtf_setup.json"), "VTF setup (*.json)")
+            if not path:
+                return
+            if not path.lower().endswith(".json"):
+                path += ".json"
+        try:
+            self.project.save_vtf_setup(path)
+        except OSError as exc:
+            self._warn("Cannot save the VTF setup", str(exc))
+            return
+        on = [s.name for s in self.project.scenarios if s.vtf]
+        self._status(f"VTF setup of {len(self.project.scenarios)} scenario(s) "
+                     f"(on: {', '.join(on) or 'none'}) -> {path}")
+
+    def on_vtf_load(self, path: Optional[str] = None) -> None:
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "Load VTF setup", self._vtf_dir(""), "VTF setup (*.json);;All files (*)")
+            if not path:
+                return
+        try:
+            notes = self.project.load_vtf_setup(path, self.combo_scen.currentText())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._warn("Cannot load the VTF setup", str(exc))
+            return
+        s = self._scen()
+        if s is not None:
+            self.check_vtf.blockSignals(True)
+            self.check_vtf.setChecked(s.vtf)
+            self.check_vtf.blockSignals(False)
+            self.vtf_tx_editor.set_rule(s.vtf_tx)
+            self.vtf_rx_editor.set_rule(s.vtf_rx)
+            self._show_vtf(s)
+        self.mark_stale()
+        self._status(f"loaded {os.path.basename(path)}: " + " | ".join(notes))
+        self.lbl_vtf.setText(self.lbl_vtf.text() + "\nLoaded " + os.path.basename(path) + ":\n"
+                             + "\n".join(notes))
 
     def on_set_idle(self) -> None:
         s = self._scen()
