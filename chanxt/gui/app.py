@@ -2385,12 +2385,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_eye_rise.setRange(0.0, 2000.0)
         self.spin_eye_rise.setDecimals(1)
         self.spin_eye_rise.setSuffix(" ps")
+        self.spin_eye_rise.setSpecialValueText("off")  # 0: ideal edge, no TX filter
         self.spin_eye_rise.setValue(d.rise_ps)
         self.spin_eye_rise.setToolTip(
             "The driver's own edge, without the channel: how fast the data the channel carries "
             "changes.\nVTF metrics with a Driver R || C already hold the Ron x C_io roll-off: give "
             "the edge without the pad C\n(an edge measured at the pad counts that RC twice).  "
-            "S-parameter metrics: the edge at the pad.\n0 = no transmitter filter in the weighting")
+            "S-parameter metrics: the edge at the pad.\noff (0) = ideal edge, no transmitter filter")
         row.addWidget(self.spin_eye_rise)
         self.combo_eye_rise = combo(["20-80 %", "10-90 %"], f"{d.rise_def} %",
                                     data=list(correlate.RISE_DEFS))
@@ -2401,11 +2402,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_eye_rx.setDecimals(2)
         self.spin_eye_rx.setSingleStep(0.05)
         self.spin_eye_rx.setSuffix(" × f_b")
+        self.spin_eye_rx.setSpecialValueText("off")  # 0: no RX filter, not 0 Hz
         self.spin_eye_rx.setValue(d.rx_bw)
         self.spin_eye_rx.setToolTip(
             "The receiver input's bandwidth as a fraction of the bit rate f_b: what lies above it "
-            "the receiver does not see\n(IEEE 802.3 uses 0.75; Nyquist is 0.5).  "
-            "0 = no receiver filter in the weighting")
+            "the receiver does not see\n(IEEE 802.3 uses 0.75; Nyquist is 0.5).\n"
+            "off (0) = no receiver filter: the data spectrum alone, up to the file's top "
+            "frequency - not 0 Hz")
         row.addWidget(self.spin_eye_rx)
         row.addWidget(hint("   W(f) = sinc²(f/f_b) / (1+(f/f_t)⁴) / (1+(f/f_r)⁸),  "
                            "f_t = 0.2365 / t_r(20-80 %)   (IEEE 802.3 ICN weighting)"), 1)

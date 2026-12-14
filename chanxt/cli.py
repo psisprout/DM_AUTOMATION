@@ -47,9 +47,9 @@ def main(argv=None) -> int:
     eye.add_argument("--eye-model", metavar="ALIAS", help="model of rows without a model column")
     eye.add_argument("--eye-basis", choices=correlate.BASES,
                      help="vtf (default) or s: the S-parameter IL / RL / PSXT")
-    eye.add_argument("--rise-ps", type=float, help="driver edge for the weighting (ps)")
+    eye.add_argument("--rise-ps", type=float, help="driver edge for the weighting (ps; 0 = ideal edge, no TX filter)")
     eye.add_argument("--rise-def", choices=correlate.RISE_DEFS, help="what --rise-ps measures (%%)")
-    eye.add_argument("--rx-bw", type=float, help="receiver bandwidth f_r / f_b (0 = none)")
+    eye.add_argument("--rx-bw", type=float, help="receiver bandwidth f_r / f_b (0 = no RX filter, not 0 Hz)")
     args = ap.parse_args(argv)
 
     try:
