@@ -2393,8 +2393,12 @@ class MainWindow(QtWidgets.QMainWindow):
             "the edge without the pad C\n(an edge measured at the pad counts that RC twice).  "
             "S-parameter metrics: the edge at the pad.\noff (0) = ideal edge, no transmitter filter")
         row.addWidget(self.spin_eye_rise)
-        self.combo_eye_rise = combo(["20-80 %", "10-90 %"], f"{d.rise_def} %",
+        self.combo_eye_rise = combo([f"{r} %" for r in correlate.RISE_DEFS], f"{d.rise_def} %",
                                     data=list(correlate.RISE_DEFS))
+        self.combo_eye_rise.setToolTip(
+            "What the edge time measures: 20-80 % or 10-90 % (converted as a Gaussian edge), or "
+            "0-100 % of a linear ramp\n(20-80 % = 0.6 x the full ramp).  The pulse reading uses a "
+            "linear-ramp edge with the same 20-80 % time.")
         row.addWidget(self.combo_eye_rise)
         row.addWidget(QtWidgets.QLabel("   RX bandwidth f_r ="))
         self.spin_eye_rx = QtWidgets.QDoubleSpinBox()
@@ -2510,13 +2514,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.eye_result = res
         self._fill_eye_table(res)
         lines = [correlate.matched_line(res, len(rows))]
-        for scen in res.scenarios():
-            for target in res.targets():
-                best = res.best(scen, target)
-                if best is not None:
-                    lines.append(f"{scen} {correlate.TARGET_LABELS[target]}: best "
-                                 f"{correlate.metric_label(st.basis, best.metric)} "
-                                 f"{correlate.METHOD_LABELS[best.method]} (r = {best.r:+.2f})")
+        for rk in res.rankings:
+            text = correlate.ranking_lines(res, rk)
+            lines += [x.strip() for x in text[:2]]
         self.lbl_eye.setText("\n".join(lines + res.messages))
         if not res.bits:
             self._warn("Eye correlation", "\n".join(res.messages) or "No eye row matched a bit.")
@@ -2525,57 +2525,61 @@ class MainWindow(QtWidgets.QMainWindow):
         return True
 
     def _fill_eye_table(self, res: correlate.EyeResult) -> None:
+        """One row per candidate, strongest the physical way first, then each reading's fit."""
         basis = res.settings.basis
-        short = {"nyq": "Nyq", "wtd": "wtd"}
-        header = ["Scenario", "Target", "Metric"]
-        for m in correlate.METHODS:
-            header += [f"r ({short[m]})", f"95 % ({short[m]})", f"ρ ({short[m]})",
-                       f"in-byte r ({short[m]})", f"slope /dB ({short[m]})"]
-        header.append("note")
+        header = ["Scenario", "Target", "#", "Candidate", "Mechanism", "r", "95 %", "First in",
+                  "ρ", "In-byte r", "Per model", "Slope", "Note"]
         rows = []
-        for scen in res.scenarios():
-            for target in res.targets():
-                best = res.best(scen, target)
-                for metric in correlate.ALL_METRICS:
-                    cells = [scen, correlate.TARGET_LABELS[target],
-                             correlate.metric_label(basis, metric)]
-                    marks = []
-                    for m in correlate.METHODS:
-                        s = res.stat(scen, target, m, metric)
-                        if s is None:
-                            cells += [""] * 5
-                            continue
-                        if best is not None and s is best:
-                            marks.append(len(cells))
-                        cells += [_f2(s.r), f"{_f2(s.r_lo)} … {_f2(s.r_hi)}", _f2(s.rho),
-                                  _f2(s.r_byte), _f2(s.slope)]
-                    rows.append((cells, marks))
-                cells = [scen, correlate.TARGET_LABELS[target], "3 metrics: R² / LOO R²"]
-                notes = []
-                for m in correlate.METHODS:
-                    f = res.fit(scen, target, m)
-                    if f is not None and f.note:
-                        notes.append(f"{short[m]}: {f.note}")
-                    if f is None or not math.isfinite(f.r2):
-                        cells += ["", "", "", "", ""]
-                    else:
-                        cells += [_f2(f.r2), f"LOO {correlate.fmt_q2(f.q2)}", "", "", ""]
-                rows.append((cells + ["; ".join(notes)], []))
+        for rk in res.rankings:
+            scen, target = rk.scenario, rk.target
+            tl = correlate.TARGET_LABELS[target]
+            unit = correlate.TARGET_UNITS[target]
+            for i, c in enumerate(rk.order):
+                s = res.stat_by_id(scen, target, c)
+                win = s.win
+                note = "" if s.sign_ok else "opposite to the expected sign"
+                if c == rk.top:
+                    note = f"top: {rk.verdict}"
+                rows.append(([scen, tl, str(i + 1), correlate.cand_label(basis, s.method, s.metric),
+                              s.mech, _f2(s.r), f"{_f2(s.r_lo)} … {_f2(s.r_hi)}",
+                              f"{win * 100:.0f} %" if math.isfinite(win) else "",
+                              _f2(s.rho), _f2(s.r_byte),
+                              ", ".join(f"{m} {_f2(v)}" for m, v in s.r_models.items()),
+                              f"{_f2(s.slope)} {unit}/{correlate.METRIC_UNITS[s.metric]}", note],
+                             c == rk.top, not s.sign_ok))
+            for m in correlate.METHODS:
+                f = res.fit(scen, target, m)
+                if f is None:
+                    continue
+                if not math.isfinite(f.r2):
+                    rows.append(([scen, tl, "", f"3-term fit {correlate.METHOD_SHORT[m]}", "", "",
+                                  "", "", "", "", "", "", f.note], False, False))
+                    continue
+                uniq = ", ".join(f"{correlate.MECH_OF[t]} {f.dr2[t]:.2f}" for t in f.terms
+                                 if math.isfinite(f.dr2.get(t, float("nan"))))
+                note = (f"ΔR² {uniq}" if uniq else "") + (f"; {f.note}" if f.note else "")
+                rows.append(([scen, tl, "", f"3-term fit {correlate.METHOD_SHORT[m]}",
+                              "best fit" if rk.best_fit == m else "", f"R² {_f2(f.r2)}",
+                              f"LOO {correlate.fmt_q2(f.q2)}", "", "", "", "", "", note],
+                             False, False))
         t = self.table_eye
         t.clear()
         t.setColumnCount(len(header))
         t.setHorizontalHeaderLabels(header)
         t.setRowCount(len(rows))
-        for r, (cells, marks) in enumerate(rows):
+        grey = QtGui.QColor("#8a8f99")
+        for r, (cells, top, wrong) in enumerate(rows):
             for c, text in enumerate(cells):
                 item = QtWidgets.QTableWidgetItem(text)
-                if 3 <= c < len(header) - 1:
+                if c in (2, 5, 6, 7, 8, 9, 11):
                     item.setTextAlignment(int(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter))
-                if c in marks:
+                if top and c in (3, 5, 7):
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
                     item.setBackground(QtGui.QColor("#e3ecfa"))
+                elif wrong:
+                    item.setForeground(grey)
                 t.setItem(r, c, item)
         t.resizeColumnsToContents()
 

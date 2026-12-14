@@ -137,6 +137,10 @@ class Weighting(unittest.TestCase):
         self.assertAlmostEqual(st.rise_2080_s(), 30e-12)
         st.rise_def = "10-90"
         self.assertAlmostEqual(st.rise_2080_s() / 30e-12, 0.65672, places=5)
+        st = C.EyeSettings(rise_ps=50.0, rise_def="0-100")
+        self.assertAlmostEqual(st.rise_2080_s(), 30e-12)
+        self.assertAlmostEqual(st.ramp_s(), 50e-12)
+        self.assertAlmostEqual(C.EyeSettings(rise_ps=30.0).ramp_s(), 50e-12)
         self.assertEqual(C.EyeSettings.from_dict({"basis": "nope", "rise_def": "5-95"}).basis, "vtf")
 
 
@@ -261,7 +265,11 @@ class Flow(unittest.TestCase):
         self.assertGreaterEqual(s.r_hi, s.r)
         best = res.best("WRITE", "eye_ps")
         self.assertGreater(abs(best.r), 0.999)
-        self.assertTrue(any("best" in line for line in C.summary_lines(res)))
+        rk = res.ranking("WRITE", "eye_ps")
+        self.assertEqual(rk.top, "nyq|PSXT")
+        self.assertEqual(rk.mech_top, "crosstalk")
+        self.assertTrue(any("the eye follows VTF-PSXT@RX @Nyq" in line
+                            for line in C.summary_lines(res)))
 
     def test_rows_that_do_not_match_are_reported(self):
         rows = [
@@ -332,14 +340,22 @@ class Flow(unittest.TestCase):
                 table = list(csv.reader(fh))
             self.assertEqual(len(table), 37)
             for col in ("eye_ps", "eye_mv", "VTF-IL@RX nyq dB", "VTF-PSXT@RX wtd dB",
-                        "fit eye_ps (wtd)", "residual eye_mv (nyq)"):
+                        "VTF-RL@RX nyq dB", "VTF-h0@RX pr dB", "VTF-XTcoh@RX pr dB",
+                        "VTF-PDA eye pr %", "pulse h0 (of swing)", "pulse level at fmax / DC",
+                        "fit eye_ps (wtd)", "fit eye_ps (pr)", "residual eye_mv (nyq)"):
                 self.assertIn(col, table[0])
             with open(stats, encoding="utf-8-sig") as fh:
                 st = list(csv.DictReader(fh))
             kinds = {r["kind"] for r in st}
-            self.assertEqual(kinds, {"single", "fit", "metric_vs_metric"})
+            self.assertEqual(kinds, {"verdict", "mechanism", "single", "fit", "metric_vs_metric"})
             single = [r for r in st if r["kind"] == "single"]
-            self.assertEqual(len(single), 2 * 2 * 2 * 4)  # scenario x target x method x metric
+            self.assertEqual(len(single), 2 * 2 * 3 * 5)  # scenario x target x reading x metric
+            self.assertEqual(len([r for r in st if r["kind"] == "verdict"]), 2 * 2)
+            ranks = sorted(int(r["rank"]) for r in single
+                           if (r["scenario"], r["target"]) == ("WRITE", "eye_ps"))
+            self.assertEqual(ranks, list(range(1, 16)))
+            dr2 = [r for r in st if r["kind"] == "fit" and r["dr2_unique"] != ""]
+            self.assertEqual(len(dr2), 2 * 2 * 3 * 3)
             html = C.write_html(res, os.path.join(tmp, "eye.html"), "Eye test", meta=["Models: x"])
             with open(html, encoding="utf-8") as fh:
                 page = fh.read()
@@ -349,8 +365,106 @@ class Flow(unittest.TestCase):
             data = json.loads(blob)
             self.assertEqual(len(data["bits"]), 36)
             self.assertEqual(set(data["targets"]), {"eye_ps", "eye_mv"})
+            self.assertEqual(len(data["rankings"]), 4)
+            self.assertTrue(data["rankings"][0]["text"])
+            self.assertEqual(data["fitTerms"]["pr"], ["H0", "REFL", "XTC"])
+            self.assertIn("h0", data["bits"][0]["pulse"])
             self.assertIn("Models: x", data["meta"])
             self.assertNotIn("NaN", blob)
+
+    def test_rl_at_the_receiver(self):
+        res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],
+                          self.st)
+        b = res.bits[0]
+        key = Key("WRITE", "VTF_RL", "DRAM", "DQ3")
+        self.assertAlmostEqual(b.nyq["RLRX"], self.a.value_at("revA", key,
+                                                              self.p.nyquist_hz("DQ3")))
+        self.assertEqual(C.metric_label("vtf", "RLRX"), "VTF-RL@RX")
+
+    def test_pulse_readings_are_the_complex_curves(self):
+        from chanxt import pulse as P
+
+        res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],
+                          self.st)
+        b = res.bits[0]
+        keys = C.metric_keys("vtf", "WRITE", "DQ3", b.tx, b.rx)
+        cx = self.a.complex_items("revA", list(keys.values()))
+        f = self.a.models["revA"].freq
+        ui = 1 / (b.gbps * 1e9)
+        m = P.bit_metrics(f, cx[keys["IL"]][:, 0], ui, xt=cx[keys["PSXT"]].sum(axis=1),
+                          refl_tx=cx[keys["RL"]][:, 0], refl_rx=cx[keys["RLRX"]][:, 0],
+                          ramp_s=self.st.ramp_s(), fr=self.st.rx_bw / ui)
+        self.assertAlmostEqual(b.pulse["h0"], m.h0)
+        self.assertAlmostEqual(b.pr["H0"], 20 * math.log10(m.h0))
+        self.assertAlmostEqual(b.pr["XTC"], 20 * math.log10(m.xt))
+        self.assertAlmostEqual(b.pr["EYE"], 100 * (m.h0 - m.isi - m.xt0))
+        # the main cursor sits near the VTF at low frequency, the divider ODT / (Ron + ODT)
+        self.assertGreater(b.pulse["h0"], 0.4)
+        self.assertLess(b.pulse["h0"], 0.62)
+        # coherent crosstalk is at most the aggressors' worst cases added up
+        self.assertGreater(b.pulse["xt"], b.pulse["xt0"] - 1e-12)
+
+    def test_ranking_names_the_mechanism(self):
+        rng = np.random.default_rng(3)
+        # the eye made of coherent crosstalk alone
+        rows = self.rows(lambda b: 60 - 2.5 * b.pr["XTC"] + rng.normal(scale=0.05))
+        res = C.correlate(self.a, rows, self.st)
+        for scen in ("WRITE", "READ"):
+            rk = res.ranking(scen, "eye_ps")
+            self.assertEqual(rk.n, 18)
+            self.assertEqual(rk.top, "pr|XTC")
+            self.assertEqual(rk.verdict, "clear")
+            self.assertEqual((rk.mech_top, rk.mech_verdict), ("crosstalk", "clear"))
+            self.assertGreater(rk.win["pr|XTC"], 0.75)
+            self.assertGreater(rk.lead_lo, 0)
+            self.assertLess(rk.p_chance, 0.01)
+            self.assertEqual(rk.best_fit, "pr")
+            self.assertAlmostEqual(sum(rk.win.values()), 1.0)
+            self.assertAlmostEqual(sum(rk.mech_win.values()), 1.0)
+            self.assertEqual(res.stat_by_id(scen, "eye_ps", "pr|XTC").win, rk.win["pr|XTC"])
+            f = res.fit(scen, "eye_ps", "pr")
+            self.assertEqual(max(f.dr2, key=f.dr2.get), "XTC")
+        text = "\n".join(C.verdict_lines(res))
+        self.assertIn("the eye follows VTF-XTcoh@RX (pulse)", text)
+        self.assertIn("-> crosstalk (clear)", text)
+
+    def test_ranking_says_when_nothing_follows(self):
+        rng = np.random.default_rng(0)
+        rows = self.rows(lambda b: 50 + rng.normal())
+        res = C.correlate(self.a, rows, self.st)
+        verdicts = {rk.verdict for rk in res.rankings}
+        self.assertEqual(verdicts, {"none"})
+        # READ: the top reading's own interval leaves out 0, but the best of 15 readings
+        # does as well on shuffled eyes often enough
+        rk = res.ranking("READ", "eye_ps")
+        s = res.stat_by_id("READ", "eye_ps", rk.top)
+        self.assertGreater(s.r_lo * s.r_hi, 0)
+        self.assertGreater(rk.p_chance, C.P_CHANCE)
+        self.assertIn("by chance", "\n".join(C.ranking_lines(res, rk)))
+
+    def test_ranking_sees_a_model_offset(self):
+        """revB's eye 5 ps wider, nothing else: every reading that differs between the models
+        follows it, so the verdict names no mechanism."""
+        rng = np.random.default_rng(1)
+        rows = self.rows(lambda b: 55 + (5 if b.model == "revB" else 0) + rng.normal(scale=1.0))
+        res = C.correlate(self.a, rows, self.st)
+        for rk in res.rankings:
+            top = res.stat_by_id(rk.scenario, rk.target, rk.top)
+            self.assertGreater(abs(top.r), 0.8)
+            self.assertEqual((rk.verdict, rk.mech_verdict), ("models", "models"))
+            self.assertTrue(top.between_models_only)
+            self.assertIn("follows the model, not the bits", C.ranking_lines(res, rk)[0])
+        # one model alone: no such test
+        s = C.Stat("WRITE", "eye_ps", "nyq", "IL", 9, 0.9, 0.5, 0.98, 0.9, 1, 0, 0.9, 9, 1)
+        self.assertFalse(s.between_models_only)
+
+    def test_ranking_needs_bits(self):
+        rows = self.rows(lambda b: 50 + b.nyq["IL"], scenarios=("WRITE",), models=("revA",))[:4]
+        res = C.correlate(self.a, rows, self.st)
+        rk = res.ranking("WRITE", "eye_ps")
+        self.assertEqual(rk.verdict, "few")
+        self.assertEqual(rk.win, {})
+        self.assertIn("are needed", C.ranking_lines(res, rk)[0])
 
     def test_q2_display(self):
         self.assertEqual(C.fmt_q2(-5.0), "< -1")

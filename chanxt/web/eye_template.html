@@ -51,14 +51,29 @@
   .lead { margin: 4px 0 8px; }
   .lead b { color: var(--accent); }
   .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
-  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .verdict { font-size: 14px; margin: 2px 0 6px; }
+  .verdict b { color: var(--accent); }
+  .verdict .tag { display: inline-block; border-radius: 3px; padding: 0 6px; margin-left: 6px; font-size: 12px;
+                  font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+  .verdict .tag.weak { background: var(--warn); color: var(--ink); }
+  .mechs { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 4px 0 8px; }
+  .mech { min-width: 230px; }
+  .mbar { display: block; height: 8px; border-radius: 4px;
+               background: var(--grid); overflow: hidden; margin: 3px 0; }
+  .mbar i { display: block; height: 100%; background: var(--accent); }
+  .notes { margin: 4px 0 0 18px; padding: 0; color: var(--muted); font-size: 12px; }
+  td .win { display: inline-block; height: 8px; background: var(--accent); border-radius: 2px; vertical-align: middle;
+            margin-right: 4px; }
+  tr.wrong td { color: var(--muted); }
+  tr.wrong td.sign { color: var(--bad); }
   .grid .rowlab { grid-column: 1 / -1; font-weight: 600; margin-top: 4px; }
   .plot { height: 270px; border: 1px solid var(--line); border-radius: 4px; }
   .tablewrap { overflow: auto; max-height: 520px; }
   #bits th { cursor: pointer; }
   #bits tr.worst td { color: var(--bad); font-weight: 600; }
   .muted { color: var(--muted); }
-  @media (max-width: 1300px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 1400px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>
 </head>
 <body>
@@ -76,21 +91,28 @@
 </div>
 <main>
   <section class="card">
-    <h2>Which metric tracks the eye</h2>
-    <div class="lead" id="lead"></div>
+    <h2>What the eye follows</h2>
+    <div id="verdict"></div>
     <div class="tablewrap"><table id="single"></table></div>
-    <div class="note">r: Pearson with its 95 % interval (Fisher z). ρ: Spearman (rank order only).
-      In-byte r: after removing each byte's mean eye and mean metric, so what a byte shares (its Vref,
-      its strobe) does not count. Slope: change of the target per dB of the metric.
-      Expected signs: IL and IL − PSXT positive (less loss / less crosstalk → more eye), RL and PSXT negative.</div>
+    <div class="note">Three readings of each mechanism. <b>@Nyq</b>: the VTF / S curve at the net's Nyquist frequency.
+      <b>(wtd)</b>: the curve averaged over the data spectrum (weighting above). <b>(pulse)</b>: a 1 UI pulse sent through the
+      complex response and read where the receiver samples - h0 the main cursor (loss), ERL the summed reflection cursors at
+      the worst phase (reflection), XTcoh the coherent sum of every aggressor's pulse (crosstalk, all aggressors switching
+      together, as in the V / A pattern), PDA eye = h0 − ISI − XTcoh at the eye centre.<br>
+      Ranked by r turned the physical way (less loss, less reflection, less crosstalk → more eye); <b>first in</b>: share of
+      the resamples of the bits in which the candidate ranks first. A candidate with the wrong sign is grey: it moves with
+      something else, it does not close the eye. In-byte r: after removing each byte's mean, so what a byte shares (Vref,
+      strobe) does not count. Per model: r inside each model with at least 4 bits; pooled: r after removing each
+      model's means. When the top candidate does not hold inside the models, the verdict is <i>between models only</i>:
+      with a few models, every reading that differs between them follows the eye, and no mechanism can be named.</div>
   </section>
   <section class="card">
-    <h2>All three metrics together (linear fit)</h2>
+    <h2>All three mechanisms together (linear fit, per reading)</h2>
     <div class="tablewrap"><table id="fits"></table></div>
-    <div class="note">target ≈ a + b·IL + c·RL + d·PSXT. β: standardised weight (which metric moves the eye most
-      for a typical spread across bits). LOO R²: leave-one-out - far below R² means the fit is learning the
-      bits, not the trend. VIF above ~5: the metrics move together and their weights are not reliable on
-      their own (see the metric-vs-metric r below).</div>
+    <div class="note">target ≈ a + b·loss + c·reflection + d·crosstalk, with each reading's own metrics. β: standardised weight.
+      ΔR²: what the fit loses without the term - the share only that mechanism explains. LOO R²: leave-one-out; far below
+      R² means the fit learns the bits, not the trend. VIF above ~5: the terms move together and their weights are not
+      reliable on their own (see the term-vs-term r below).</div>
     <div class="tablewrap" style="margin-top:8px"><table id="collin"></table></div>
   </section>
   <section class="card">
@@ -179,70 +201,109 @@
   }
   function bid(b) { return b.model + "|" + b.net + "|" + b.rx; }
   var methods = Object.keys(D.methods);
+  function ranking() {
+    for (var i = 0; i < D.rankings.length; i++) {
+      var k = D.rankings[i];
+      if (k.scen === state.scen && k.target === state.target) return k;
+    }
+    return null;
+  }
+  function cid(c) { var p = c.split("|"); return { method: p[0], metric: p[1] }; }
+  function clabel(c) { var p = cid(c); return D.labels[p.metric] + " " + D.short[p.method]; }
+  function pct(v) { return (v === null || v === undefined || !isFinite(v)) ? "–" : Math.round(100 * v) + " %"; }
+  function xunit(k) { return D.mUnits[k] || "dB"; }
+  var VERDICT = { clear: "clear", lead: "leads, not settled", tie: "tie", none: "nothing follows",
+                  models: "between models only", few: "too few bits" };
 
-  // ---- table 1: one metric at a time --------------------------------------------
+  // ---- verdict and the ranked candidates ----------------------------------------------
   function drawSingle() {
-    var best = null;
-    methods.forEach(function (m) { D.metrics.forEach(function (k) {
-      var s = stat(m, k); if (s && s.r !== null && (!best || Math.abs(s.r) > Math.abs(best.r))) best = s; }); });
-    var h = '<tr><th class="l" rowspan="2">Metric</th>';
-    methods.forEach(function (m) { h += '<th class="grp sep" colspan="4">' + esc(D.methods[m]) + "</th>"; });
-    h += "</tr><tr>";
-    methods.forEach(function () {
-      h += '<th class="sep">r [95 %]</th><th>ρ</th><th>in-byte r</th><th>slope (' + esc(unit()) + "/dB)</th>"; });
-    h += "</tr>";
-    D.metrics.forEach(function (k) {
-      h += '<tr><td class="l">' + esc(D.labels[k]) + "</td>";
-      methods.forEach(function (m) {
-        var s = stat(m, k);
-        if (!s) { h += '<td class="sep">–</td><td>–</td><td>–</td><td>–</td>'; return; }
-        var cls = (best && s === best) ? "sep best" : "sep";
-        h += '<td class="' + cls + '">' + sfmt(s.r, 2) + ' <span class="ci">[' + fmt(s.lo, 2) + ", " + fmt(s.hi, 2) +
-             "]</span></td><td>" + sfmt(s.rho, 2) + "</td><td>" + sfmt(s.rb, 2) +
-             ' <span class="ci">' + (s.g ? s.g + " bytes" : "") + "</span></td><td>" + sfmt(s.slope, 2) + "</td>";
-      });
-      h += "</tr>";
+    var rk = ranking(), v = "";
+    if (!rk || !rk.top) {
+      $("verdict").innerHTML = '<div class="verdict">No correlation could be computed (needs at least 3 bits).</div>';
+      $("single").innerHTML = "";
+      return;
+    }
+    var lines = rk.text || [];
+    v += '<div class="verdict">' + esc(lines[0] || "").replace(esc(state.scen + " - " + D.targets[state.target] + ": "), "") +
+         '<span class="tag' + (rk.verdict === "clear" ? "" : " weak") + '">' + esc(VERDICT[rk.verdict] || rk.verdict) + "</span></div>";
+    v += '<div class="mechs">';
+    D.mechanisms.forEach(function (m) {
+      var c = rk.mechBest[m];
+      if (!c) return;
+      var s = stat(cid(c).method, cid(c).metric), w = rk.mechWin[m];
+      v += '<div class="mech"><b>' + esc(m) + "</b>" + (rk.mechTop === m && rk.mechVerdict !== "few" && rk.mechVerdict !== "none"
+           && rk.mechVerdict !== "models"
+           ? ' <span class="tag' + (rk.mechVerdict === "clear" ? "" : " weak") + '" style="margin-left:4px">' + esc(VERDICT[rk.mechVerdict]) + "</span>" : "") +
+           ' <span class="muted">first in ' + pct(w) + "</span>" +
+           '<span class="mbar"><i style="width:' + (w === null || w === undefined ? 0 : Math.round(100 * w)) + '%"></i></span>' +
+           '<span class="muted">best: ' + esc(clabel(c)) + ", r " + sfmt(s ? s.r : null, 2) + "</span></div>";
+    });
+    v += "</div>";
+    var rest = lines.slice(1).filter(function (l) { return l.indexOf("  by mechanism") !== 0; });
+    if (rest.length) v += '<ul class="notes">' + rest.map(function (l) { return "<li>" + esc(l.replace(/^\s+(note: )?/, "")) + "</li>"; }).join("") + "</ul>";
+    $("verdict").innerHTML = v;
+
+    var many = false;
+    var h = '<tr><th>#</th><th class="l">Candidate</th><th class="l">mechanism</th><th>expected</th><th>r [95 %]</th>' +
+            '<th>first in</th><th>ρ</th><th>in-byte r</th><th class="l">per model</th><th>slope</th><th>spread (sd)</th><th>n</th></tr>';
+    rk.order.forEach(function (c, i) {
+      var p = cid(c), s = stat(p.method, p.metric);
+      if (!s) return;
+      var exp = D.expect[p.metric], ok = s.r !== null && s.r * exp > 0;
+      var rm = Object.keys(s.rm || {}).map(function (m) { return esc(m) + " " + sfmt(s.rm[m], 2); }).join(", ");
+      if (rm) many = true;
+      var w = s.win;
+      h += '<tr class="' + (ok ? "" : "wrong") + '"><td>' + (i + 1) + '</td><td class="l' + (c === rk.top ? " best" : "") + '">' +
+           esc(clabel(c)) + '</td><td class="l">' + esc(D.mech[p.metric]) + '</td><td class="sign">' + (exp > 0 ? "+" : "−") +
+           (ok ? "" : " ✗") + "</td><td>" + sfmt(s.r, 2) + ' <span class="ci">[' + fmt(s.lo, 2) + ", " + fmt(s.hi, 2) + "]</span></td>" +
+           '<td class="l"><span class="win" style="width:' + (w === null || w === undefined ? 0 : Math.round(60 * w)) + 'px"></span>' + pct(w) +
+           "</td><td>" + sfmt(s.rho, 2) + "</td><td>" + sfmt(s.rb, 2) + ' <span class="ci">' + (s.g ? s.g + " bytes" : "") +
+           '</span></td><td class="l">' + (rm || "–") + (s.rim !== null && s.rim !== undefined ? ' <span class="ci">pooled ' + sfmt(s.rim, 2) + "</span>" : "") + "</td><td>" + sfmt(s.slope, 3) + ' <span class="ci">' + esc(unit()) + "/" +
+           esc(xunit(p.metric)) + "</span></td><td>" + fmt(s.sd, 3) + ' <span class="ci">' + esc(xunit(p.metric)) + "</span></td><td>" + s.n + "</td></tr>";
     });
     $("single").innerHTML = h;
-    var n = bits().length;
-    $("lead").innerHTML = best
-      ? "Best single metric: <b>" + esc(D.labels[best.metric]) + " " + esc(D.methods[best.method]) +
-        "</b>, r = " + sfmt(best.r, 2) + " (95 % " + fmt(best.lo, 2) + " … " + fmt(best.hi, 2) + "), " +
-        n + " bits" + (best.lo !== null && best.hi !== null && best.lo < 0 && best.hi > 0
-          ? ' - <span style="color:var(--bad)">the interval includes 0: not shown to be related with this many bits</span>' : "")
-      : "No correlation could be computed (needs at least 3 bits).";
   }
 
-  // ---- table 2: the three-metric fit ------------------------------------------------
+  // ---- table 2: the three-mechanism fit, per reading ----------------------------------------
   function drawFits() {
-    var terms = D.fitTerms;
-    var h = '<tr><th class="l">Reading</th><th>n</th><th>R²</th><th>adj R²</th><th>LOO R²</th>';
-    terms.forEach(function (t) { h += '<th class="sep">' + esc(D.labels[t]) + " " + esc(unit()) + "/dB</th><th>β</th><th>VIF</th>"; });
-    h += '<th class="l">note</th></tr>';
+    var h = '<tr><th class="l" rowspan="2">Reading</th><th rowspan="2">n</th><th rowspan="2">R²</th><th rowspan="2">adj R²</th><th rowspan="2">LOO R²</th>';
+    D.mechanisms.forEach(function (m) { h += '<th class="grp sep" colspan="5">' + esc(m) + "</th>"; });
+    h += '<th class="l" rowspan="2">note</th></tr><tr>';
+    D.mechanisms.forEach(function () { h += '<th class="sep l">term</th><th>coef</th><th>β</th><th>VIF</th><th>ΔR²</th>'; });
+    h += "</tr>";
+    var rk = ranking(), bestQ = null;
     methods.forEach(function (m) {
       var f = fitOf(m);
       if (!f) return;
-      h += '<tr><td class="l">' + esc(D.methods[m]) + "</td><td>" + f.n + "</td><td>" + fmt(f.r2, 3) +
+      h += '<tr><td class="l' + (rk && rk.bestFit === m ? " best" : "") + '">' + esc(D.methods[m]) + "</td><td>" + f.n + "</td><td>" + fmt(f.r2, 3) +
            "</td><td>" + fmt(f.r2a, 3) + "</td><td>" + (f.q2 !== null && f.q2 < -1 ? "&lt; −1" : fmt(f.q2, 3)) + "</td>";
-      terms.forEach(function (t) {
-        var has = f.terms.indexOf(t) >= 0;
-        h += '<td class="sep">' + (has ? sfmt(f.coef[t], 2) : "–") + "</td><td>" + (has ? sfmt(f.beta[t], 2) : "–") +
-             "</td><td>" + (has ? fmt(f.vif[t], 1) : "–") + "</td>";
+      D.mechanisms.forEach(function (mech) {
+        var t = null;
+        D.fitTerms[m].forEach(function (x) { if (D.mech[x] === mech) t = x; });
+        var has = t !== null && f.terms.indexOf(t) >= 0;
+        h += '<td class="sep l">' + (t ? esc(D.labels[t]) : "–") + "</td><td>" + (has ? sfmt(f.coef[t], 2) : "–") + "</td><td>" +
+             (has ? sfmt(f.beta[t], 2) : "–") + "</td><td>" + (has ? fmt(f.vif[t], 1) : "–") + "</td><td>" +
+             (has && f.dr2 ? fmt(f.dr2[t], 3) : "–") + "</td>";
       });
       h += '<td class="l muted">' + esc(f.note || "") + "</td></tr>";
     });
     $("fits").innerHTML = h;
-    var c = '<tr><th class="l">Metric vs metric r</th>';
-    var pairs = [];
-    for (var i = 0; i < terms.length; i++) for (var j = i + 1; j < terms.length; j++) pairs.push([i, j]);
-    pairs.forEach(function (p) { c += "<th>" + esc(D.labels[terms[p[0]]]) + " ~ " + esc(D.labels[terms[p[1]]]) + "</th>"; });
+    var mech = D.mechanisms, pairs = [];
+    for (var i = 0; i < mech.length; i++) for (var j = i + 1; j < mech.length; j++) pairs.push([i, j]);
+    var c = '<tr><th class="l">Term vs term r</th>';
+    pairs.forEach(function (p) { c += "<th>" + esc(mech[p[0]]) + " ~ " + esc(mech[p[1]]) + "</th>"; });
     c += "</tr>";
     methods.forEach(function (m) {
       var mat = null;
       D.collin.forEach(function (x) { if (x.scen === state.scen && x.method === m) mat = x.m; });
       if (!mat) return;
+      var at = {};
+      D.fitTerms[m].forEach(function (t, i) { at[D.mech[t]] = i; });
       c += '<tr><td class="l">' + esc(D.methods[m]) + "</td>";
-      pairs.forEach(function (p) { c += "<td>" + sfmt(mat[p[0]][p[1]], 2) + "</td>"; });
+      pairs.forEach(function (p) {
+        var a = at[mech[p[0]]], b = at[mech[p[1]]];
+        c += "<td>" + (a === undefined || b === undefined ? "–" : sfmt(mat[a][b], 2)) + "</td>";
+      });
       c += "</tr>";
     });
     $("collin").innerHTML = c;
@@ -310,18 +371,19 @@
       lab.className = "rowlab";
       lab.textContent = D.methods[m];
       box.appendChild(lab);
-      D.metrics.forEach(function (k) {
+      D.methodMetrics[m].forEach(function (k) {
         var div = document.createElement("div");
         div.className = "plot";
         box.appendChild(div);
-        var xs = list.map(function (b) { return b[m][k]; });
+        var xs = list.map(function (b) { var v = b[m][k]; return v === undefined ? null : v; });
         var s = stat(m, k), line = null;
         var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
         if (s && s.slope !== null && fx.length) {
           var lo = Math.min.apply(null, fx), hi = Math.max.apply(null, fx);
           line = [[lo, hi], [s.icpt + s.slope * lo, s.icpt + s.slope * hi]];
         }
-        scatter(div, list, xs, ys, D.labels[k] + (s ? "   r = " + sfmt(s.r, 2) : ""), D.labels[k] + " (dB)", yt, line, worst);
+        scatter(div, list, xs, ys, D.labels[k] + " " + D.short[m] + (s ? "   r = " + sfmt(s.r, 2) : ""),
+                D.labels[k] + " (" + xunit(k) + ")", yt, line, worst);
       });
       var div = document.createElement("div");
       div.className = "plot";
@@ -334,7 +396,7 @@
         var all = fx.concat(ys), lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
         line = [[lo, hi], [lo, hi]];
       }
-      scatter(div, list, xs, ys, "3-metric fit" + (f && f.r2 !== null ? "   R² = " + fmt(f.r2, 2) : ""),
+      scatter(div, list, xs, ys, "3-term fit " + D.short[m] + (f && f.r2 !== null ? "   R² = " + fmt(f.r2, 2) : ""),
               "fitted " + yt, yt, line, worst);
     });
   }
@@ -349,10 +411,15 @@
       { h: D.targets[state.target], v: function (b) { return b.eye[state.target]; }, d: 2 }
     ];
     methods.forEach(function (m) {
-      D.metrics.forEach(function (k) {
-        cols.push({ h: D.labels[k] + " " + (m === "nyq" ? "@Nyq" : "wtd"), v: function (b) { return b[m][k]; }, d: 2, sep: k === D.metrics[0] });
+      D.methodMetrics[m].forEach(function (k, i) {
+        cols.push({ h: D.labels[k] + " " + D.short[m], v: function (b) { var v = b[m][k]; return v === undefined ? null : v; },
+                    d: 2, sep: i === 0 });
       });
-      cols.push({ h: "fit (" + m + ")", v: function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; }, d: 2 });
+      cols.push({ h: "fit " + D.short[m], v: function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; }, d: 2 });
+    });
+    [["h0", "h0 (lin)", 4], ["isi", "ISI (lin)", 4], ["xt0", "XTcoh at centre (lin)", 4], ["refl_tx", "ERL@TX (lin)", 4],
+     ["refl_rx", "ERL@RX (lin)", 4], ["t0_ps", "eye centre (ps)", 1], ["cut", "pulse at fmax", 3]].forEach(function (p, i) {
+      cols.push({ h: p[1], v: function (b) { var v = (b.pulse || {})[p[0]]; return v === undefined ? null : v; }, d: p[2], sep: i === 0 });
     });
     cols.push({ h: "weight in range", v: function (b) { return b.cov === null ? null : 100 * b.cov; }, d: 0 });
     var sc = state.sortCol === null ? 3 : Math.min(state.sortCol, cols.length - 1);

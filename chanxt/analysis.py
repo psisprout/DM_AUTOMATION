@@ -103,6 +103,20 @@ class Dataset:
     power: np.ndarray  # (F, K, K) float32
     pos: Dict[Tuple[str, str], int]  # (net, loc) -> row/column in power
     terms: List[TermRule]  # resolved termination per original port
+    scen: str = ""  # a VTF dataset: the scenario whose drivers / receivers it uses
+
+
+@dataclass
+class _VtfSetup:
+    """What every frequency chunk of a VTF solve needs."""
+
+    s: np.ndarray  # (F, K, K) reduced S, every non-signal port loaded
+    z0: np.ndarray  # (K,)
+    g: np.ndarray  # (F, K) each kept port's load (driver at IN, receiver at OUT)
+    zref: np.ndarray  # (K,) what VTF-RL is referred to
+    ins: List[int]  # driven ports (columns of v)
+    cols: np.ndarray  # driven, then receiving ports (VTF-RL is solved for these)
+    src: np.ndarray  # (F, n_in) source scale of each driver
 
 
 @dataclass
@@ -231,8 +245,7 @@ class Analysis:
         cache[sig] = len(md.datasets) - 1
         return cache[sig]
 
-    def _vtf_dataset(self, md: ModelData, terms: List[TermRule], scen: Scenario) -> int:
-        """``|V_k / Vs_d|^2`` with every IN port driven behind Ron and every OUT on ODT."""
+    def _vtf_setup(self, md: ModelData, terms: List[TermRule], scen: Scenario) -> _VtfSetup:
         keep = [p.index for p, t in zip(md.ports, terms) if t.type == "signal" and p.net]
         loaded = [p.index for p, t in zip(md.ports, terms) if t.type not in ("signal", "z0")]
         net = md.network
@@ -241,7 +254,6 @@ class Analysis:
         for j, idx in enumerate(loaded):
             gam[:, j] = load_gamma(terms[idx], f, float(net.z0[idx]))
         s = reduce_complex(net.s, keep, loaded, gam)  # (F, K, K), other ports loaded
-        pos = {(md.ports[i].net, md.ports[i].loc): k for k, i in enumerate(keep)}
         z0 = np.array([float(net.z0[i]) for i in keep])
         k_n = len(keep)
         g = np.zeros((len(f), k_n), dtype=complex)
@@ -257,31 +269,49 @@ class Analysis:
                 g[:, ko] = load_gamma(rx, f, z0[ko])
                 zref[ko] = _ref_ohm(rx, z0[ko])
                 outs_all.append(ko)
-        src_a = np.stack(src, axis=1)  # (F, n_in)
-        n_in = len(ins)
-        cols = np.array(ins + outs_all)
-        ins_a = np.array(ins)
-        power = np.zeros((len(f), k_n, k_n), dtype=np.float32)
+        return _VtfSetup(s=s, z0=z0, g=g, zref=zref, ins=ins,
+                         cols=np.array(ins + outs_all, dtype=int), src=np.stack(src, axis=1))
+
+    @staticmethod
+    def _vtf_chunk(su: _VtfSetup, sl: slice) -> Tuple[np.ndarray, np.ndarray]:
+        """``(v, rl)`` for the frequencies ``sl``: ``v`` (c, K, n_in) the voltage at every
+        port per volt of each driver's source, ``rl`` (c, len(cols)) the VTF-RL reflection."""
+        k_n = len(su.z0)
         eye = np.eye(k_n, dtype=complex)
-        for a in range(0, len(f), 64):
+        ins_a = np.array(su.ins, dtype=int)
+        n_in = len(ins_a)
+        sb, gb = su.s[sl], su.g[sl]
+        # M = (I - S G)^-1 S, the columns of the driven and the receiving ports
+        x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, su.cols])
+        xi = x[:, :, :n_in]
+        v = (1 + gb)[:, :, None] * xi * ((1 - gb[:, ins_a]) / 2)[:, None, :]
+        v = v * np.sqrt(su.z0[:, None] / su.z0[ins_a][None, :])[None] * su.src[sl][:, None, :]
+        # VTF-RL: looking in from port k with every other port on its termination,
+        # referred to port k's own Ron / ODT
+        rl = np.empty((x.shape[0], len(su.cols)), dtype=complex)
+        for c, k in enumerate(su.cols):
+            m = x[:, k, c]
+            sk = m / (1 + gb[:, k] * m)  # M_kk = S'_kk / (1 - G_k S'_kk)
+            num = (1 + sk) * su.z0[k] - (1 - sk) * su.zref[k]
+            den = (1 + sk) * su.z0[k] + (1 - sk) * su.zref[k]
+            rl[:, c] = num / den
+        return v, rl
+
+    def _vtf_dataset(self, md: ModelData, terms: List[TermRule], scen: Scenario) -> int:
+        """``|V_k / Vs_d|^2`` with every IN port driven behind Ron and every OUT on ODT."""
+        su = self._vtf_setup(md, terms, scen)
+        keep = [p.index for p, t in zip(md.ports, terms) if t.type == "signal" and p.net]
+        pos = {(md.ports[i].net, md.ports[i].loc): k for k, i in enumerate(keep)}
+        n_f, k_n = su.s.shape[0], len(su.z0)
+        ins_a = np.array(su.ins, dtype=int)
+        power = np.zeros((n_f, k_n, k_n), dtype=np.float32)
+        for a in range(0, n_f, 64):
             sl = slice(a, a + 64)
-            sb, gb = s[sl], g[sl]
-            # M = (I - S G)^-1 S, the columns of the driven and the receiving ports
-            x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, cols])
-            xi = x[:, :, :n_in]
-            v = (1 + gb)[:, :, None] * xi * ((1 - gb[:, ins_a]) / 2)[:, None, :]
-            v = v * np.sqrt(z0[:, None] / z0[ins_a][None, :])[None] * src_a[sl][:, None, :]
+            v, rl = self._vtf_chunk(su, sl)
             power[sl][:, :, ins_a] = (v.real ** 2 + v.imag ** 2).astype(np.float32)
-            # VTF-RL on the diagonal: looking in from port k with every other port
-            # on its termination, referred to port k's own Ron / ODT
-            for c, k in enumerate(cols):
-                m = x[:, k, c]
-                sk = m / (1 + gb[:, k] * m)  # M_kk = S'_kk / (1 - G_k S'_kk)
-                num = (1 + sk) * z0[k] - (1 - sk) * zref[k]
-                den = (1 + sk) * z0[k] + (1 - sk) * zref[k]
-                rl = num / den
-                power[sl][:, k, k] = (rl.real ** 2 + rl.imag ** 2).astype(np.float32)
-        md.datasets.append(Dataset(power=power, pos=pos, terms=terms))
+            for c, k in enumerate(su.cols):
+                power[sl][:, k, k] = (rl[:, c].real ** 2 + rl[:, c].imag ** 2).astype(np.float32)
+        md.datasets.append(Dataset(power=power, pos=pos, terms=terms, scen=scen.name))
         return len(md.datasets) - 1
 
     def _vtf_items(self, md: ModelData, ds: int, scen: Scenario) -> None:
@@ -435,6 +465,63 @@ class Analysis:
     def curve(self, alias: str, key: Key) -> np.ndarray:
         """The item's curve in dB over the model's frequency grid."""
         return _db(self.power(alias, key))
+
+    def complex_items(self, alias: str, keys) -> Dict[Key, np.ndarray]:
+        """The complex curves behind items, ``(F, len(cols))`` each: ``V / Vs`` of every
+        column for the VTF items, the reflection for VTF-RL, ``S'`` for the S-parameter
+        items.  ``|.|^2`` summed over the columns is :meth:`power`.
+
+        Only magnitudes are kept when the analysis is built, so this solves the
+        network again - once per dataset, for the rows the keys need."""
+        md = self.models[alias]
+        by_ds: Dict[int, List[Key]] = {}
+        for key in keys:
+            it = md.items.get(key)
+            if it is not None:
+                by_ds.setdefault(it.ds, []).append(key)
+        out: Dict[Key, np.ndarray] = {}
+        for ds, ks in by_ds.items():
+            d = md.datasets[ds]
+            # VTF-RL comes from its own solve, not from the rows of V
+            rows = sorted({md.items[k].row for k in ks if not (d.scen and k.kind == "VTF_RL")})
+            r_at = {r: i for i, r in enumerate(rows)}
+            n_f = len(md.freq)
+            if d.scen:
+                scen = next(sc for sc in self.project.scenarios if sc.name == d.scen)
+                su = self._vtf_setup(md, d.terms, scen)
+                v_rows = np.empty((n_f, len(rows), len(su.ins)), dtype=complex)
+                rl_all = np.empty((n_f, len(su.cols)), dtype=complex)
+                for a in range(0, n_f, 64):
+                    sl = slice(a, a + 64)
+                    v, rl = self._vtf_chunk(su, sl)
+                    v_rows[sl] = v[:, rows, :]
+                    rl_all[sl] = rl
+                col_at = {int(k): c for c, k in enumerate(su.cols)}
+                in_at = {int(k): j for j, k in enumerate(su.ins)}
+                for k in ks:
+                    it = md.items[k]
+                    if k.kind == "VTF_RL":
+                        out[k] = rl_all[:, [col_at[it.row]]]
+                    else:
+                        out[k] = v_rows[:, r_at[it.row], [in_at[c] for c in it.cols]]
+            else:
+                terms = d.terms
+                keep = [p.index for p, t in zip(md.ports, terms) if t.type == "signal" and p.net]
+                loaded = [p.index for p, t in zip(md.ports, terms)
+                          if t.type not in ("signal", "z0")]
+                net = md.network
+                gam = np.empty((net.npoints, len(loaded)), dtype=complex)
+                for j, idx in enumerate(loaded):
+                    gam[:, j] = load_gamma(terms[idx], net.freq, float(net.z0[idx]))
+                s_rows = np.empty((n_f, len(rows), len(keep)), dtype=complex)
+                for a in range(0, n_f, 64):
+                    sl = slice(a, a + 64)
+                    red = reduce_complex(net.s[sl], keep, loaded, gam[sl])
+                    s_rows[sl] = red[:, rows, :]
+                for k in ks:
+                    it = md.items[k]
+                    out[k] = s_rows[:, r_at[it.row], list(it.cols)]
+        return out
 
     def value_at(self, alias: str, key: Key, f_hz: float) -> float:
         """The dB curve linearly interpolated at ``f_hz`` (NaN outside the data)."""

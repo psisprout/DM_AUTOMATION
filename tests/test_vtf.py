@@ -71,6 +71,30 @@ class VTF(unittest.TestCase):
         vtf0 = self.a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))[0]
         self.assertAlmostEqual(10 ** (vtf0 / 20), 60 / 100, delta=0.03)
 
+    def test_complex_items_carry_the_phase(self):
+        """The complex curves behind the items: the nodal voltages themselves, phase and all."""
+        names = self.net.port_names
+        il = Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC")
+        xt = Key("WRITE", "XT_VTF", "DRAM", "DQ3", "DQ4", "SoC")
+        ps = Key("WRITE", "PS_VTF", "DRAM", "DQ3")
+        rl = Key("WRITE", "VTF_RL", "SoC", "DQ3")
+        cx = self.a.complex_items("ch", [il, xt, ps, rl])
+        dq3 = names.index("DQ3_DRAM")
+        np.testing.assert_allclose(cx[il][:, 0], self.nodal("DQ3_SoC")[:, dq3], atol=1e-6)
+        np.testing.assert_allclose(cx[xt][:, 0], self.nodal("DQ4_SoC")[:, dq3], atol=1e-6)
+        # one column per aggressor; their powers add up to the power sum
+        self.assertGreater(cx[ps].shape[1], 1)
+        np.testing.assert_allclose(np.sum(np.abs(cx[ps]) ** 2, axis=1), self.a.power("ch", ps),
+                                   rtol=1e-5)
+        np.testing.assert_allclose(np.abs(cx[rl][:, 0]) ** 2, self.a.power("ch", rl), rtol=1e-5)
+        # the same for S-parameter items
+        s_il = Key("WRITE", "IL", "DRAM", "DQ3", "", "SoC")
+        s_ps = Key("WRITE", "PSXT", "DRAM", "DQ3")
+        cs = self.a.complex_items("ch", [s_il, s_ps])
+        np.testing.assert_allclose(np.abs(cs[s_il][:, 0]) ** 2, self.a.power("ch", s_il), rtol=1e-5)
+        np.testing.assert_allclose(np.sum(np.abs(cs[s_ps]) ** 2, axis=1), self.a.power("ch", s_ps),
+                                   rtol=1e-5)
+
     def test_power_sum_and_labels(self):
         a = self.a
         xts = a.slot("ch", "WRITE", "XT_VTF", "DRAM", "DQ3")

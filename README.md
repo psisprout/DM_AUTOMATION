@@ -250,8 +250,9 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * TDR 리포트(6번 탭 *Save HTML...*)도 같은 페이지입니다(처음 창: 전체 포트 + 포트별).
 * **값 추출**: 주파수를 여러 개 입력(`2.67, 5.33, 800MHz`)하고 *각 곡선의 Nyquist* 열을 넣을 수 있습니다.
   데이터 사이 값은 dB 곡선을 선형 보간하고, 범위 밖은 빈칸입니다. CSV는 Excel에서 바로 열립니다(UTF-8 BOM).
-* **Eye correlation** - SPICE(또는 실측) eye 데이터가 비트별로 **VTF-IL@RX, VTF-RL@TX, VTF-PSXT@RX** 중 무엇과
-  가장 잘 맞는지 봅니다. 비트 = 시나리오의 victim net 하나(IL은 IN → OUT, RL은 IN 포트, PSXT는 OUT 포트).
+* **Eye correlation** - SPICE(또는 실측) eye 데이터가 비트별로 **손실(IL / h0), 반사(RL / ERL), 크로스톡(PSXT / coherent XT)**
+  중 무엇을 가장 잘 따르는지, 주파수 지표와 펄스 응답 지표를 함께 놓고 판정합니다.
+  비트 = 시나리오의 victim net 하나(IL은 IN → OUT, RL은 IN 포트(@TX)와 OUT 포트(@RX), PSXT는 OUT 포트).
   * **eye 데이터 CSV**: 한 줄에 비트 하나. 필수는 `net`과 `eye_ps`(eye width) 또는 `eye_mv`(eye height) 중 하나 이상,
     선택은 `scenario`, `model`, `byte`, `rx`. 열 이름은 느슨하게 읽습니다
     (`Bit`, `Eye Width (ps)`, `EW`, `EH [mV]` 등, 대소문자·공백·단위 무시). 쉼표/세미콜론/탭, UTF-8 / CP949(Excel 한글) 모두 됩니다.
@@ -268,7 +269,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     * `scenario` 열이 없으면 프로젝트 시나리오가 하나여야 합니다.
     * net 이름은 대소문자와 side 토큰(`DQ0_DRAM`)을 무시하고 맞춥니다. 못 맞춘 줄은 이유별로 알려 줍니다.
     * `byte` 열이 없으면 이름에서 추정합니다(DQ n → n // 8, DMI/DQS/RDQS/WCK n → n, 채널 문자 앞에: `A0`).
-  * **두 가지로 읽습니다**
+  * **세 가지로 읽습니다** (표에서 `@Nyq`, `(wtd)`, `(pulse)`)
     * *at Nyquist*: 각 net 속도의 Nyquist에서 dB 값.
     * *data-spectrum weighted*: 전체 주파수의 전력 평균을 데이터 스펙트럼으로 가중합니다(IEEE 802.3 ICN 가중치).
       `W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸)`, `f_t = 0.2365 / t_r(20–80 %)`, `f_r = (RX bandwidth) × f_b`,
@@ -282,15 +283,51 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
       **IL과 RL에는 근사**입니다. 가중 IL은 받은 펄스의 총에너지(main cursor와 ISI를 합친 값)이고,
       가중 RL은 낮은 주파수의 Ron 대 ODT 비(모든 비트에 같음)가 일부를 차지합니다. IL은 Nyquist 값이 표준적인 읽기입니다.
     * 덤으로 `IL − PSXT`(신호 대비 크로스톡, dB)도 같이 봅니다.
-  * **결과**(시나리오 × 대상(eye_ps / eye_mv) × 읽는 방법마다)
-    * 지표별 Pearson r과 95 % 구간(Fisher z), Spearman ρ(순위), 기울기(ps/dB 또는 mV/dB).
+    * *pulse response*: 복소 응답(크기와 위상)으로 1 UI 펄스를 만들어 리시버가 샘플하는 자리에서 읽습니다.
+      펄스 = `H(f) · T sinc(fT) · sinc(f·t_ramp) · Butterworth4(f_r)`(드라이버 에지는 같은 20–80 % 시간의 선형 램프,
+      RX bandwidth가 off면 필터 없음), 파일 최고 주파수의 위 10 %에 Hann 테이퍼, 시간 간격은 정확히 UI / os라
+      커서가 샘플에 떨어집니다. eye 중앙은 피크 ±1 UI 안에서 `h(t) − Σ_{k≠0}|h(t+kT)|`가 가장 큰 자리입니다.
+      * **h0@RX**(손실): main cursor, 소스 스윙 대비 dB. Ron/ODT 분압, C_io 롤오프, 손실이 모두 들어 있고, 같은 에너지라도
+        옆 UI로 번진 만큼은 빠집니다(가중 IL과의 차이).
+      * **ERL@TX / ERL@RX**(반사): 그 포트의 VTF-RL(포트의 Ron / ODT 기준)로 만든 반사 펄스의 커서 `Σ|ρ_k|`를
+        가장 나쁜 위상에서 더한 값, dB(RL과 같은 부호: 클수록 반사가 많음). 802.3의 ERL을 본뜬 것이지만 그 정의(시간 게이트,
+        가중)와 같지는 않습니다. TX 쪽은 드라이버로 돌아오는 반사, RX 쪽은 리시버에서 다시 나가는 반사이고,
+        둘 다 선로를 한 번 더 왕복해 victim의 ISI가 됩니다.
+      * **XTcoh@RX**(크로스톡): 모든 aggressor의 복소 크로스톡을 **더한 뒤**(`Σ_a H_xa`) 만든 펄스의 커서 합, dB.
+        aggressor가 같이 스위칭하는 패턴(V / A 패턴: 한 구간은 모두 같은 방향, 자기 구간은 나머지가 모두 반대)에 맞는
+        읽기입니다. PSXT(전력 합)는 aggressor끼리 상쇄되는 위상을 보지 못하지만 coherent 합은 봅니다.
+      * **PDA eye**: `h0 − ISI − XTcoh(eye 중앙)`, 소스 스윙 대비 %. 세 메커니즘을 한 숫자로 합친 peak-distortion eye입니다.
+      * 파일이 펄스 스펙트럼이 아직 남아 있는 주파수에서 끝나면 잘린 만큼 링잉이 생깁니다. 최고 주파수에서 펄스 레벨(sinc의
+        포락선 기준)이 DC의 2 %를 넘으면 알려 줍니다(빠른 에지 + RX 필터 off에서 잘 생깁니다; RX bandwidth를 켜거나
+        더 높은 주파수까지 있는 파일을 쓰면 됩니다).
+  * **판정**(시나리오 × 대상(eye_ps / eye_mv)마다): 세 읽기의 후보 15개(읽기마다 IL, RL@TX, RL@RX, PSXT, IL − PSXT /
+    h0, ERL@TX, ERL@RX, XTcoh, PDA eye)를 **물리적 부호로 돌린 r**(손실·반사·크로스톡이 적을수록 eye가 큼)로 줄 세우고,
+    * 비트를 1000번 다시 뽑아(bootstrap, 시드 고정) 후보마다 1등 한 비율(*first in*)과, 메커니즘(손실 / 반사 / 크로스톡)끼리
+      1등 비율을 셉니다. 1등과 2등의 r 차이 95 % 구간도 냅니다.
+    * eye를 비트에 대해 1000번 섞어, 15개 중 최고 점수가 관측값만큼 나오는 비율(*chance p*)을 봅니다. 후보가 많으면
+      하나쯤은 우연히 r이 높게 나오므로, 1등의 구간만 보는 것보다 엄격합니다.
+    * **clear**: 1등이 75 % 이상 1등이고 2등과의 차이 구간이 0 위. **lead**: 50 % 이상. **tie**: 그 아래(같은 메커니즘의 읽기끼리는
+      거의 같이 움직여서 흔합니다 - 그때는 메커니즘 판정을 보세요). **none**: 물리적 부호가 아니거나, 구간에 0이 있거나,
+      chance p > 0.05. **models**(between models only): 모델이 둘 이상이고, 1등 후보가 모델마다 평균을 뺀 뒤(pooled within-model r)에는
+      물리적 부호가 아니거나 구간에 0이 있음 - eye 차이가 모델 차이뿐이라 모델 사이에서 다른 지표는 모두 따라가므로
+      메커니즘을 말할 수 없습니다(모델 안의 비트를 보거나 모델을 더 넣으세요). **few**: 모든 읽기가 있는 비트가 6개 미만.
+      메커니즘 판정도 같은 기준입니다.
+    * 주의 문구: byte 안에서 부호가 반대(in-byte r), 모델 안에서 따르지 않음(모델 차이에서 온 r), Spearman과 Pearson이 많이 다름
+      (이상치), 비트 사이에서 거의 안 변하는 지표, 부호가 반대인 강한 후보(원인이 아니라 같이 움직이는 것).
+  * **결과**(시나리오 × 대상 × 읽는 방법마다)
+    * 지표별 Pearson r과 95 % 구간(Fisher z), Spearman ρ(순위), 기울기(ps/dB, mV/dB, PDA eye는 ps/%), 모델별 r(4비트 이상인 모델이 둘 이상일 때), 지표의 표준편차.
     * **in-byte r**: byte마다 평균 eye와 평균 지표를 뺀 뒤의 r. byte가 공유하는 것(Vref, strobe)을 빼고 봅니다.
       byte는 모델별입니다(revA의 byte 0과 revB의 byte 0은 다른 묶음).
-    * 세 지표 동시 선형 회귀 `eye ≈ a + b·IL + c·RL + d·PSXT`: 계수(ps/dB), 표준화 β, R², adj R², **LOO R²**(leave-one-out,
+    * 세 메커니즘 동시 선형 회귀(읽기마다 `eye ≈ a + b·IL + c·RL@TX + d·PSXT`, 펄스는 `a + b·h0 + c·ERL@TX + d·XTcoh`):
+      계수, 표준화 β, **ΔR²**(그 항을 빼면 잃는 R² = 그 메커니즘만 설명하는 몫), R², adj R², **LOO R²**(leave-one-out,
       −1 아래는 `< -1`), **VIF**(지표끼리 같이 움직이면 커짐), 지표끼리의 r. 한 비트가 회귀를 좌우하면(leverage > 0.8) 그 비트를 적어 줍니다.
-  * GUI: 5번 탭 *Eye correlation* - *Correlate*는 표로 요약하고, *Save HTML report...*는 산점도 리포트
-    (지표별 eye 산점도 + 회귀선, 워스트 비트 표시, byte/모델별 색, 비트 표 정렬),
-    *Save CSV...*는 비트 표(`<이름>.csv`)와 통계(`<이름>_stats.csv`)를 씁니다. 설정은 프로젝트에 저장됩니다.
+      LOO R²가 가장 좋은 읽기를 판정에 같이 적습니다.
+  * GUI: 5번 탭 *Eye correlation* - *Correlate*는 판정 두 줄(1등과 메커니즘)과 후보 순위 표(+ 읽기별 회귀)를 보여 주고,
+    *Save HTML report...*는 리포트(판정 카드와 메커니즘별 1등 비율, 순위 표, 읽기별 회귀와 ΔR², 3 읽기 × (5 지표 + 회귀)
+    산점도, 워스트 비트 표시, byte/모델별 색, 펄스 값까지 있는 비트 표),
+    *Save CSV...*는 비트 표(`<이름>.csv`, 펄스 선형 값 포함)와 통계(`<이름>_stats.csv`: `verdict`, `mechanism`, `single`, `fit`,
+    `metric_vs_metric` 행)를 씁니다. CLI는 같은 판정을 출력합니다. 설정은 프로젝트에 저장됩니다.
+  * *driver edge*는 20–80 %, 10–90 %, 0–100 %(선형 램프 전체, 20–80 % = 0.6 배)로 줄 수 있습니다.
   * *Metrics*에서 *S-parameter*를 고르면 VTF 대신 IL / RL / PSXT(Z0 기준)로 같은 분석을 합니다. VTF로 하려면 2번 탭에서 시나리오의 VTF를 켜야 합니다.
   * 비트 수가 적으면 r의 구간이 넓습니다(18비트에서 r = 0.5면 95 % 구간 0.04 – 0.79). 모델(rev, rank)을 합치면 표본이 늘어납니다.
 
@@ -416,7 +453,8 @@ chanxt/
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
   tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
-  correlate.py    eye 데이터 vs VTF-IL/RL/PSXT: Nyquist / 데이터 스펙트럼 가중, 상관·회귀, CSV/HTML
+  pulse.py        펄스 응답: 복소 응답 → 1 UI 펄스, eye 중앙, h0 / ISI / 반사 커서 / coherent 크로스톡
+  correlate.py    eye 데이터 vs 손실·반사·크로스톡: Nyquist / 데이터 스펙트럼 가중 / 펄스, 상관·회귀, 순위 판정, CSV/HTML
   diagram.py      모델 구성 그림(파트, 연결, 포트별 처리) 레이아웃 + SVG
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
   workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
@@ -429,7 +467,8 @@ tests/
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
-  test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, CLI)
+  test_pulse.py     펄스 테스트 (이상 선로의 분압·에코, coherent 합의 상쇄, 잘림 경고)
+  test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, 순위 판정, CLI)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사
 ```
