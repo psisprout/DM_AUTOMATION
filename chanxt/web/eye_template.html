@@ -71,6 +71,16 @@
   .plot { height: 270px; border: 1px solid var(--line); border-radius: 4px; }
   .tablewrap { overflow: auto; max-height: 520px; }
   #bits th { cursor: pointer; }
+  #bits tr[data-b] { cursor: pointer; }
+  #bits tr[data-b]:hover td { background: var(--grid); }
+  #bits tr.pick td { background: var(--accent-soft); }
+  #bits tr.pick td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  #single tr[data-c] { cursor: pointer; }
+  #single tr[data-c]:hover td { background: var(--grid); }
+  .plot.flash { outline: 3px solid var(--accent); }
+  .pickbar { display: inline-flex; gap: 6px; align-items: center; }
+  .pickbar input { width: 170px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
+  .pickbar .n { color: var(--accent); font-weight: 600; }
   #bits tr.worst td { color: var(--bad); font-weight: 600; }
   .muted { color: var(--muted); }
   .bar2 { margin: 2px 0 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
@@ -88,6 +98,9 @@
   <label class="eyeonly">Target <select id="target"></select></label>
   <label class="eyeonly">Colour by <select id="colour"><option value="byte">Byte</option><option value="model">Model</option></select></label>
   <label class="eyeonly">Mark worst <input type="number" id="worst" min="0" max="50"> bits</label>
+  <span class="pickbar"><label title="Bits to highlight on every plot: net, model or byte, * and ? as wildcards.&#10;DQ1*, DMI0 = either;  revB DQ* = both.  Enter: select them, Shift+Enter: add them.&#10;Or click rows of the bit table / points of the plots (Ctrl/⌘: add or drop, Shift: a run of rows),&#10;or drag a box / lasso on a plot (its tool in the plot's corner menu).">Highlight
+    <input type="text" id="pickq" placeholder="DQ1*, DMI0   (Enter)"></label>
+    <span class="n" id="pickn"></span><button id="pickclr" title="Clear the highlighted bits (Esc)">Clear</button></span>
   <button id="theme" title="Light / dark">◐</button>
 </div>
 <main>
@@ -142,7 +155,8 @@
   <section class="card">
     <h2>Bits</h2>
     <div class="tablewrap"><table id="bits"></table></div>
-    <div class="note">Click a column to sort. The worst bits (lowest target) are red.</div>
+    <div class="note">Click a column to sort. The worst bits (lowest target) are red. Click a row to highlight the bit on
+      every plot (Ctrl/⌘: add or drop, Shift: a run); the crosstalk section follows the last bit clicked.</div>
   </section>
 </main>
 <script type="application/json" id="data">/*__DATA__*/</script>
@@ -160,10 +174,11 @@
   var NOEYE = Object.keys(D.targets).length === 0;  // channel values only: no eye data
   if (NOEYE) Array.prototype.forEach.call(document.querySelectorAll(".eyeonly"), function (e) { e.style.display = "none"; });
   var state = { scen: D.scenarios[0] || "", target: Object.keys(D.targets)[0] || "eye_ps",
-                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8 };
+                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {} };
   try { var saved = JSON.parse(store.getItem(SKEY) || "{}"); for (var k in saved) state[k] = saved[k]; } catch (e) {}
   if (D.scenarios.indexOf(state.scen) < 0) state.scen = D.scenarios[0] || "";
   if (!D.targets[state.target]) state.target = Object.keys(D.targets)[0] || "eye_ps";
+  if (!state.pick || typeof state.pick !== "object") state.pick = {};
   function save() { try { store.setItem(SKEY, JSON.stringify(state)); } catch (e) {} }
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
@@ -224,6 +239,75 @@
     return out;
   }
   function bid(b) { return b.model + "|" + b.net + "|" + b.rx; }
+
+  // ---- highlighted bits: by model and net, so a net stays highlighted in every scenario -------
+  function pid(b) { return b.model + "|" + b.net; }
+  function isPicked(b) { return !!state.pick[pid(b)]; }
+  function nPicked() { return Object.keys(state.pick).length; }
+  function showPickCount() {
+    var n = nPicked();
+    $("pickn").textContent = n ? n + " net" + (n > 1 ? "s" : "") : "";
+    $("pickclr").style.display = n ? "" : "none";
+  }
+  var lastRow = -1, rowOrder = [];
+  // id: a pid; xt: the bit (bid) the crosstalk section shows when it is picked
+  function choose(id, ev, order, xt) {
+    var add = ev && (ev.ctrlKey || ev.metaKey), p = state.pick;
+    if (ev && ev.shiftKey && order && lastRow >= 0 && order.indexOf(id) >= 0) {
+      if (!add) { state.pick = {}; p = state.pick; }
+      var a = lastRow, b = order.indexOf(id);
+      for (var k = Math.min(a, b); k <= Math.max(a, b); k++) p[order[k]] = 1;
+    } else if (add || (ev && ev.shiftKey)) {
+      if (p[id]) delete p[id]; else p[id] = 1;
+    } else {
+      var only = p[id] && nPicked() === 1;
+      state.pick = {}; if (!only) state.pick[id] = 1;
+    }
+    if (order && !(ev && ev.shiftKey)) lastRow = order.indexOf(id);
+    if (state.pick[id] && xt) state.xtbit = xt;
+    afterPick();
+  }
+  function setPicks(ids, add) {
+    if (!add) state.pick = {};
+    ids.forEach(function (id) { state.pick[id] = 1; });
+    var first = bits().filter(function (b) { return state.pick[pid(b)]; })[0];
+    if (first) state.xtbit = bid(first);
+    afterPick();
+  }
+  function afterPick() {
+    save();
+    var n = nPicked();
+    showPickCount();
+    if (!NOEYE) repaint();
+    drawBits(); drawXt();
+  }
+  // "DQ1*, DMI0" = either; "revB DQ*" = both: each word against the net, the model or "byte N"
+  function globRx(w) {
+    return new RegExp("^" + w.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+  }
+  function matchBits(q) {
+    var alts = q.split(",").map(function (x) { return x.trim().split(/\s+/).filter(Boolean).map(globRx); })
+      .filter(function (a) { return a.length; });
+    if (!alts.length) return [];
+    var out = [];
+    D.bits.forEach(function (b) {
+      var fields = [b.net, b.model, "byte" + b.byte, "byte " + b.byte, b.byte];
+      var ok = alts.some(function (ws) { return ws.every(function (rx) { return fields.some(function (f) { return rx.test(f); }); }); });
+      if (ok && out.indexOf(pid(b)) < 0) out.push(pid(b));
+    });
+    return out;
+  }
+  $("pickq").addEventListener("keydown", function (e) {
+    if (e.key !== "Enter") return;
+    var ids = matchBits(this.value);
+    if (!ids.length) { this.style.borderColor = css("--bad"); var me = this; setTimeout(function () { me.style.borderColor = ""; }, 1200); return; }
+    setPicks(ids, e.shiftKey);
+  });
+  $("pickclr").onclick = function () { setPicks([], false); };
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key === "Escape" && !(t && (t.tagName === "INPUT" || t.tagName === "SELECT")) && nPicked()) setPicks([], false);
+  });
   var methods = Object.keys(D.methods);
   function ranking() {
     for (var i = 0; i < D.rankings.length; i++) {
@@ -276,7 +360,7 @@
       var rm = Object.keys(s.rm || {}).map(function (m) { return esc(m) + " " + sfmt(s.rm[m], 2); }).join(", ");
       if (rm) many = true;
       var w = s.win;
-      h += '<tr class="' + (ok ? "" : "wrong") + '"><td>' + (i + 1) + '</td><td class="l' + (c === rk.top ? " best" : "") + '">' +
+      h += '<tr class="' + (ok ? "" : "wrong") + '" data-c="' + esc(c) + '" title="Click: show its plot"><td>' + (i + 1) + '</td><td class="l' + (c === rk.top ? " best" : "") + '">' +
            esc(clabel(c)) + '</td><td class="l">' + esc(D.mech[p.metric]) + '</td><td class="sign">' + (exp > 0 ? "+" : "−") +
            (ok ? "" : " ✗") + "</td><td>" + sfmt(s.r, 2) + ' <span class="ci">[' + fmt(s.lo, 2) + ", " + fmt(s.hi, 2) + "]</span></td>" +
            '<td class="l"><span class="win" style="width:' + (w === null || w === undefined ? 0 : Math.round(60 * w)) + 'px"></span>' + pct(w) +
@@ -285,6 +369,14 @@
            "dB</span></td><td>" + fmt(s.sd, 3) + ' <span class="ci">dB</span></td><td>' + s.n + "</td></tr>";
     });
     $("single").innerHTML = h;
+    Array.prototype.forEach.call($("single").querySelectorAll("tr[data-c]"), function (tr) {
+      tr.onclick = function () {
+        var d = document.querySelector('.plot[data-c="' + this.getAttribute("data-c") + '"]');
+        if (!d) return;
+        d.scrollIntoView({ behavior: "smooth", block: "center" });
+        d.classList.add("flash"); setTimeout(function () { d.classList.remove("flash"); }, 1500);
+      };
+    });
   }
 
   // ---- table 2: the three-mechanism fit, per reading ----------------------------------------
@@ -356,7 +448,27 @@
     names.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
     return names;
   }
+  var specs = [];  // the plots drawn: repainted in place when the highlighted bits change (zoom kept)
   function scatter(div, list, xs, ys, title, xt, yt, line, worst) {
+    var spec = { div: div, list: list, xs: xs, ys: ys, title: title, xt: xt, yt: yt, line: line, worst: worst };
+    specs.push(spec);
+    paint(spec, true);
+    plotted.push(div);
+    div.on("plotly_click", function (ev) {
+      var pt = ev.points && ev.points[0];
+      if (pt && pt.customdata) choose(pt.customdata[0], ev.event || {}, null, pt.customdata[1]);
+    });
+    div.on("plotly_selected", function (ev) {
+      if (!ev || !ev.points) return;
+      var ids = [];
+      ev.points.forEach(function (pt) { if (pt.customdata && ids.indexOf(pt.customdata[0]) < 0) ids.push(pt.customdata[0]); });
+      if (ids.length) setPicks(ids, false);
+    });
+  }
+  function repaint() { specs.forEach(function (sp) { paint(sp, false); }); }
+  function paint(spec, first) {
+    var div = spec.div, list = spec.list, xs = spec.xs, ys = spec.ys, worst = spec.worst;
+    var any = nPicked() > 0;
     var names = groupsOf(list), traces = [];
     names.forEach(function (g, gi) {
       var idx = [];
@@ -365,26 +477,35 @@
       traces.push({
         type: "scatter", mode: "markers", name: g,
         x: idx.map(function (i) { return xs[i]; }), y: idx.map(function (i) { return ys[i]; }),
+        customdata: idx.map(function (i) { return [pid(list[i]), bid(list[i])]; }),
         text: idx.map(function (i) { var b = list[i];
-          return b.net + " · " + b.model + (b.byte ? " · byte " + b.byte : "") + (worst[bid(b)] ? " · WORST" : ""); }),
+          return b.net + " · " + b.model + (b.byte ? " · byte " + b.byte : "") + (worst[bid(b)] ? " · WORST" : "") +
+                 (isPicked(b) ? " · highlighted" : ""); }),
         hovertemplate: "%{text}<br>x %{x:.3f}<br>y %{y:.2f}<extra></extra>",
-        marker: { size: 8, color: PALETTE[gi % PALETTE.length],
-                  line: { width: idx.map(function (i) { return worst[bid(list[i])] ? 2.5 : 0; }), color: css("--bad") } }
+        marker: { size: idx.map(function (i) { return isPicked(list[i]) ? 12 : 8; }), color: PALETTE[gi % PALETTE.length],
+                  opacity: idx.map(function (i) { return !any || isPicked(list[i]) ? 1 : 0.25; }),
+                  line: { width: idx.map(function (i) { return isPicked(list[i]) || worst[bid(list[i])] ? 2.5 : 0; }),
+                          color: idx.map(function (i) { return isPicked(list[i]) ? css("--ink") : css("--bad"); }) } }
       });
     });
-    var wi = [];
-    list.forEach(function (b, i) { if (worst[bid(b)] && xs[i] !== null && isFinite(xs[i])) wi.push(i); });
-    if (wi.length) traces.push({ type: "scatter", mode: "text", x: wi.map(function (i) { return xs[i]; }),
-      y: wi.map(function (i) { return ys[i]; }), text: wi.map(function (i) { return list[i].net; }),
-      textposition: "top center", textfont: { color: css("--bad"), size: 10 }, hoverinfo: "skip" });
-    if (line) traces.push({ type: "scatter", mode: "lines", x: line[0], y: line[1], hoverinfo: "skip",
+    // names: the highlighted bits (dark) and the worst (red)
+    var ti = [];
+    list.forEach(function (b, i) { if ((worst[bid(b)] || isPicked(b)) && xs[i] !== null && isFinite(xs[i])) ti.push(i); });
+    if (ti.length) traces.push({ type: "scatter", mode: "text", x: ti.map(function (i) { return xs[i]; }),
+      y: ti.map(function (i) { return ys[i]; }), text: ti.map(function (i) { return list[i].net; }),
+      textposition: "top center", hoverinfo: "skip",
+      textfont: { size: ti.map(function (i) { return isPicked(list[i]) ? 11 : 10; }),
+                  color: ti.map(function (i) { return isPicked(list[i]) ? css("--ink") : css("--bad"); }) } });
+    if (spec.line) traces.push({ type: "scatter", mode: "lines", x: spec.line[0], y: spec.line[1], hoverinfo: "skip",
       line: { color: css("--muted"), dash: "dash", width: 1.2 } });
-    Plotly.newPlot(div, traces, layoutFor(title, xt, yt), { displaylogo: false, responsive: true });
-    plotted.push(div);
+    var lay = layoutFor(spec.title, spec.xt, spec.yt);
+    lay.uirevision = "keep";
+    lay.clickmode = "event";
+    Plotly.react(div, traces, lay, { displaylogo: false, responsive: true });
   }
   function drawPlots() {
     plotted.forEach(function (d) { Plotly.purge(d); });
-    plotted = [];
+    plotted = []; specs = [];
     var box = $("plots");
     box.innerHTML = "";
     var list = bits(), worst = worstSet(list), yt = D.targets[state.target] || state.target;
@@ -397,6 +518,7 @@
       D.metrics.forEach(function (k) {
         var div = document.createElement("div");
         div.className = "plot";
+        div.setAttribute("data-c", m + "|" + k);
         box.appendChild(div);
         var xs = list.map(function (b) { var v = b[m][k]; return v === undefined ? null : v; });
         var s = stat(m, k), line = null;
@@ -456,13 +578,18 @@
     var h = "<tr>" + cols.map(function (c, i) {
       return '<th class="' + (c.l ? "l" : "") + (c.sep ? " sep" : "") + '" data-i="' + i + '">' + esc(c.h) +
         (i === sc ? (state.sortDir > 0 ? " ▲" : " ▼") : "") + "</th>"; }).join("") + "</tr>";
+    rowOrder = list.map(pid);
     list.forEach(function (b) {
-      h += '<tr class="' + (worst[bid(b)] ? "worst" : "") + '">' + cols.map(function (c) {
+      h += '<tr data-b="' + esc(bid(b)) + '" data-p="' + esc(pid(b)) + '" class="' + (worst[bid(b)] ? "worst" : "") + (isPicked(b) ? " pick" : "") + '">' + cols.map(function (c) {
         var v = c.v(b);
         return '<td class="' + (c.l ? "l" : "") + (c.sep ? " sep" : "") + '">' + (c.l ? esc(v || "") : fmt(v, c.d)) + "</td>";
       }).join("") + "</tr>";
     });
     $("bits").innerHTML = h;
+    Array.prototype.forEach.call($("bits").querySelectorAll("tr[data-b]"), function (tr) {
+      tr.onmousedown = function (e) { if (e.shiftKey) e.preventDefault(); };  // no text selection on Shift
+      tr.onclick = function (e) { choose(this.getAttribute("data-p"), e, rowOrder, this.getAttribute("data-b")); };
+    });
     Array.prototype.forEach.call($("bits").querySelectorAll("th"), function (th) {
       th.onclick = function () {
         var i = parseInt(this.getAttribute("data-i"), 10);
@@ -486,8 +613,8 @@
         sel.add(new Option(b.net + " · " + b.model + " · " + (NOEYE ? "ICN " + fmt(b.wtd.PSXT, 2) + " dB"
                                                                : fmt(b.eye[state.target], 2) + " " + unit()), bid(b)));
       });
-      if (state.xtbit && list.some(function (b) { return bid(b) === state.xtbit; })) sel.value = state.xtbit;
     }
+    if (state.xtbit && list.some(function (b) { return bid(b) === state.xtbit; })) sel.value = state.xtbit;
     var b = null;
     list.forEach(function (x) { if (bid(x) === sel.value) b = x; });
     if (!b) { $("xt").innerHTML = ""; $("xthead").textContent = ""; Plotly.purge($("xtplot")); return; }
@@ -577,6 +704,7 @@
 
   function draw() { if (!NOEYE) { drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
   draw();
+  showPickCount();
 })();
 </script>
 </body>

@@ -406,6 +406,7 @@ class Flow(unittest.TestCase):
             self.assertEqual(data["metrics"], ["IL", "RL", "PSXT"])
             self.assertEqual(len(data["bits"][0]["xt"]), 18)
             self.assertIn("Who makes the crosstalk", page)
+            self.assertIn('id="pickq"', page)  # highlight bits by name
             self.assertIn("Models: x", data["meta"])
             self.assertNotIn("NaN", blob)
 

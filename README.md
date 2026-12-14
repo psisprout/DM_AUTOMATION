@@ -345,6 +345,14 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     *Save CSV...*는 비트 표(`<이름>.csv`), 기여표(`<이름>_xt.csv`), 통계(`<이름>_stats.csv`: `verdict`, `mechanism`, `single`, `fit`,
     `metric_vs_metric` 행)를 씁니다. *Save values CSV + HTML (no eye data)...*는 앞의 두 개와 리포트(eye 부분 없이)를 씁니다.
     CLI는 같은 판정을 출력합니다. 설정(victim 필터 포함)은 프로젝트에 저장됩니다.
+  * **리포트에서 비트 강조**(Mark worst와 별도로, 원하는 비트를 모든 산점도에서 크게 + 이름 + 나머지는 흐리게):
+    * 비트 표의 행 클릭 = 그 비트만, **Ctrl(⌘)-클릭** = 더하기/빼기, **Shift-클릭** = 표 순서대로 범위.
+    * 산점도의 점 클릭(Ctrl로 더하기), 또는 그래프 모서리 메뉴의 Box / Lasso Select로 영역을 끌어 한꺼번에 고르기.
+    * 위 막대 *Highlight* 칸: `DQ1*, DMI0`(둘 중 하나), `revB DQ*`(둘 다) - net, 모델, `byte 1`에 `*` `?` 와일드카드.
+      Enter = 그것만, Shift+Enter = 더하기. *Clear* 또는 **Esc**로 해제.
+    * 강조는 모델 + net 단위라 시나리오(WRITE / READ)를 바꿔도 유지되고, 리포트를 다시 열어도 남습니다(브라우저 저장).
+      크로스톡 섹션은 마지막으로 클릭한 비트를 보여 줍니다.
+    * 판정 표(*What the eye follows*)의 후보 행을 클릭하면 그 산점도로 이동합니다.
   * *Metrics*에서 *S-parameter*를 고르면 VTF 대신 IL / RL / PSXT(Z0 기준)로 같은 분석을 합니다. VTF로 하려면 2번 탭에서 시나리오의 VTF를 켜야 합니다.
   * 비트 수가 적으면 r의 구간이 넓습니다(18비트에서 r = 0.5면 95 % 구간 0.04 – 0.79). 모델(rev, rank)을 합치면 표본이 늘어납니다.
 
