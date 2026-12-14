@@ -94,6 +94,8 @@ TARGETS = ("eye_ps", "eye_mv")
 TARGET_LABELS = {"eye_ps": "Eye width (ps)", "eye_mv": "Eye height (mV)"}
 TARGET_UNITS = {"eye_ps": "ps", "eye_mv": "mV"}
 RISE_DEFS = ("20-80", "10-90", "0-100")
+#: the driver edge in picoseconds (the same for every net) or in UI (of each net's own rate)
+RISE_UNITS = ("ps", "UI")
 #: a Gaussian edge's 20-80 % time over its 10-90 % time
 G2080_PER_1090 = 1.6832424 / 2.5631031
 #: a linear ramp's 20-80 % time over its full (0-100 %) time
@@ -174,8 +176,10 @@ class EyeSettings:
     csv: str = ""  # the eye data
     model: str = ""  # model of rows with no model column ("" = the analysed model, if only one)
     basis: str = "vtf"
-    rise_ps: float = 0.0  # driver edge; 0 = ideal edge (no transmitter filter)
-    rise_def: str = "20-80"  # what rise_ps measures: "20-80", "10-90" or "0-100" (linear ramp) %
+    rise_ps: float = 0.0  # driver edge in ps (rise_unit "ps"); 0 = ideal edge, no TX filter
+    rise_ui: float = 0.0  # driver edge in UI of each net's own rate (rise_unit "UI")
+    rise_unit: str = "ps"  # which of the two is used
+    rise_def: str = "20-80"  # what the edge measures: "20-80", "10-90" or "0-100" (linear ramp) %
     rx_bw: float = 0.75  # receiver bandwidth f_r / f_b; 0 = no receiver filter
     worst: int = 3  # bits marked as the worst in the report
 
@@ -190,31 +194,73 @@ class EyeSettings:
             s.basis = "vtf"
         if s.rise_def not in RISE_DEFS:
             s.rise_def = "20-80"
+        if s.rise_unit not in RISE_UNITS:
+            s.rise_unit = "ps"
         return s
 
-    def rise_2080_s(self) -> float:
-        """The driver's 20-80 % edge in seconds (a 10-90 % value converted as a Gaussian edge,
-        a 0-100 % one as a linear ramp)."""
-        t = max(float(self.rise_ps or 0.0), 0.0) * 1e-12
+    @property
+    def rise(self) -> float:
+        """The edge as entered, in ``rise_unit``."""
+        v = self.rise_ui if self.rise_unit == "UI" else self.rise_ps
+        return max(float(v or 0.0), 0.0)
+
+    def has_rise(self) -> bool:
+        return self.rise > 0
+
+    def rise_s(self, gbps: float = 0.0) -> float:
+        """The edge as entered, in seconds, for a net at ``gbps`` (needed with UI)."""
+        if self.rise_unit == "UI":
+            return self.rise / (gbps * 1e9) if gbps > 0 else 0.0
+        return self.rise * 1e-12
+
+    def rise_2080_s(self, gbps: float = 0.0) -> float:
+        """The driver's 20-80 % edge in seconds for a net at ``gbps`` (a 10-90 % value converted
+        as a Gaussian edge, a 0-100 % one as a linear ramp)."""
+        t = self.rise_s(gbps)
         if self.rise_def == "10-90":
             return t * G2080_PER_1090
         if self.rise_def == "0-100":
             return t * RAMP_2080
         return t
 
-    def ramp_s(self) -> float:
+    def ramp_s(self, gbps: float = 0.0) -> float:
         """The pulse's edge: a linear ramp (0-100 %) with the driver's 20-80 % time."""
-        return self.rise_2080_s() / RAMP_2080
+        return self.rise_2080_s(gbps) / RAMP_2080
 
-    def describe_weight(self) -> str:
-        tr = self.rise_2080_s()
-        ft = f"f_t = {FT_FACTOR} / {tr * 1e12:.4g} ps (20-80 %)" if tr > 0 else "no TX filter"
+    def describe_edge(self) -> str:
+        """``0.2 UI (0-100 %) of each net's own rate`` / ``17.1 ps (20-80 %)`` / ``off``."""
+        if not self.has_rise():
+            return "off"
+        if self.rise_unit == "UI":
+            return f"{self.rise:g} UI ({self.rise_def} %) of each net's own rate"
+        return f"{self.rise:g} ps ({self.rise_def} %)"
+
+    def _per_rate(self, rates: Sequence[float], what) -> str:
+        cells = [f"{g:g} Gb/s {what(g) * 1e12:.4g} ps" for g in sorted(set(rates), reverse=True)
+                 if g > 0]
+        return ", ".join(cells)
+
+    def describe_weight(self, rates: Sequence[float] = ()) -> str:
         fr = f"f_r = {self.rx_bw:g} f_b" if self.rx_bw > 0 else "no RX filter"
+        if not self.has_rise():
+            ft = "no TX filter"
+        elif self.rise_unit == "UI":
+            each = self._per_rate(rates, self.rise_2080_s)
+            ft = (f"f_t = {FT_FACTOR} / t_r(20-80 %), driver edge {self.describe_edge()}"
+                  + (f" - t_r(20-80 %): {each}" if each else ""))
+        else:
+            ft = f"f_t = {FT_FACTOR} / {self.rise_2080_s() * 1e12:.4g} ps (20-80 %)"
         return f"W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸);  {ft};  {fr}"
 
-    def describe_pulse(self) -> str:
-        r = self.ramp_s()
-        edge = f"linear-ramp edges of {r * 1e12:.4g} ps (0-100 %)" if r > 0 else "ideal edges"
+    def describe_pulse(self, rates: Sequence[float] = ()) -> str:
+        if not self.has_rise():
+            edge = "ideal edges"
+        elif self.rise_unit == "UI":
+            each = self._per_rate(rates, self.ramp_s)
+            edge = (f"linear-ramp edges (driver edge {self.describe_edge()})"
+                    + (f" - 0-100 %: {each}" if each else ""))
+        else:
+            edge = f"linear-ramp edges of {self.ramp_s() * 1e12:.4g} ps (0-100 %)"
         rx = (f"4th-order Butterworth receiver at {self.rx_bw:g} f_b" if self.rx_bw > 0
               else "no receiver filter")
         return f"1 UI pulse, {edge}, {rx}; cursors every UI from the eye's centre"
@@ -424,6 +470,7 @@ class Bit:
     pr: Dict[str, float] = field(default_factory=dict)  # pulse metric -> dB (EYE: %)
     pulse: Dict[str, float] = field(default_factory=dict)  # the pulse readings, linear
     coverage: float = float("nan")  # share of the weight inside the file's range
+    edge_ps: float = float("nan")  # the driver's 20-80 % edge used for this bit
     pred: Dict[str, float] = field(default_factory=dict)  # "method|target" -> fitted value
 
     def metric(self, method: str, metric: str) -> float:
@@ -805,9 +852,7 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         msgs.append("no analysed model")
         return res
     default_model = st.model if st.model in models else (models[0] if len(models) == 1 else None)
-    ft_s = st.rise_2080_s()
-    ft = FT_FACTOR / ft_s if ft_s > 0 else 0.0
-    totals: Dict[float, float] = {}
+    totals: Dict[tuple, float] = {}
     seen: Dict[tuple, int] = {}
     unmatched: Dict[str, List[str]] = {}
 
@@ -881,8 +926,11 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         gbps = proj.gbps_of(net)
         fb = gbps * 1e9
         fr = st.rx_bw * fb if st.rx_bw > 0 else 0.0
+        ft_s = st.rise_2080_s(gbps)
+        ft = FT_FACTOR / ft_s if ft_s > 0 else 0.0
         bit = Bit(model=alias, scenario=scen, net=net, tx=tx, rx=rx, byte=row.byte,
-                  gbps=gbps, eye=dict(row.values))
+                  gbps=gbps, eye=dict(row.values),
+                  edge_ps=ft_s * 1e12 if ft_s > 0 else float("nan"))
         nyq = proj.nyquist_hz(net)
         f = md.freq
         w = weight(f, fb, ft, fr)
@@ -916,7 +964,7 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         msgs.append(f"{len(low)} bit(s): the weighting reaches past the file's top frequency "
                     f"({analysis.models[worst.model].freq[-1] / 1e9:g} GHz) - as little as "
                     f"{worst.coverage * 100:.0f} % of the weight lies inside it ({worst.net})")
-    if st.basis == "vtf" and st.rise_ps <= 0:
+    if st.basis == "vtf" and not st.has_rise():
         msgs.append("no driver rise time: the weighting has no transmitter filter")
     _statistics(res)
     return res
@@ -928,7 +976,6 @@ def _db20(x: float) -> float:
 
 def _pulse_readings(analysis: Analysis, res: EyeResult, st: EyeSettings) -> None:
     """Every bit's pulse metrics, from the complex curves behind its items."""
-    ramp = st.ramp_s()
     by_model: Dict[str, List[Bit]] = {}
     for b in res.bits:
         by_model.setdefault(b.model, []).append(b)
@@ -949,7 +996,7 @@ def _pulse_readings(analysis: Analysis, res: EyeResult, st: EyeSettings) -> None
             fr = st.rx_bw * b.gbps * 1e9 if st.rx_bw > 0 else 0.0
             m = _pulse.bit_metrics(f, cx[k["IL"]][:, 0], ui, xt=cx[k["PSXT"]].sum(axis=1),
                                    refl_tx=cx[k["RL"]][:, 0], refl_rx=cx[k["RLRX"]][:, 0],
-                                   ramp_s=ramp, fr=fr, grid=grids[ui])
+                                   ramp_s=st.ramp_s(b.gbps), fr=fr, grid=grids[ui])
             b.pulse = {"h0": m.h0, "isi": m.isi, "xt": m.xt, "xt0": m.xt0,
                        "refl_tx": m.refl_tx, "refl_rx": m.refl_rx, "t0_ps": m.t0 * 1e12,
                        "cut": m.cut}
@@ -1192,7 +1239,7 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
         header += [f"{metric_label(basis, m)} {method} {METRIC_UNITS[m]}"
                    for m in METHOD_METRICS[method]]
     header += [c for _, c, _ in PULSE_COLUMNS]
-    header += ["weight_coverage"]
+    header += ["driver_edge_2080_ps", "weight_coverage"]
     for t in targets:
         for method in METHODS:
             header += [f"fit {t} ({method})", f"residual {t} ({method})"]
@@ -1203,7 +1250,7 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
         for method in METHODS:
             row += [_r(b.metric(method, m)) for m in METHOD_METRICS[method]]
         row += [_r(b.pulse.get(k, float("nan")), nd) for k, _, nd in PULSE_COLUMNS]
-        row += [_r(b.coverage)]
+        row += [_r(b.edge_ps, 3), _r(b.coverage)]
         for t in targets:
             for method in METHODS:
                 p = b.pred.get(f"{method}|{t}", float("nan"))
@@ -1338,10 +1385,11 @@ def _j(v):
 def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
                 meta: Sequence[str] = ()) -> dict:
     st = res.settings
+    rates = [b.gbps for b in res.bits]
     lines = [f"Metrics: {BASIS_LABELS[st.basis]}",
              "Nyquist reading: each net's own bit rate / 2",
-             f"Weighted reading: {st.describe_weight()}",
-             f"Pulse reading: {st.describe_pulse()}"]
+             f"Weighted reading: {st.describe_weight(rates)}",
+             f"Pulse reading: {st.describe_pulse(rates)}"]
     lines += list(meta)
     every = list(EXPECT)
     return _j({
@@ -1368,7 +1416,7 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "bits": [{"model": b.model, "scen": b.scenario, "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
                   "wtd": b.wtd, "pr": b.pr, "pulse": b.pulse, "pred": b.pred,
-                  "cov": b.coverage} for b in res.bits],
+                  "cov": b.coverage, "edge": b.edge_ps} for b in res.bits],
         "stats": [{"scen": s.scenario, "target": s.target, "method": s.method,
                    "metric": s.metric, "n": s.n, "r": s.r, "lo": s.r_lo, "hi": s.r_hi,
                    "rho": s.rho, "slope": s.slope, "icpt": s.intercept, "rb": s.r_byte,

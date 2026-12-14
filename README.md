@@ -275,7 +275,11 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
       `W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸)`, `f_t = 0.2365 / t_r(20–80 %)`, `f_r = (RX bandwidth) × f_b`,
       지표 = `10·log10(Σ W|M|²Δf / Σ W Δf)`.
       * `sinc²`: 랜덤 NRZ 데이터의 스펙트럼(f_b = 비트레이트, f_b에서 0).
-      * *driver edge*: 채널 없이 본 드라이버 자체의 에지(데이터가 얼마나 빨리 바뀌는지). 10–90 %로 줘도 됩니다(가우시안 에지로 환산). 0이면 TX 필터를 뺍니다.
+      * *driver edge*: 채널 없이 본 드라이버 자체의 에지(데이터가 얼마나 빨리 바뀌는지). 10–90 %로 줘도 됩니다(가우시안 에지로 환산). 0(화면에 *off*)이면 TX 필터를 빼고 펄스도 이상적인 사각 에지가 됩니다.
+        단위는 **ps**(모든 net에 같은 시간) 또는 **UI**(net마다 자기 속도의 UI 배수: 1번 탭에서 net별 속도를 넣었으면
+        CA/CS/CK처럼 느린 net은 느린 에지, DQ/DM/DQS/WCK처럼 빠른 net은 빠른 에지)로 줍니다. 단위마다 값을 따로 기억합니다.
+        예: SPICE 소스가 tr = 0.2 UI 선형 램프면 *0.2 UI*, *0-100 %* - 7 Gb/s net은 28.6 ps(20–80 % 17.1 ps), 3.5 Gb/s net은 57.1 ps.
+        리포트 머리와 비트 표(`driver_edge_2080_ps`)에 net별로 쓴 에지가 나옵니다.
         VTF에서 Driver를 R‖C로 주면 Ron·C_io 롤오프가 이미 VTF에 있으므로 **패드 C를 뺀 에지**를 줍니다(패드에서 잰 에지는 그 RC를 두 번 셉니다).
         S-parameter 기준이면 패드에서 잰 에지가 맞습니다.
       * *RX bandwidth f_r*: 리시버 입력의 대역폭(f_b의 배수). 그 위는 리시버가 보지 못한다고 봅니다. 802.3은 0.75(Nyquist는 0.5). 0(화면에 *off*)이면 RX 필터를 뺍니다. 0 Hz가 아니라 필터가 없다는 뜻이고, 그때도 가중치는 데이터 스펙트럼 sinc²와 TX 에지를 따르며 파일 최고 주파수까지만 봅니다. 가중치의 5 % 넘게 파일 최고 주파수 밖에 있으면 경고합니다.
@@ -430,7 +434,7 @@ python -m chanxt.cli project.json --html small.html --html-selected-only    # �
 python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
 python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv \
-       --rise-ps 30 --rise-def 20-80 --rx-bw 0.75            # eye correlation (빠진 옵션은 프로젝트 설정)
+       --rise-ui 0.2 --rise-def 0-100 --rx-bw 0.75           # eye correlation (에지는 --rise-ps 30처럼 ps로도; 빠진 옵션은 프로젝트 설정)
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.

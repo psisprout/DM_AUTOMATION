@@ -2337,8 +2337,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_eye_box(self) -> QtWidgets.QGroupBox:
         d = correlate.EyeSettings()
-        box = QtWidgets.QGroupBox("Eye correlation - eye data (SPICE / measured) against "
-                                  "VTF-IL@RX, VTF-RL@TX, VTF-PSXT@RX")
+        box = QtWidgets.QGroupBox("Eye correlation - eye data (SPICE / measured) against loss, "
+                                  "reflection and crosstalk (at Nyquist, weighted, pulse response)")
         g = QtWidgets.QGridLayout(box)
         g.addWidget(QtWidgets.QLabel("Eye data (CSV)"), 0, 0)
         self.edit_eye = QtWidgets.QLineEdit()
@@ -2382,17 +2382,24 @@ class MainWindow(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("driver edge"))
         self.spin_eye_rise = QtWidgets.QDoubleSpinBox()
-        self.spin_eye_rise.setRange(0.0, 2000.0)
-        self.spin_eye_rise.setDecimals(1)
-        self.spin_eye_rise.setSuffix(" ps")
         self.spin_eye_rise.setSpecialValueText("off")  # 0: ideal edge, no TX filter
-        self.spin_eye_rise.setValue(d.rise_ps)
         self.spin_eye_rise.setToolTip(
             "The driver's own edge, without the channel: how fast the data the channel carries "
             "changes.\nVTF metrics with a Driver R || C already hold the Ron x C_io roll-off: give "
             "the edge without the pad C\n(an edge measured at the pad counts that RC twice).  "
             "S-parameter metrics: the edge at the pad.\noff (0) = ideal edge, no transmitter filter")
         row.addWidget(self.spin_eye_rise)
+        self.combo_eye_rise_unit = combo(list(correlate.RISE_UNITS), d.rise_unit)
+        self.combo_eye_rise_unit.setToolTip(
+            "ps: the same edge for every net.\nUI: a fraction of each net's own unit interval "
+            "(the speed set per net), so slower nets (CA / CS / CK) get slower edges\nand faster "
+            "ones (DQ / DM / DQS / WCK) faster edges.  Each unit keeps its own value.")
+        row.addWidget(self.combo_eye_rise_unit)
+        self._eye_rise = {"ps": d.rise_ps, "UI": d.rise_ui}
+        self._eye_rise_unit = ""
+        self._set_eye_rise_unit(d.rise_unit)
+        self.combo_eye_rise_unit.currentIndexChanged.connect(
+            lambda _i: self._set_eye_rise_unit(combo_value(self.combo_eye_rise_unit)))
         self.combo_eye_rise = combo([f"{r} %" for r in correlate.RISE_DEFS], f"{d.rise_def} %",
                                     data=list(correlate.RISE_DEFS))
         self.combo_eye_rise.setToolTip(
@@ -2456,12 +2463,37 @@ class MainWindow(QtWidgets.QMainWindow):
         cb.setCurrentIndex(idx if idx >= 0 else 0)
         cb.blockSignals(False)
 
+    def _set_eye_rise_unit(self, unit: str) -> None:
+        """Show the edge in ``unit``: the spin box keeps one value per unit."""
+        sp = self.spin_eye_rise
+        if self._eye_rise_unit:
+            self._eye_rise[self._eye_rise_unit] = float(sp.value())
+        self._eye_rise_unit = unit
+        sp.blockSignals(True)
+        if unit == "UI":
+            sp.setDecimals(3)
+            sp.setRange(0.0, 2.0)
+            sp.setSingleStep(0.05)
+            sp.setSuffix(" UI")
+        else:
+            sp.setDecimals(1)
+            sp.setRange(0.0, 2000.0)
+            sp.setSingleStep(1.0)
+            sp.setSuffix(" ps")
+        sp.setValue(float(self._eye_rise.get(unit, 0.0)))
+        sp.blockSignals(False)
+
     def _eye_settings(self) -> correlate.EyeSettings:
+        unit = self._eye_rise_unit or "ps"
+        rise = dict(self._eye_rise)
+        rise[unit] = float(self.spin_eye_rise.value())
         return correlate.EyeSettings(
             csv=self.edit_eye.text().strip(),
             model=self.combo_eye_model.currentData() or "",
             basis=combo_value(self.combo_eye_basis),
-            rise_ps=float(self.spin_eye_rise.value()),
+            rise_ps=rise["ps"],
+            rise_ui=rise["UI"],
+            rise_unit=unit,
             rise_def=combo_value(self.combo_eye_rise),
             rx_bw=float(self.spin_eye_rx.value()),
             worst=int(self.spin_eye_worst.value()),
@@ -2473,7 +2505,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_eye_models(st.model)
         set_combo(self.combo_eye_basis, st.basis)
         set_combo(self.combo_eye_rise, st.rise_def)
-        self.spin_eye_rise.setValue(st.rise_ps)
+        self._eye_rise = {"ps": st.rise_ps, "UI": st.rise_ui}
+        self._eye_rise_unit = ""
+        self.combo_eye_rise_unit.blockSignals(True)
+        set_combo(self.combo_eye_rise_unit, st.rise_unit)
+        self.combo_eye_rise_unit.blockSignals(False)
+        self._set_eye_rise_unit(st.rise_unit)
         self.spin_eye_rx.setValue(st.rx_bw)
         self.spin_eye_worst.setValue(st.worst)
         self.eye_result = None
@@ -2513,7 +2550,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project.eye = st.to_dict()
         self.eye_result = res
         self._fill_eye_table(res)
-        lines = [correlate.matched_line(res, len(rows))]
+        lines = [correlate.matched_line(res, len(rows)) + f"  Driver edge: {st.describe_edge()}."]
         for rk in res.rankings:
             text = correlate.ranking_lines(res, rk)
             lines += [x.strip() for x in text[:2]]

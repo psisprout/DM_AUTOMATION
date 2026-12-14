@@ -141,6 +141,21 @@ class Weighting(unittest.TestCase):
         self.assertAlmostEqual(st.rise_2080_s(), 30e-12)
         self.assertAlmostEqual(st.ramp_s(), 50e-12)
         self.assertAlmostEqual(C.EyeSettings(rise_ps=30.0).ramp_s(), 50e-12)
+        # in UI: a fraction of each net's own unit interval
+        st = C.EyeSettings(rise_ui=0.2, rise_unit="UI", rise_def="0-100", rise_ps=99.0)
+        self.assertAlmostEqual(st.rise_s(7.0), 0.2 / 7e9)
+        self.assertAlmostEqual(st.ramp_s(7.0), 0.2 / 7e9)
+        self.assertAlmostEqual(st.rise_2080_s(7.0), 0.6 * 0.2 / 7e9)
+        self.assertAlmostEqual(st.rise_2080_s(3.5), 2 * st.rise_2080_s(7.0))
+        self.assertEqual(st.rise_2080_s(0.0), 0.0)
+        self.assertEqual(st.describe_edge(), "0.2 UI (0-100 %) of each net's own rate")
+        self.assertIn("7 Gb/s 17.14 ps", st.describe_weight([7.0, 3.5]))
+        self.assertIn("3.5 Gb/s 57.14 ps", st.describe_pulse([7.0, 3.5]))
+        self.assertFalse(C.EyeSettings(rise_ui=0.2).has_rise())  # unit ps, 0 ps
+        self.assertEqual(C.EyeSettings(rise_ps=30.0).describe_edge(), "30 ps (20-80 %)")
+        # older projects (no unit) and nonsense
+        self.assertEqual(C.EyeSettings.from_dict({"rise_ps": 17.1}).rise_unit, "ps")
+        self.assertEqual(C.EyeSettings.from_dict({"rise_unit": "ns"}).rise_unit, "ps")
         self.assertEqual(C.EyeSettings.from_dict({"basis": "nope", "rise_def": "5-95"}).basis, "vtf")
 
 
@@ -372,6 +387,35 @@ class Flow(unittest.TestCase):
             self.assertIn("Models: x", data["meta"])
             self.assertNotIn("NaN", blob)
 
+    def test_edge_in_ui_follows_each_nets_rate(self):
+        p, _, a = fixture_project()
+        p.net_gbps["DQ0"] = 4.0  # DQ0 at half the rate
+        st = C.EyeSettings(basis="vtf", rise_ui=0.2, rise_unit="UI", rise_def="0-100", rx_bw=0.75)
+        rows = [C.EyeRow(2, "DQ0", "WRITE", "revA", values={"eye_ps": 50}),
+                C.EyeRow(3, "DQ1", "WRITE", "revA", values={"eye_ps": 50})]
+        res = C.correlate(a, rows, st)
+        dq0, dq1 = res.bits
+        self.assertAlmostEqual(dq0.edge_ps, 0.6 * 0.2 / 4e9 * 1e12)  # 30 ps
+        self.assertAlmostEqual(dq1.edge_ps, 0.6 * 0.2 / 8e9 * 1e12)  # 15 ps
+        # the weighting uses each net's own edge
+        f = a.models["revA"].freq
+        il = C.metric_keys("vtf", "WRITE", "DQ0", dq0.tx, dq0.rx)["IL"]
+        w = C.weight(f, 4e9, C.FT_FACTOR / 30e-12, 0.75 * 4e9)
+        self.assertAlmostEqual(dq0.wtd["IL"], C.weighted_db(f, a.power("revA", il), w))
+        # and so does the pulse: 0.2 UI of 4 Gb/s = 50 ps
+        from chanxt import pulse as P
+
+        keys = C.metric_keys("vtf", "WRITE", "DQ0", dq0.tx, dq0.rx)
+        cx = a.complex_items("revA", list(keys.values()))
+        m = P.bit_metrics(f, cx[keys["IL"]][:, 0], 1 / 4e9, ramp_s=50e-12, fr=0.75 * 4e9)
+        self.assertAlmostEqual(dq0.pulse["h0"], m.h0)
+        # the same 0.2 UI in ps would be one edge for both
+        st_ps = C.EyeSettings(basis="vtf", rise_ps=25.0, rise_def="0-100")
+        res = C.correlate(a, rows, st_ps)
+        self.assertEqual({round(b.edge_ps, 9) for b in res.bits}, {15.0})
+        header, table = C.bit_table(res)
+        self.assertEqual(table[0][header.index("driver_edge_2080_ps")], 15.0)
+
     def test_rl_at_the_receiver(self):
         res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],
                           self.st)
@@ -509,6 +553,21 @@ class ProjectAndCli(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(tmp, "bits_stats.csv")))
             self.assertEqual(cli.main([path, "--eye", os.path.join(tmp, "missing.csv"),
                                        "--eye-csv", out_csv]), 2)
+            # the edge in UI of each net's rate (8 Gb/s here: 0.2 UI = 25 ps, 15 ps 20-80 %)
+            import contextlib
+            import io
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main([path, "--eye-csv", out_csv, "--rise-ui", "0.2",
+                                 "--rise-def", "0-100"])
+            self.assertEqual(code, 0)
+            self.assertIn("driver edge: 0.2 UI (0-100 %) of each net's own rate", out.getvalue())
+            with open(out_csv, encoding="utf-8-sig") as fh:
+                bits = list(csv.DictReader(fh))
+            self.assertEqual({float(b["driver_edge_2080_ps"]) for b in bits}, {15.0})
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main([path, "--rise-ui", "0.2", "--rise-ps", "25"])
 
 
 if __name__ == "__main__":

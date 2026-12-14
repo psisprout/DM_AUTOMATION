@@ -421,6 +421,8 @@
      ["refl_rx", "ERL@RX (lin)", 4], ["t0_ps", "eye centre (ps)", 1], ["cut", "pulse at fmax", 3]].forEach(function (p, i) {
       cols.push({ h: p[1], v: function (b) { var v = (b.pulse || {})[p[0]]; return v === undefined ? null : v; }, d: p[2], sep: i === 0 });
     });
+    cols.push({ h: "Gb/s", v: function (b) { return b.gbps; }, d: 2, sep: true });
+    cols.push({ h: "edge 20-80 (ps)", v: function (b) { return b.edge === undefined ? null : b.edge; }, d: 1 });
     cols.push({ h: "weight in range", v: function (b) { return b.cov === null ? null : 100 * b.cov; }, d: 0 });
     var sc = state.sortCol === null ? 3 : Math.min(state.sortCol, cols.length - 1);
     list.sort(function (a, b) {

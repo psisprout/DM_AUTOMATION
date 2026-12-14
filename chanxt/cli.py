@@ -39,7 +39,8 @@ def main(argv=None) -> int:
     ap.add_argument("--list", action="store_true", help="print the selected curves")
     eye = ap.add_argument_group(
         "eye correlation", "eye data (net, eye_ps and / or eye_mv; optional scenario, model, byte, "
-        "rx) against VTF-IL@RX, VTF-RL@TX, VTF-PSXT@RX; unset options come from the project")
+        "rx) against loss, reflection and crosstalk - at Nyquist, data-spectrum weighted and from "
+        "the pulse response; unset options come from the project")
     eye.add_argument("--eye", metavar="CSV", help="the eye data")
     eye.add_argument("--eye-html", metavar="PATH", help="write the correlation report here")
     eye.add_argument("--eye-csv", metavar="PATH",
@@ -47,8 +48,13 @@ def main(argv=None) -> int:
     eye.add_argument("--eye-model", metavar="ALIAS", help="model of rows without a model column")
     eye.add_argument("--eye-basis", choices=correlate.BASES,
                      help="vtf (default) or s: the S-parameter IL / RL / PSXT")
-    eye.add_argument("--rise-ps", type=float, help="driver edge for the weighting (ps; 0 = ideal edge, no TX filter)")
-    eye.add_argument("--rise-def", choices=correlate.RISE_DEFS, help="what --rise-ps measures (%%)")
+    edge = eye.add_mutually_exclusive_group()
+    edge.add_argument("--rise-ps", type=float,
+                      help="driver edge in ps, the same for every net (0 = ideal edge, no TX filter)")
+    edge.add_argument("--rise-ui", type=float,
+                      help="driver edge in UI of each net's own bit rate, e.g. 0.2 (0 = ideal edge)")
+    eye.add_argument("--rise-def", choices=correlate.RISE_DEFS,
+                     help="what the edge measures (%%): 0-100 is a linear ramp's full time")
     eye.add_argument("--rx-bw", type=float, help="receiver bandwidth f_r / f_b (0 = no RX filter, not 0 Hz)")
     args = ap.parse_args(argv)
 
@@ -126,6 +132,10 @@ def _eye(args, project: Project, analysis) -> int:
         value = getattr(args, opt)
         if value is not None:
             setattr(st, name, value)
+    if args.rise_ps is not None:
+        st.rise_unit = "ps"
+    if args.rise_ui is not None:
+        st.rise_ui, st.rise_unit = args.rise_ui, "UI"
     if not st.csv:
         print("error: no eye data: give --eye CSV", file=sys.stderr)
         return 2
@@ -136,6 +146,7 @@ def _eye(args, project: Project, analysis) -> int:
         return 2
     res = correlate.correlate(analysis, rows, st)
     print(correlate.matched_line(res, len(rows)))
+    print(f"driver edge: {st.describe_edge()}")
     for line in res.messages:
         print(f"note: {line}")
     for line in correlate.summary_lines(res):
