@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --ink: #1d2330; --muted: #5d6677; --line: #dde1e8;
+    --accent: #1f5fbf; --accent-soft: #e3ecfa; --grid: #e6e9ef; --bad: #c62828; --warn: #fff4d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14171c; --card: #1c2027; --ink: #e4e8ef; --muted: #98a2b3; --line: #2e343e;
+      --accent: #6ea2f0; --accent-soft: #233350; --grid: #2b313b; --bad: #ef6b6b; --warn: #3a3220;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14171c; --card: #1c2027; --ink: #e4e8ef; --muted: #98a2b3; --line: #2e343e;
+    --accent: #6ea2f0; --accent-soft: #233350; --grid: #2b313b; --bad: #ef6b6b; --warn: #3a3220;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 13px/1.45 -apple-system, "Segoe UI", Roboto, "Noto Sans KR", Arial, sans-serif; }
+  header { padding: 10px 16px 4px; }
+  h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  h2 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+  .meta { color: var(--muted); }
+  .bar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--line);
+         padding: 6px 16px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+  .bar label { white-space: nowrap; }
+  button, select, input { font: inherit; color: inherit; }
+  select, input[type=number] { background: var(--card); border: 1px solid var(--line); border-radius: 4px;
+                               padding: 2px 6px; }
+  input[type=number] { width: 56px; }
+  button { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 9px;
+           cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  main { padding: 12px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  .msgs { background: var(--warn); border-radius: 4px; padding: 6px 10px; margin: 6px 16px 0; }
+  .msgs li { margin: 2px 0; }
+  table { border-collapse: collapse; }
+  th, td { border-bottom: 1px solid var(--line); padding: 3px 8px; text-align: right; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; background: var(--card); position: sticky; top: 0; }
+  td.l, th.l { text-align: left; }
+  th.grp { text-align: center; border-bottom: 2px solid var(--line); }
+  td.best { background: var(--accent-soft); font-weight: 700; color: var(--accent); }
+  td.sep, th.sep { border-left: 2px solid var(--line); }
+  .ci { color: var(--muted); font-size: 11px; }
+  .lead { margin: 4px 0 8px; }
+  .lead b { color: var(--accent); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .grid .rowlab { grid-column: 1 / -1; font-weight: 600; margin-top: 4px; }
+  .plot { height: 270px; border: 1px solid var(--line); border-radius: 4px; }
+  .tablewrap { overflow: auto; max-height: 520px; }
+  #bits th { cursor: pointer; }
+  #bits tr.worst td { color: var(--bad); font-weight: 600; }
+  .muted { color: var(--muted); }
+  @media (max-width: 1300px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="meta" id="meta"></div>
+</header>
+<div id="msgs"></div>
+<div class="bar">
+  <label>Scenario <select id="scen"></select></label>
+  <label>Target <select id="target"></select></label>
+  <label>Colour by <select id="colour"><option value="byte">Byte</option><option value="model">Model</option></select></label>
+  <label>Mark worst <input type="number" id="worst" min="0" max="50"> bits</label>
+  <button id="theme" title="Light / dark">◐</button>
+</div>
+<main>
+  <section class="card">
+    <h2>Which metric tracks the eye</h2>
+    <div class="lead" id="lead"></div>
+    <div class="tablewrap"><table id="single"></table></div>
+    <div class="note">r: Pearson with its 95 % interval (Fisher z). ρ: Spearman (rank order only).
+      In-byte r: after removing each byte's mean eye and mean metric, so what a byte shares (its Vref,
+      its strobe) does not count. Slope: change of the target per dB of the metric.
+      Expected signs: IL and IL − PSXT positive (less loss / less crosstalk → more eye), RL and PSXT negative.</div>
+  </section>
+  <section class="card">
+    <h2>All three metrics together (linear fit)</h2>
+    <div class="tablewrap"><table id="fits"></table></div>
+    <div class="note">target ≈ a + b·IL + c·RL + d·PSXT. β: standardised weight (which metric moves the eye most
+      for a typical spread across bits). LOO R²: leave-one-out - far below R² means the fit is learning the
+      bits, not the trend. VIF above ~5: the metrics move together and their weights are not reliable on
+      their own (see the metric-vs-metric r below).</div>
+    <div class="tablewrap" style="margin-top:8px"><table id="collin"></table></div>
+  </section>
+  <section class="card">
+    <h2>Eye against each metric</h2>
+    <div class="grid" id="plots"></div>
+  </section>
+  <section class="card">
+    <h2>Bits</h2>
+    <div class="tablewrap"><table id="bits"></table></div>
+    <div class="note">Click a column to sort. The worst bits (lowest target) are red.</div>
+  </section>
+</main>
+<script type="application/json" id="data">/*__DATA__*/</script>
+<script>/*__PLOTLY__*/</script>
+<script>
+(function () {
+  "use strict";
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var PALETTE = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2",
+                 "#17becf", "#bcbd22", "#7f7f7f", "#393b79", "#ad494a", "#637939", "#e6550d",
+                 "#7b4173", "#3182bd", "#31a354", "#843c39", "#d6616b", "#636363"];
+  var $ = function (id) { return document.getElementById(id); };
+  var store = window.localStorage;
+  var SKEY = "chanxt-eye|" + D.title;
+  var state = { scen: D.scenarios[0] || "", target: Object.keys(D.targets)[0] || "eye_ps",
+                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1 };
+  try { var saved = JSON.parse(store.getItem(SKEY) || "{}"); for (var k in saved) state[k] = saved[k]; } catch (e) {}
+  if (D.scenarios.indexOf(state.scen) < 0) state.scen = D.scenarios[0] || "";
+  if (!D.targets[state.target]) state.target = Object.keys(D.targets)[0] || "eye_ps";
+  function save() { try { store.setItem(SKEY, JSON.stringify(state)); } catch (e) {} }
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function fmt(v, d) { return (v === null || v === undefined || !isFinite(v)) ? "–" : Number(v).toFixed(d); }
+  function sfmt(v, d) { return (v === null || v === undefined || !isFinite(v)) ? "–" : (v >= 0 ? "+" : "") + Number(v).toFixed(d); }
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function unit() { return D.units[state.target] || ""; }
+
+  // ---- header -----------------------------------------------------------------
+  document.title = D.title;
+  $("title").textContent = D.title;
+  $("meta").innerHTML = D.meta.map(esc).join("<br>") + "<br>generated " + esc(D.generated);
+  if (D.messages.length) {
+    $("msgs").innerHTML = '<div class="msgs"><b>Notes</b><ul>' +
+      D.messages.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>";
+  }
+  D.scenarios.forEach(function (s) { $("scen").add(new Option(s, s)); });
+  Object.keys(D.targets).forEach(function (t) { $("target").add(new Option(D.targets[t], t)); });
+  $("scen").value = state.scen; $("target").value = state.target;
+  $("colour").value = state.colour; $("worst").value = state.worst;
+  $("scen").onchange = function () { state.scen = this.value; save(); draw(); };
+  $("target").onchange = function () { state.target = this.value; save(); draw(); };
+  $("colour").onchange = function () { state.colour = this.value; save(); drawPlots(); };
+  $("worst").onchange = function () { state.worst = Math.max(0, parseInt(this.value, 10) || 0); save(); draw(); };
+  $("theme").onclick = function () {
+    var root = document.documentElement;
+    var dark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+    drawPlots();
+  };
+
+  // ---- data access --------------------------------------------------------------
+  function bits() {
+    return D.bits.filter(function (b) { return b.scen === state.scen && b.eye[state.target] !== undefined; });
+  }
+  function stat(method, metric) {
+    for (var i = 0; i < D.stats.length; i++) {
+      var s = D.stats[i];
+      if (s.scen === state.scen && s.target === state.target && s.method === method && s.metric === metric) return s;
+    }
+    return null;
+  }
+  function fitOf(method) {
+    for (var i = 0; i < D.fits.length; i++) {
+      var f = D.fits[i];
+      if (f.scen === state.scen && f.target === state.target && f.method === method) return f;
+    }
+    return null;
+  }
+  function worstSet(list) {
+    var sorted = list.slice().sort(function (a, b) { return a.eye[state.target] - b.eye[state.target]; });
+    var out = {};
+    sorted.slice(0, state.worst).forEach(function (b) { out[b.model + "|" + b.net + "|" + b.rx] = true; });
+    return out;
+  }
+  function bid(b) { return b.model + "|" + b.net + "|" + b.rx; }
+  var methods = Object.keys(D.methods);
+
+  // ---- table 1: one metric at a time --------------------------------------------
+  function drawSingle() {
+    var best = null;
+    methods.forEach(function (m) { D.metrics.forEach(function (k) {
+      var s = stat(m, k); if (s && s.r !== null && (!best || Math.abs(s.r) > Math.abs(best.r))) best = s; }); });
+    var h = '<tr><th class="l" rowspan="2">Metric</th>';
+    methods.forEach(function (m) { h += '<th class="grp sep" colspan="4">' + esc(D.methods[m]) + "</th>"; });
+    h += "</tr><tr>";
+    methods.forEach(function () {
+      h += '<th class="sep">r [95 %]</th><th>ρ</th><th>in-byte r</th><th>slope (' + esc(unit()) + "/dB)</th>"; });
+    h += "</tr>";
+    D.metrics.forEach(function (k) {
+      h += '<tr><td class="l">' + esc(D.labels[k]) + "</td>";
+      methods.forEach(function (m) {
+        var s = stat(m, k);
+        if (!s) { h += '<td class="sep">–</td><td>–</td><td>–</td><td>–</td>'; return; }
+        var cls = (best && s === best) ? "sep best" : "sep";
+        h += '<td class="' + cls + '">' + sfmt(s.r, 2) + ' <span class="ci">[' + fmt(s.lo, 2) + ", " + fmt(s.hi, 2) +
+             "]</span></td><td>" + sfmt(s.rho, 2) + "</td><td>" + sfmt(s.rb, 2) +
+             ' <span class="ci">' + (s.g ? s.g + " bytes" : "") + "</span></td><td>" + sfmt(s.slope, 2) + "</td>";
+      });
+      h += "</tr>";
+    });
+    $("single").innerHTML = h;
+    var n = bits().length;
+    $("lead").innerHTML = best
+      ? "Best single metric: <b>" + esc(D.labels[best.metric]) + " " + esc(D.methods[best.method]) +
+        "</b>, r = " + sfmt(best.r, 2) + " (95 % " + fmt(best.lo, 2) + " … " + fmt(best.hi, 2) + "), " +
+        n + " bits" + (best.lo !== null && best.hi !== null && best.lo < 0 && best.hi > 0
+          ? ' - <span style="color:var(--bad)">the interval includes 0: not shown to be related with this many bits</span>' : "")
+      : "No correlation could be computed (needs at least 3 bits).";
+  }
+
+  // ---- table 2: the three-metric fit ------------------------------------------------
+  function drawFits() {
+    var terms = D.fitTerms;
+    var h = '<tr><th class="l">Reading</th><th>n</th><th>R²</th><th>adj R²</th><th>LOO R²</th>';
+    terms.forEach(function (t) { h += '<th class="sep">' + esc(D.labels[t]) + " " + esc(unit()) + "/dB</th><th>β</th><th>VIF</th>"; });
+    h += '<th class="l">note</th></tr>';
+    methods.forEach(function (m) {
+      var f = fitOf(m);
+      if (!f) return;
+      h += '<tr><td class="l">' + esc(D.methods[m]) + "</td><td>" + f.n + "</td><td>" + fmt(f.r2, 3) +
+           "</td><td>" + fmt(f.r2a, 3) + "</td><td>" + (f.q2 !== null && f.q2 < -1 ? "&lt; −1" : fmt(f.q2, 3)) + "</td>";
+      terms.forEach(function (t) {
+        var has = f.terms.indexOf(t) >= 0;
+        h += '<td class="sep">' + (has ? sfmt(f.coef[t], 2) : "–") + "</td><td>" + (has ? sfmt(f.beta[t], 2) : "–") +
+             "</td><td>" + (has ? fmt(f.vif[t], 1) : "–") + "</td>";
+      });
+      h += '<td class="l muted">' + esc(f.note || "") + "</td></tr>";
+    });
+    $("fits").innerHTML = h;
+    var c = '<tr><th class="l">Metric vs metric r</th>';
+    var pairs = [];
+    for (var i = 0; i < terms.length; i++) for (var j = i + 1; j < terms.length; j++) pairs.push([i, j]);
+    pairs.forEach(function (p) { c += "<th>" + esc(D.labels[terms[p[0]]]) + " ~ " + esc(D.labels[terms[p[1]]]) + "</th>"; });
+    c += "</tr>";
+    methods.forEach(function (m) {
+      var mat = null;
+      D.collin.forEach(function (x) { if (x.scen === state.scen && x.method === m) mat = x.m; });
+      if (!mat) return;
+      c += '<tr><td class="l">' + esc(D.methods[m]) + "</td>";
+      pairs.forEach(function (p) { c += "<td>" + sfmt(mat[p[0]][p[1]], 2) + "</td>"; });
+      c += "</tr>";
+    });
+    $("collin").innerHTML = c;
+  }
+
+  // ---- scatter plots --------------------------------------------------------------------
+  var plotted = [];
+  function layoutFor(title, xt, yt) {
+    var ink = css("--ink"), grid = css("--grid"), card = css("--card");
+    return {
+      title: { text: title, font: { size: 12, color: ink } },
+      margin: { l: 52, r: 10, t: 34, b: 40 }, paper_bgcolor: card, plot_bgcolor: card,
+      font: { color: ink, size: 11 }, showlegend: false, hovermode: "closest",
+      xaxis: { title: { text: xt }, gridcolor: grid, zeroline: false },
+      yaxis: { title: { text: yt }, gridcolor: grid, zeroline: false }
+    };
+  }
+  var manyModels = D.bits.some(function (b) { return b.model !== D.bits[0].model; });
+  function groupName(b) {
+    if (state.colour === "model") return b.model;
+    if (!b.byte) return manyModels ? b.model + " · (no byte)" : "(no byte)";
+    return manyModels ? b.model + " · byte " + b.byte : "byte " + b.byte;
+  }
+  function groupsOf(list) {
+    var names = [];
+    list.forEach(function (b) { var g = groupName(b); if (names.indexOf(g) < 0) names.push(g); });
+    names.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+    return names;
+  }
+  function scatter(div, list, xs, ys, title, xt, yt, line, worst) {
+    var names = groupsOf(list), traces = [];
+    names.forEach(function (g, gi) {
+      var idx = [];
+      list.forEach(function (b, i) { if (groupName(b) === g && xs[i] !== null && isFinite(xs[i])) idx.push(i); });
+      if (!idx.length) return;
+      traces.push({
+        type: "scatter", mode: "markers", name: g,
+        x: idx.map(function (i) { return xs[i]; }), y: idx.map(function (i) { return ys[i]; }),
+        text: idx.map(function (i) { var b = list[i];
+          return b.net + " · " + b.model + (b.byte ? " · byte " + b.byte : "") + (worst[bid(b)] ? " · WORST" : ""); }),
+        hovertemplate: "%{text}<br>x %{x:.3f}<br>y %{y:.2f}<extra></extra>",
+        marker: { size: 8, color: PALETTE[gi % PALETTE.length],
+                  line: { width: idx.map(function (i) { return worst[bid(list[i])] ? 2.5 : 0; }), color: css("--bad") } }
+      });
+    });
+    var wi = [];
+    list.forEach(function (b, i) { if (worst[bid(b)] && xs[i] !== null && isFinite(xs[i])) wi.push(i); });
+    if (wi.length) traces.push({ type: "scatter", mode: "text", x: wi.map(function (i) { return xs[i]; }),
+      y: wi.map(function (i) { return ys[i]; }), text: wi.map(function (i) { return list[i].net; }),
+      textposition: "top center", textfont: { color: css("--bad"), size: 10 }, hoverinfo: "skip" });
+    if (line) traces.push({ type: "scatter", mode: "lines", x: line[0], y: line[1], hoverinfo: "skip",
+      line: { color: css("--muted"), dash: "dash", width: 1.2 } });
+    Plotly.newPlot(div, traces, layoutFor(title, xt, yt), { displaylogo: false, responsive: true });
+    plotted.push(div);
+  }
+  function drawPlots() {
+    plotted.forEach(function (d) { Plotly.purge(d); });
+    plotted = [];
+    var box = $("plots");
+    box.innerHTML = "";
+    var list = bits(), worst = worstSet(list), yt = D.targets[state.target] || state.target;
+    var ys = list.map(function (b) { return b.eye[state.target]; });
+    methods.forEach(function (m) {
+      var lab = document.createElement("div");
+      lab.className = "rowlab";
+      lab.textContent = D.methods[m];
+      box.appendChild(lab);
+      D.metrics.forEach(function (k) {
+        var div = document.createElement("div");
+        div.className = "plot";
+        box.appendChild(div);
+        var xs = list.map(function (b) { return b[m][k]; });
+        var s = stat(m, k), line = null;
+        var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
+        if (s && s.slope !== null && fx.length) {
+          var lo = Math.min.apply(null, fx), hi = Math.max.apply(null, fx);
+          line = [[lo, hi], [s.icpt + s.slope * lo, s.icpt + s.slope * hi]];
+        }
+        scatter(div, list, xs, ys, D.labels[k] + (s ? "   r = " + sfmt(s.r, 2) : ""), D.labels[k] + " (dB)", yt, line, worst);
+      });
+      var div = document.createElement("div");
+      div.className = "plot";
+      box.appendChild(div);
+      var f = fitOf(m);
+      var xs = list.map(function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; });
+      var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
+      var line = null;
+      if (fx.length) {
+        var all = fx.concat(ys), lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
+        line = [[lo, hi], [lo, hi]];
+      }
+      scatter(div, list, xs, ys, "3-metric fit" + (f && f.r2 !== null ? "   R² = " + fmt(f.r2, 2) : ""),
+              "fitted " + yt, yt, line, worst);
+    });
+  }
+
+  // ---- bit table ------------------------------------------------------------------------
+  function drawBits() {
+    var list = bits(), worst = worstSet(list);
+    var cols = [
+      { h: "model", v: function (b) { return b.model; }, l: true },
+      { h: "net", v: function (b) { return b.net; }, l: true },
+      { h: "byte", v: function (b) { return b.byte; }, l: true },
+      { h: D.targets[state.target], v: function (b) { return b.eye[state.target]; }, d: 2 }
+    ];
+    methods.forEach(function (m) {
+      D.metrics.forEach(function (k) {
+        cols.push({ h: D.labels[k] + " " + (m === "nyq" ? "@Nyq" : "wtd"), v: function (b) { return b[m][k]; }, d: 2, sep: k === D.metrics[0] });
+      });
+      cols.push({ h: "fit (" + m + ")", v: function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; }, d: 2 });
+    });
+    cols.push({ h: "weight in range", v: function (b) { return b.cov === null ? null : 100 * b.cov; }, d: 0 });
+    var sc = state.sortCol === null ? 3 : Math.min(state.sortCol, cols.length - 1);
+    list.sort(function (a, b) {
+      var x = cols[sc].v(a), y = cols[sc].v(b);
+      if (x === null || x === undefined) return 1;
+      if (y === null || y === undefined) return -1;
+      if (typeof x === "string") return state.sortDir * x.localeCompare(y, undefined, { numeric: true });
+      return state.sortDir * (x - y);
+    });
+    var h = "<tr>" + cols.map(function (c, i) {
+      return '<th class="' + (c.l ? "l" : "") + (c.sep ? " sep" : "") + '" data-i="' + i + '">' + esc(c.h) +
+        (i === sc ? (state.sortDir > 0 ? " ▲" : " ▼") : "") + "</th>"; }).join("") + "</tr>";
+    list.forEach(function (b) {
+      h += '<tr class="' + (worst[bid(b)] ? "worst" : "") + '">' + cols.map(function (c) {
+        var v = c.v(b);
+        return '<td class="' + (c.l ? "l" : "") + (c.sep ? " sep" : "") + '">' + (c.l ? esc(v || "") : fmt(v, c.d)) + "</td>";
+      }).join("") + "</tr>";
+    });
+    $("bits").innerHTML = h;
+    Array.prototype.forEach.call($("bits").querySelectorAll("th"), function (th) {
+      th.onclick = function () {
+        var i = parseInt(this.getAttribute("data-i"), 10);
+        if (i === sc) state.sortDir = -state.sortDir; else { state.sortCol = i; state.sortDir = 1; }
+        save(); drawBits();
+      };
+    });
+  }
+
+  function draw() { drawSingle(); drawFits(); drawPlots(); drawBits(); }
+  draw();
+})();
+</script>
+</body>
+</html>

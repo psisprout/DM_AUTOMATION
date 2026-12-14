@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .. import export
+from .. import correlate, export
 from ..analysis import ALL_KINDS, KIND_LABELS, Analysis, Key
 from ..project import (
     DIR_IN,
@@ -115,6 +115,10 @@ def _exec(obj) -> int:
     """``exec_`` on PyQt5 / PySide2, ``exec`` on Qt 6 bindings."""
     run = getattr(obj, "exec_", None) or getattr(obj, "exec")
     return run()
+
+
+def _f2(v: float) -> str:
+    return f"{v:+.2f}" if isinstance(v, (int, float)) and math.isfinite(v) else "–"
 
 
 def ro_item(text: str) -> QtWidgets.QTableWidgetItem:
@@ -2188,6 +2192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_html.setMinimumHeight(30)
         g.addWidget(self.btn_html, 3, 2, 1, 2)
         lay.addWidget(box)
+        lay.addWidget(self._build_eye_box(), 2)
 
         box = QtWidgets.QGroupBox("Values at frequencies (linear interpolation of the dB curve)")
         v = QtWidgets.QVBoxLayout(box)
@@ -2227,12 +2232,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _store_output_options(self) -> None:
         self.tdr_panel.store()
+        self.project.eye = self._eye_settings().to_dict()
         self.project.plot = {"split_by": self._split(), "freqs": self.edit_freqs.text().strip(),
                              "title": self.edit_title.text().strip(),
                              "all_curves": self.check_all_curves.isChecked()}
 
     def _restore_output_options(self) -> None:
         self.tdr_panel.restore()
+        self._restore_eye()
         plot = self.project.plot or {}
         for d, cb in self.split_checks.items():
             cb.setChecked(d in plot.get("split_by", ["metric"]))
@@ -2324,12 +2331,290 @@ class MainWindow(QtWidgets.QMainWindow):
         export.write_csv(path, *table)
         self._status(f"wrote {path} ({len(table[1])} rows)")
 
+    # ------------------------------------------------------------------
+    # eye correlation
+    # ------------------------------------------------------------------
+
+    def _build_eye_box(self) -> QtWidgets.QGroupBox:
+        d = correlate.EyeSettings()
+        box = QtWidgets.QGroupBox("Eye correlation - eye data (SPICE / measured) against "
+                                  "VTF-IL@RX, VTF-RL@TX, VTF-PSXT@RX")
+        g = QtWidgets.QGridLayout(box)
+        g.addWidget(QtWidgets.QLabel("Eye data (CSV)"), 0, 0)
+        self.edit_eye = QtWidgets.QLineEdit()
+        self.edit_eye.setPlaceholderText(
+            "columns: net, eye_ps and / or eye_mv;  optional: scenario, model, byte, rx")
+        self.edit_eye.setToolTip(
+            "One row per bit.  Column names are read loosely: net / bit / victim, "
+            "eye_ps / eye width / EW, eye_mv / eye height / EH, scenario, model, byte, rx.\n"
+            "Without a scenario column the project must have one scenario; without a model "
+            "column the rows go to the model picked below.  Bytes are guessed from the net "
+            "names (DQ n -> n // 8) unless a byte column is given.")
+        g.addWidget(self.edit_eye, 0, 1, 1, 5)
+        self.btn_eye_browse = small_button("...")
+        g.addWidget(self.btn_eye_browse, 0, 6)
+
+        g.addWidget(QtWidgets.QLabel("Metrics"), 1, 0)
+        self.combo_eye_basis = combo([correlate.BASIS_LABELS[b] for b in correlate.BASES], d.basis,
+                                     data=list(correlate.BASES))
+        self.combo_eye_basis.setToolTip("VTF: the scenario's driver / receiver terminations (turn VTF "
+                                        "on in tab 2).  S-parameter: the plain IL / RL / PSXT.")
+        g.addWidget(self.combo_eye_basis, 1, 1)
+        g.addWidget(QtWidgets.QLabel("Rows without a model"), 1, 2)
+        self.combo_eye_model = QtWidgets.QComboBox()
+        self.combo_eye_model.setMinimumWidth(160)
+        g.addWidget(self.combo_eye_model, 1, 3)
+        g.addWidget(QtWidgets.QLabel("Mark worst"), 1, 4)
+        self.spin_eye_worst = QtWidgets.QSpinBox()
+        self.spin_eye_worst.setRange(0, 50)
+        self.spin_eye_worst.setSuffix(" bits")
+        self.spin_eye_worst.setValue(d.worst)
+        g.addWidget(self.spin_eye_worst, 1, 5)
+
+        g.addWidget(QtWidgets.QLabel("Weighting"), 2, 0)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("driver edge"))
+        self.spin_eye_rise = QtWidgets.QDoubleSpinBox()
+        self.spin_eye_rise.setRange(0.0, 2000.0)
+        self.spin_eye_rise.setDecimals(1)
+        self.spin_eye_rise.setSuffix(" ps")
+        self.spin_eye_rise.setValue(d.rise_ps)
+        self.spin_eye_rise.setToolTip("The driver's own edge (TX IO alone, no channel); "
+                                      "0 = no transmitter filter in the weighting")
+        row.addWidget(self.spin_eye_rise)
+        self.combo_eye_rise = combo(["20-80 %", "10-90 %"], f"{d.rise_def} %",
+                                    data=list(correlate.RISE_DEFS))
+        row.addWidget(self.combo_eye_rise)
+        row.addWidget(QtWidgets.QLabel("   RX bandwidth f_r ="))
+        self.spin_eye_rx = QtWidgets.QDoubleSpinBox()
+        self.spin_eye_rx.setRange(0.0, 10.0)
+        self.spin_eye_rx.setDecimals(2)
+        self.spin_eye_rx.setSingleStep(0.05)
+        self.spin_eye_rx.setSuffix(" × f_b")
+        self.spin_eye_rx.setValue(d.rx_bw)
+        self.spin_eye_rx.setToolTip("0 = no receiver filter in the weighting")
+        row.addWidget(self.spin_eye_rx)
+        row.addWidget(hint("   W(f) = sinc²(f/f_b) / (1+(f/f_t)⁴) / (1+(f/f_r)⁸),  "
+                           "f_t = 0.2365 / t_r(20-80 %)   (IEEE 802.3 ICN weighting)"), 1)
+        g.addLayout(row, 2, 1, 1, 6)
+
+        row = QtWidgets.QHBoxLayout()
+        self.btn_eye = QtWidgets.QPushButton("Correlate")
+        self.btn_eye_html = QtWidgets.QPushButton("Save HTML report...")
+        self.btn_eye_csv = QtWidgets.QPushButton("Save CSV...")
+        for b in (self.btn_eye, self.btn_eye_html, self.btn_eye_csv):
+            row.addWidget(b)
+        self.lbl_eye = hint("")
+        self.lbl_eye.setWordWrap(True)
+        row.addWidget(self.lbl_eye, 1)
+        g.addLayout(row, 3, 0, 1, 7)
+
+        self.table_eye = QtWidgets.QTableWidget(0, 0)
+        self.table_eye.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table_eye.verticalHeader().setVisible(False)
+        g.addWidget(self.table_eye, 4, 0, 1, 7)
+        g.setRowStretch(4, 1)
+
+        self.eye_result: Optional[correlate.EyeResult] = None
+        self.btn_eye_browse.clicked.connect(self._browse_eye)
+        self.btn_eye.clicked.connect(lambda: self.on_eye_correlate())
+        self.btn_eye_html.clicked.connect(lambda: self.on_eye_html())
+        self.btn_eye_csv.clicked.connect(lambda: self.on_eye_csv())
+        self._fill_eye_models()
+        return box
+
+    def _fill_eye_models(self, want: Optional[str] = None) -> None:
+        cb = self.combo_eye_model
+        keep = want if want is not None else (cb.currentData() or "")
+        cb.blockSignals(True)
+        cb.clear()
+        cb.addItem("(the only model)", "")
+        for m in self.project.models:
+            if m.analyse:
+                cb.addItem(m.alias, m.alias)
+        idx = cb.findData(keep)
+        cb.setCurrentIndex(idx if idx >= 0 else 0)
+        cb.blockSignals(False)
+
+    def _eye_settings(self) -> correlate.EyeSettings:
+        return correlate.EyeSettings(
+            csv=self.edit_eye.text().strip(),
+            model=self.combo_eye_model.currentData() or "",
+            basis=combo_value(self.combo_eye_basis),
+            rise_ps=float(self.spin_eye_rise.value()),
+            rise_def=combo_value(self.combo_eye_rise),
+            rx_bw=float(self.spin_eye_rx.value()),
+            worst=int(self.spin_eye_worst.value()),
+        )
+
+    def _restore_eye(self) -> None:
+        st = correlate.EyeSettings.from_dict(self.project.eye)
+        self.edit_eye.setText(st.csv)
+        self._fill_eye_models(st.model)
+        set_combo(self.combo_eye_basis, st.basis)
+        set_combo(self.combo_eye_rise, st.rise_def)
+        self.spin_eye_rise.setValue(st.rise_ps)
+        self.spin_eye_rx.setValue(st.rx_bw)
+        self.spin_eye_worst.setValue(st.worst)
+        self.eye_result = None
+        self.table_eye.setRowCount(0)
+        self.lbl_eye.setText("")
+
+    def _browse_eye(self) -> None:
+        start = self.edit_eye.text().strip() or os.getcwd()
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Eye data", start, "Tables (*.csv *.tsv *.txt);;All files (*)")
+        if path:
+            self.edit_eye.setText(path)
+
+    def _run_eye(self) -> bool:
+        """Read the eye data, correlate, fill the table; False (after saying why) if it cannot."""
+        st = self._eye_settings()
+        if not st.csv:
+            self._browse_eye()
+            st = self._eye_settings()
+            if not st.csv:
+                return False
+        if not self._ensure_computed():
+            return False
+        try:
+            rows = correlate.read_eye_csv(st.csv)
+        except (OSError, ValueError) as exc:
+            self._warn("Eye data", str(exc))
+            return False
+        self._busy(True)
+        try:
+            res = correlate.correlate(self.analysis, rows, st)
+        except Exception as exc:  # show anything unexpected instead of dying
+            self._busy(False)
+            self._warn("Eye correlation failed", f"{exc}\n\n{traceback.format_exc()}")
+            return False
+        self._busy(False)
+        self.project.eye = st.to_dict()
+        self.eye_result = res
+        self._fill_eye_table(res)
+        lines = [f"{len(res.bits)} bit(s) matched of {len(rows)} row(s)."]
+        for scen in res.scenarios():
+            for target in res.targets():
+                best = res.best(scen, target)
+                if best is not None:
+                    lines.append(f"{scen} {correlate.TARGET_LABELS[target]}: best "
+                                 f"{correlate.metric_label(st.basis, best.metric)} "
+                                 f"{correlate.METHOD_LABELS[best.method]} (r = {best.r:+.2f})")
+        self.lbl_eye.setText("\n".join(lines + res.messages))
+        if not res.bits:
+            self._warn("Eye correlation", "\n".join(res.messages) or "No eye row matched a bit.")
+            return False
+        self._status(lines[0])
+        return True
+
+    def _fill_eye_table(self, res: correlate.EyeResult) -> None:
+        basis = res.settings.basis
+        short = {"nyq": "Nyq", "wtd": "wtd"}
+        header = ["Scenario", "Target", "Metric"]
+        for m in correlate.METHODS:
+            header += [f"r ({short[m]})", f"95 % ({short[m]})", f"ρ ({short[m]})",
+                       f"in-byte r ({short[m]})", f"slope /dB ({short[m]})"]
+        header.append("note")
+        rows = []
+        for scen in res.scenarios():
+            for target in res.targets():
+                best = res.best(scen, target)
+                for metric in correlate.ALL_METRICS:
+                    cells = [scen, correlate.TARGET_LABELS[target],
+                             correlate.metric_label(basis, metric)]
+                    marks = []
+                    for m in correlate.METHODS:
+                        s = res.stat(scen, target, m, metric)
+                        if s is None:
+                            cells += [""] * 5
+                            continue
+                        if best is not None and s is best:
+                            marks.append(len(cells))
+                        cells += [_f2(s.r), f"{_f2(s.r_lo)} … {_f2(s.r_hi)}", _f2(s.rho),
+                                  _f2(s.r_byte), _f2(s.slope)]
+                    rows.append((cells, marks))
+                cells = [scen, correlate.TARGET_LABELS[target], "3 metrics: R² / LOO R²"]
+                notes = []
+                for m in correlate.METHODS:
+                    f = res.fit(scen, target, m)
+                    if f is not None and f.note:
+                        notes.append(f"{short[m]}: {f.note}")
+                    if f is None or not math.isfinite(f.r2):
+                        cells += ["", "", "", "", ""]
+                    else:
+                        cells += [_f2(f.r2), f"LOO {correlate.fmt_q2(f.q2)}", "", "", ""]
+                rows.append((cells + ["; ".join(notes)], []))
+        t = self.table_eye
+        t.clear()
+        t.setColumnCount(len(header))
+        t.setHorizontalHeaderLabels(header)
+        t.setRowCount(len(rows))
+        for r, (cells, marks) in enumerate(rows):
+            for c, text in enumerate(cells):
+                item = QtWidgets.QTableWidgetItem(text)
+                if 3 <= c < len(header) - 1:
+                    item.setTextAlignment(int(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter))
+                if c in marks:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setBackground(QtGui.QColor("#e3ecfa"))
+                t.setItem(r, c, item)
+        t.resizeColumnsToContents()
+
+    def on_eye_correlate(self) -> None:
+        self._run_eye()
+
+    def _eye_default(self, name: str) -> str:
+        base = os.path.dirname(self.edit_eye.text().strip()) or os.getcwd()
+        return os.path.join(base, name)
+
+    def on_eye_html(self, path: Optional[str] = None) -> None:
+        if not self._run_eye():
+            return
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Eye correlation report", self._eye_default("chanxt_eye.html"), "HTML (*.html)")
+            if not path:
+                return
+            if not path.lower().endswith(".html"):
+                path += ".html"
+        models = sorted({b.model for b in self.eye_result.bits})
+        meta = [f"Eye data: {self.edit_eye.text().strip()}", "Models: " + ", ".join(models)]
+        if self.project.path:
+            meta.append(f"Project: {self.project.path}")
+        try:
+            correlate.write_html(self.eye_result, path, meta=meta)
+        except OSError as exc:
+            self._warn("Cannot write the report", str(exc))
+            return
+        self._status(f"wrote {path}")
+        if self.check_open.isChecked():
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.abspath(path)))
+
+    def on_eye_csv(self, path: Optional[str] = None) -> None:
+        if not self._run_eye():
+            return
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Eye correlation table", self._eye_default("chanxt_eye.csv"), "CSV (*.csv)")
+            if not path:
+                return
+        try:
+            bits, stats = correlate.write_csv(self.eye_result, path)
+        except OSError as exc:
+            self._warn("Cannot write the table", str(exc))
+            return
+        self._status(f"wrote {bits} and {stats}")
+
     # ==================================================================
     # refresh
     # ==================================================================
 
     def refresh_all(self) -> None:
         self._fill_scope_combos()
+        self._fill_eye_models()
         self._fill_model_list()
         self._fill_nets_tab()
         self._fill_dir_tab()

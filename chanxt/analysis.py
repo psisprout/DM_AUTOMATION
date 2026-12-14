@@ -426,12 +426,15 @@ class Analysis:
         md = self.models.get(alias)
         return md.items.get(key) if md else None
 
-    def curve(self, alias: str, key: Key) -> np.ndarray:
-        """The item's curve in dB over the model's frequency grid."""
+    def power(self, alias: str, key: Key) -> np.ndarray:
+        """The item's linear power (``|S|^2``, ``|V/Vs|^2`` ...) over the model's frequency grid."""
         md = self.models[alias]
         it = md.items[key]
-        p = md.datasets[it.ds].power[:, it.row, list(it.cols)].astype(float).sum(axis=-1)
-        return _db(p)
+        return md.datasets[it.ds].power[:, it.row, list(it.cols)].astype(float).sum(axis=-1)
+
+    def curve(self, alias: str, key: Key) -> np.ndarray:
+        """The item's curve in dB over the model's frequency grid."""
+        return _db(self.power(alias, key))
 
     def value_at(self, alias: str, key: Key, f_hz: float) -> float:
         """The dB curve linearly interpolated at ``f_hz`` (NaN outside the data)."""

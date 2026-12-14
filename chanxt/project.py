@@ -177,6 +177,7 @@ class Project:
     presets: Dict[str, dict] = field(default_factory=dict)
     plot: Dict[str, object] = field(default_factory=dict)
     tdr: Dict[str, object] = field(default_factory=dict)  # TdrSettings.to_dict()
+    eye: Dict[str, object] = field(default_factory=dict)  # correlate.EyeSettings.to_dict()
     path: str = ""  # where it was loaded from / saved to (not serialized)
 
     def __post_init__(self) -> None:
@@ -539,6 +540,7 @@ class Project:
             "presets": copy.deepcopy(self.presets),
             "plot": copy.deepcopy(self.plot),
             "tdr": copy.deepcopy(self.tdr),
+            "eye": _eye_dict(self.eye, base, _rel),
         }
 
     @classmethod
@@ -585,6 +587,7 @@ class Project:
         p.presets = copy.deepcopy(d.get("presets", {}))
         p.plot = copy.deepcopy(d.get("plot", {}))
         p.tdr = copy.deepcopy(d.get("tdr", {}))
+        p.eye = _eye_dict(d.get("eye", {}), base, _abs)
         return p
 
     def save(self, path: str) -> None:
@@ -600,6 +603,14 @@ class Project:
         if "chanxt_project" not in d:
             raise ValueError(f"{path} is not a chanxt project file")
         return cls.from_dict(d, path)
+
+
+def _eye_dict(eye: dict, base: str, conv) -> dict:
+    """The eye-correlation settings with the eye data's path made relative / absolute."""
+    out = copy.deepcopy(eye or {})
+    if out.get("csv"):
+        out["csv"] = conv(str(out["csv"]), base)
+    return out
 
 
 def _term_dict(t: TermRule) -> dict:

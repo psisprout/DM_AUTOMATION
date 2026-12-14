@@ -250,6 +250,37 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * TDR 리포트(6번 탭 *Save HTML...*)도 같은 페이지입니다(처음 창: 전체 포트 + 포트별).
 * **값 추출**: 주파수를 여러 개 입력(`2.67, 5.33, 800MHz`)하고 *각 곡선의 Nyquist* 열을 넣을 수 있습니다.
   데이터 사이 값은 dB 곡선을 선형 보간하고, 범위 밖은 빈칸입니다. CSV는 Excel에서 바로 열립니다(UTF-8 BOM).
+* **Eye correlation** - SPICE(또는 실측) eye 데이터가 비트별로 **VTF-IL@RX, VTF-RL@TX, VTF-PSXT@RX** 중 무엇과
+  가장 잘 맞는지 봅니다. 비트 = 시나리오의 victim net 하나(IL은 IN → OUT, RL은 IN 포트, PSXT는 OUT 포트).
+  * **eye 데이터 CSV**: 한 줄에 비트 하나. 필수는 `net`과 `eye_ps`(eye width) 또는 `eye_mv`(eye height) 중 하나 이상,
+    선택은 `scenario`, `model`, `byte`, `rx`. 열 이름은 느슨하게 읽습니다
+    (`Bit`, `Eye Width (ps)`, `EW`, `EH [mV]` 등, 대소문자·공백·단위 무시). 쉼표/세미콜론/탭, UTF-8 / CP949(Excel 한글) 모두 됩니다.
+    ```
+    model,scenario,net,eye_ps,eye_mv
+    revA,WRITE,DQ0,52.3,61
+    revA,WRITE,DQ1,49.8,58
+    ```
+    * `scenario` 열이 없으면 프로젝트 시나리오가 하나여야 하고, `model` 열이 없으면 *Rows without a model*에서 고른 모델로 봅니다.
+    * net 이름은 대소문자와 side 토큰(`DQ0_DRAM`)을 무시하고 맞춥니다. 못 맞춘 줄은 이유별로 알려 줍니다.
+    * `byte` 열이 없으면 이름에서 추정합니다(DQ n → n // 8, DMI/DQS/RDQS/WCK n → n, 채널 문자 앞에: `A0`).
+  * **두 가지로 읽습니다**
+    * *at Nyquist*: 각 net 속도의 Nyquist에서 dB 값.
+    * *data-spectrum weighted*: 전체 주파수의 전력 평균을 데이터 스펙트럼으로 가중합니다(IEEE 802.3 ICN 가중치).
+      `W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸)`, `f_t = 0.2365 / t_r(20–80 %)`, `f_r = (RX bandwidth) × f_b`,
+      지표 = `10·log10(Σ W|M|²Δf / Σ W Δf)`. *driver edge*는 TX IO만(채널 없이) 잰 에지이고 10–90 %로 줘도 됩니다(가우시안 에지로 환산).
+      0이면 TX 필터를 뺍니다. 가중치의 5 % 넘게 파일 최고 주파수 밖에 있으면 경고합니다.
+    * 덤으로 `IL − PSXT`(신호 대비 크로스톡, dB)도 같이 봅니다.
+  * **결과**(시나리오 × 대상(eye_ps / eye_mv) × 읽는 방법마다)
+    * 지표별 Pearson r과 95 % 구간(Fisher z), Spearman ρ(순위), 기울기(ps/dB 또는 mV/dB).
+    * **in-byte r**: byte마다 평균 eye와 평균 지표를 뺀 뒤의 r. byte가 공유하는 것(Vref, strobe)을 빼고 봅니다.
+      byte는 모델별입니다(revA의 byte 0과 revB의 byte 0은 다른 묶음).
+    * 세 지표 동시 선형 회귀 `eye ≈ a + b·IL + c·RL + d·PSXT`: 계수(ps/dB), 표준화 β, R², adj R², **LOO R²**(leave-one-out,
+      −1 아래는 `< -1`), **VIF**(지표끼리 같이 움직이면 커짐), 지표끼리의 r. 한 비트가 회귀를 좌우하면(leverage > 0.8) 그 비트를 적어 줍니다.
+  * GUI: 5번 탭 *Eye correlation* - *Correlate*는 표로 요약하고, *Save HTML report...*는 산점도 리포트
+    (지표별 eye 산점도 + 회귀선, 워스트 비트 표시, byte/모델별 색, 비트 표 정렬),
+    *Save CSV...*는 비트 표(`<이름>.csv`)와 통계(`<이름>_stats.csv`)를 씁니다. 설정은 프로젝트에 저장됩니다.
+  * *Metrics*에서 *S-parameter*를 고르면 VTF 대신 IL / RL / PSXT(Z0 기준)로 같은 분석을 합니다. VTF로 하려면 2번 탭에서 시나리오의 VTF를 켜야 합니다.
+  * 비트 수가 적으면 r의 구간이 넓습니다(18비트에서 r = 0.5면 95 % 구간 0.04 – 0.79). 모델(rev, rank)을 합치면 표본이 늘어납니다.
 
 ---
 
@@ -349,6 +380,8 @@ python -m chanxt.cli project.json --html out.html --split metric,model   # 모�
 python -m chanxt.cli project.json --html small.html --html-selected-only    # 선택한 곡선만
 python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
+python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv \
+       --rise-ps 30 --rise-def 20-80 --rx-bw 0.75            # eye correlation (빠진 옵션은 프로젝트 설정)
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.
@@ -356,7 +389,7 @@ python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.ht
 ### 프로젝트 파일 (JSON)
 
 모델 경로(같은 폴더 아래면 상대 경로), 포트 이름과 net/side, 포트별 역할(Signal/Termination)과 부하,
-시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록, TDR 설정과 구동 포트가 모두 들어갑니다.
+시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록, TDR 설정과 구동 포트, eye correlation 설정(eye CSV 경로는 같은 폴더 아래면 상대 경로)이 모두 들어갑니다.
 설정은 포트 이름 기준이라, 이름이 같은 다른 버전 모델을 추가하면 그대로 적용됩니다.
 같은 보드의 다른 버전 파일에는 *Add .sNp*로 모델만 추가하면 같은 설정이 그대로 적용됩니다.
 
@@ -371,11 +404,12 @@ chanxt/
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
   tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
+  correlate.py    eye 데이터 vs VTF-IL/RL/PSXT: Nyquist / 데이터 스펙트럼 가중, 상관·회귀, CSV/HTML
   diagram.py      모델 구성 그림(파트, 연결, 포트별 처리) 레이아웃 + SVG
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
   workflow.py     모델 로드/매핑/연결 (CLI와 GUI 공통)
   cli.py          GUI 없는 실행
-  web/            plot_template.html (플롯 빌더), plotly.min.js (v2.35.3, MIT)
+  web/            plot_template.html (플롯 빌더), eye_template.html (eye 상관 리포트), plotly.min.js (v2.35.3, MIT)
   gui/            qtcompat.py (sparabbs와 동일), widgets.py, app.py
 tests/
   make_fixtures.py  RLC 래더 + 결합 C로 만든 LP5X 유사 채널, multi-drop 채널
@@ -383,6 +417,7 @@ tests/
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
+  test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, CLI)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사
 ```

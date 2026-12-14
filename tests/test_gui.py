@@ -19,7 +19,7 @@ from tests import make_fixtures as fx  # noqa: E402
 try:
     from chanxt.gui.qtcompat import QtCore, QtWidgets  # noqa: E402
     from chanxt.gui.app import MainWindow, PortMapDialog  # noqa: E402
-    from chanxt.gui.widgets import set_combo  # noqa: E402
+    from chanxt.gui.widgets import combo_value, set_combo  # noqa: E402
 
     QT_AVAILABLE = True
 except ImportError as exc:  # pragma: no cover - depends on the environment
@@ -213,6 +213,56 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(p.role_of_port("DQ7_SoC", "revB2"), ROLE_TERM)
         w.on_remove_model()
         self.assertNotIn("revB2", p.model_role)
+
+    def test_eye_correlation(self):
+        w = self._loaded()
+        for s in w.project.scenarios:
+            s.vtf = True
+        w.mark_stale()
+        aliases = [m.alias for m in w.project.models]
+        eye = os.path.join(self.tmp.name, "eye.csv")
+        with open(eye, "w", encoding="utf-8") as fh:
+            fh.write("Model,Scenario,Bit,Eye Width (ps),EH (mV)\n")
+            for i, a in enumerate(aliases):
+                for s in ("WRITE", "READ"):
+                    for k, n in enumerate(["DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7",
+                                           "DMI0"]):
+                        fh.write(f"{a},{s},{n},{50 + 3 * i + 0.5 * k},{70 - k}\n")
+        w.tabs.setCurrentIndex(4)
+        w.edit_eye.setText(eye)
+        w.spin_eye_rise.setValue(30)
+        set_combo(w.combo_eye_rise, "10-90")
+        w.spin_eye_rx.setValue(0.6)
+        w.check_open.setChecked(False)
+        w.on_eye_correlate()
+        self.assertEqual(self.warnings, [])
+        self.assertEqual(len(w.eye_result.bits), 36)
+        self.assertIn("36 bit(s) matched of 36 row(s)", w.lbl_eye.text())
+        # 2 scenarios x 2 targets x (4 metrics + the 3-metric fit)
+        self.assertEqual(w.table_eye.rowCount(), 2 * 2 * 5)
+        self.assertEqual(w.table_eye.item(0, 2).text(), "VTF-IL@RX")
+        csv_path = os.path.join(self.tmp.name, "eye_out.csv")
+        w.on_eye_csv(csv_path)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "eye_out_stats.csv")))
+        html = os.path.join(self.tmp.name, "eye.html")
+        w.on_eye_html(html)
+        with open(html, encoding="utf-8") as fh:
+            self.assertIn("Eye against each metric", fh.read())
+        # the settings are saved with the project and come back
+        proj = os.path.join(self.tmp.name, "p.json")
+        w._save(proj)
+        w2 = MainWindow()
+        w2._warn = lambda t, m: self.warnings.append((t, m))
+        self.addCleanup(w2.deleteLater)
+        w2.open_project(proj)
+        self.assertEqual(w2.edit_eye.text(), eye)
+        self.assertEqual(combo_value(w2.combo_eye_rise), "10-90")
+        self.assertAlmostEqual(w2.spin_eye_rx.value(), 0.6)
+        self.assertAlmostEqual(w2.spin_eye_rise.value(), 30.0)
+        # a bad file is reported, not raised
+        w2.edit_eye.setText(os.path.join(self.tmp.name, "missing.csv"))
+        w2.on_eye_correlate()
+        self.assertEqual(self.warnings[-1][0], "Eye data")
 
     def test_vtf_in_a_scenario(self):
         w = self._loaded()
