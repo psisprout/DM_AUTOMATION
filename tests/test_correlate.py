@@ -283,6 +283,29 @@ class Flow(unittest.TestCase):
         res = C.correlate(self.a, [C.EyeRow(2, "DQ5", "WRITE", "", values={"eye_ps": 50})], st)
         self.assertEqual(res.bits[0].model, "revB")
 
+    def test_several_models_together(self):
+        # a SPICE file names the models its own way: "lp5_revA_x16", "B" ...
+        self.assertEqual(C.match_model("lp5_revA_x16", ["revA", "revB"]), ("revA", []))
+        self.assertEqual(C.match_model("REV-B", ["lp5_revA", "lp5_revB"]), ("lp5_revB", []))
+        self.assertEqual(C.match_model("rev", ["revA", "revB"]), (None, ["revA", "revB"]))
+        self.assertEqual(C.match_model("revC", ["revA", "revB"]), (None, []))
+        rows = [C.EyeRow(r.line, r.net, r.scenario, f"lp5_{r.model}_x16", values=r.values)
+                for r in self.rows(lambda b: 50 + b.nyq["IL"])]
+        rows.append(C.EyeRow(99, "DQ3", "WRITE", "rev", values={"eye_ps": 50}))
+        rows.append(C.EyeRow(100, "DQ3", "WRITE", "revC", values={"eye_ps": 50}))
+        res = C.correlate(self.a, rows, self.st)
+        self.assertEqual(C.bits_per_model(res), [("revA", 18), ("revB", 18)])
+        self.assertEqual(C.matched_line(res, len(rows)),
+                         "36 bit(s) matched of 38 row(s) - 2 models analysed together: "
+                         "revA 18, revB 18.")
+        text = "\n".join(res.messages)
+        self.assertIn("fits several models (revA, revB)", text)
+        self.assertIn("not analysed (analysed: revA, revB)", text)
+        # one correlation over both models' bits
+        self.assertEqual(res.stat("WRITE", "eye_ps", "nyq", "IL").n, 18)
+        res = C.correlate(self.a, self.rows(lambda b: 50, models=("revA",)), self.st)
+        self.assertEqual(C.matched_line(res, 18), "18 bit(s) matched of 18 row(s) - model revA.")
+
     def test_vtf_off_and_coverage_notes(self):
         p, nets, a = fixture_project(vtf=False)
         res = C.correlate(a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],

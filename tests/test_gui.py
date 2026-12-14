@@ -237,7 +237,9 @@ class GuiTests(unittest.TestCase):
         w.on_eye_correlate()
         self.assertEqual(self.warnings, [])
         self.assertEqual(len(w.eye_result.bits), 36)
-        self.assertIn("36 bit(s) matched of 36 row(s)", w.lbl_eye.text())
+        self.assertIn("36 bit(s) matched of 36 row(s) - 2 models analysed together",
+                      w.lbl_eye.text())
+        self.assertEqual(w.combo_eye_model.itemText(0), "(none: use the model column)")
         # 2 scenarios x 2 targets x (4 metrics + the 3-metric fit)
         self.assertEqual(w.table_eye.rowCount(), 2 * 2 * 5)
         self.assertEqual(w.table_eye.item(0, 2).text(), "VTF-IL@RX")

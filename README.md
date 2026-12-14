@@ -260,7 +260,12 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     revA,WRITE,DQ0,52.3,61
     revA,WRITE,DQ1,49.8,58
     ```
-    * `scenario` 열이 없으면 프로젝트 시나리오가 하나여야 하고, `model` 열이 없으면 *Rows without a model*에서 고른 모델로 봅니다.
+    * **여러 모델을 한 번에** 봅니다: `model` 열이 줄마다 모델을 정하고, 모든 모델의 비트가 한 상관 분석에 들어갑니다
+      (HTML 리포트에서 모델별 색, in-byte r은 모델을 따로 묶음). 모델 이름은 별칭의 일부여도 됩니다
+      (`revA` → `lp5_revA`, `lp5_revA_x16` → `lp5_revA`; 둘 이상에 맞으면 그 줄은 건너뛰고 알려 줍니다).
+    * `model` 열이 없는 줄은 *Rows with no model column*에서 고른 모델로 봅니다. 분석 모델이 하나면 자동(`(auto: …)`)이고,
+      여럿이면 모델 열을 넣거나 여기서 하나를 골라야 합니다.
+    * `scenario` 열이 없으면 프로젝트 시나리오가 하나여야 합니다.
     * net 이름은 대소문자와 side 토큰(`DQ0_DRAM`)을 무시하고 맞춥니다. 못 맞춘 줄은 이유별로 알려 줍니다.
     * `byte` 열이 없으면 이름에서 추정합니다(DQ n → n // 8, DMI/DQS/RDQS/WCK n → n, 채널 문자 앞에: `A0`).
   * **두 가지로 읽습니다**

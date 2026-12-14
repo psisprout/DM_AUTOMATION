@@ -135,6 +135,7 @@ def _eye(args, project: Project, analysis) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     res = correlate.correlate(analysis, rows, st)
+    print(correlate.matched_line(res, len(rows)))
     for line in res.messages:
         print(f"note: {line}")
     for line in correlate.summary_lines(res):

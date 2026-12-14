@@ -100,7 +100,7 @@ def metric_keys(basis: str, scen: str, net: str, tx: str, rx: str) -> Dict[str, 
 @dataclass
 class EyeSettings:
     csv: str = ""  # the eye data
-    model: str = ""  # model of rows that name none ("" = the only analysed model)
+    model: str = ""  # model of rows with no model column ("" = the analysed model, if only one)
     basis: str = "vtf"
     rise_ps: float = 0.0  # driver edge; 0 = no transmitter filter in the weighting
     rise_def: str = "20-80"  # what rise_ps measures: "20-80" or "10-90" %
@@ -571,6 +571,42 @@ def _match(name: str, options: Sequence[str]) -> Optional[str]:
     return nn.get(_norm(name))
 
 
+def match_model(name: str, models: Sequence[str]) -> Tuple[Optional[str], List[str]]:
+    """The model a row names: exact, then case / punctuation blind, then the one model whose
+    name holds the row's name or is held in it ("revA" -> "lp5_revA").  Returns (model, [])
+    or (None, the models it could be)."""
+    hit = _match(name, models)
+    if hit:
+        return hit, []
+    key = _norm(name)
+    if not key:
+        return None, []
+    near = [m for m in models if _norm(m) and (key in _norm(m) or _norm(m) in key)]
+    if len(near) == 1:
+        return near[0], []
+    return None, near
+
+
+def bits_per_model(res: "EyeResult") -> List[Tuple[str, int]]:
+    """(model, matched bits) in the order the models first appear."""
+    count: Dict[str, int] = {}
+    for b in res.bits:
+        count[b.model] = count.get(b.model, 0) + 1
+    return list(count.items())
+
+
+def matched_line(res: "EyeResult", n_rows: int) -> str:
+    """"36 bit(s) matched of 36 row(s) - 2 models analysed together: revA 18, revB 18." """
+    line = f"{len(res.bits)} bit(s) matched of {n_rows} row(s)"
+    per = bits_per_model(res)
+    if len(per) > 1:
+        line += (f" - {len(per)} models analysed together: "
+                 + ", ".join(f"{m} {n}" for m, n in per))
+    elif per:
+        line += f" - model {per[0][0]}"
+    return line + "."
+
+
 def _match_net(name: str, nets: Sequence[str], sides: Sequence[str]) -> Optional[str]:
     hit = _match(name, nets)
     if hit:
@@ -623,14 +659,20 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
             continue
         # model
         if row.model:
-            alias = _match(row.model, models)
+            alias, near = match_model(row.model, models)
             if alias is None:
-                miss("model not analysed", f"{where} ({row.model})")
+                if near:
+                    miss(f"model name fits several models ({', '.join(near)})",
+                         f"{where} ({row.model})")
+                else:
+                    miss(f"model not analysed (analysed: {', '.join(models)})",
+                         f"{where} ({row.model})")
                 continue
         elif default_model:
             alias = default_model
         else:
-            miss("no model column: pick the model for these rows", where)
+            miss(f"no model column and {len(models)} models are analysed: add a model column "
+                 f"or pick the model for rows without one", where)
             continue
         md = analysis.models[alias]
         roles = md.roles.get(scen, {})

@@ -2360,9 +2360,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.combo_eye_basis.setToolTip("VTF: the scenario's driver / receiver terminations (turn VTF "
                                         "on in tab 2).  S-parameter: the plain IL / RL / PSXT.")
         g.addWidget(self.combo_eye_basis, 1, 1)
-        g.addWidget(QtWidgets.QLabel("Rows without a model"), 1, 2)
+        lbl = QtWidgets.QLabel("Rows with no model column")
+        g.addWidget(lbl, 1, 2)
         self.combo_eye_model = QtWidgets.QComboBox()
         self.combo_eye_model.setMinimumWidth(160)
+        tip = ("Several models are analysed together: the CSV's model column gives each row's "
+               "model\n(the name may be part of the alias: revA -> lp5_revA), and all bits go into "
+               "one correlation\n(colour by model in the HTML report; in-byte r keeps the models "
+               "apart).\nThis choice is only for rows that name no model.")
+        lbl.setToolTip(tip)
+        self.combo_eye_model.setToolTip(tip)
         g.addWidget(self.combo_eye_model, 1, 3)
         g.addWidget(QtWidgets.QLabel("Mark worst"), 1, 4)
         self.spin_eye_worst = QtWidgets.QSpinBox()
@@ -2428,10 +2435,10 @@ class MainWindow(QtWidgets.QMainWindow):
         keep = want if want is not None else (cb.currentData() or "")
         cb.blockSignals(True)
         cb.clear()
-        cb.addItem("(the only model)", "")
-        for m in self.project.models:
-            if m.analyse:
-                cb.addItem(m.alias, m.alias)
+        aliases = [m.alias for m in self.project.models if m.analyse]
+        cb.addItem(f"(auto: {aliases[0]})" if len(aliases) == 1 else "(none: use the model column)", "")
+        for alias in aliases:
+            cb.addItem(alias, alias)
         idx = cb.findData(keep)
         cb.setCurrentIndex(idx if idx >= 0 else 0)
         cb.blockSignals(False)
@@ -2493,7 +2500,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.project.eye = st.to_dict()
         self.eye_result = res
         self._fill_eye_table(res)
-        lines = [f"{len(res.bits)} bit(s) matched of {len(rows)} row(s)."]
+        lines = [correlate.matched_line(res, len(rows))]
         for scen in res.scenarios():
             for target in res.targets():
                 best = res.best(scen, target)
