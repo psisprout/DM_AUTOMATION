@@ -78,9 +78,19 @@
                  border-radius: 4px; }
   details { margin-top: 4px; }
   summary { cursor: pointer; color: var(--muted); }
-  .cx-traces { max-height: 220px; overflow-y: auto; }
-  .cx-tr { display: flex; gap: 6px; align-items: center; padding: 1px 0; }
-  .cx-tr .cx-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cx-traces { max-height: 320px; overflow-y: auto; resize: vertical; }
+  .cx-tr { display: flex; gap: 6px; align-items: center; padding: 1px 2px; border-radius: 3px; }
+  .cx-tr .cx-nm { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: none; }
+  .cx-nm .cx-cm { color: var(--muted); font-size: 11px; }
+  .cx-sbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 24px; padding: 2px 0; font-size: 12px; }
+  .cx-sbar.cx-none > :not(.cx-n) { display: none; }
+  .cx-sbar .cx-n { color: var(--muted); }
+  .cx-sbar:not(.cx-none) .cx-n { color: var(--accent); font-weight: 600; }
+  .cx-sbar select, .cx-sbar button { font-size: 12px; padding: 0 6px; }
+  .cx-sbar input[type=color] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--line); background: none; }
+  .cx-sbar .cx-pal { display: inline-flex; gap: 2px; }
+  .cx-sbar .cx-sw2 { width: 16px; height: 16px; padding: 0; border: 1px solid var(--line); border-radius: 3px; }
+  .cx-sbar .cx-sw2:hover { outline: 2px solid var(--accent); }
   .cx-tr.cx-hid .cx-nm { opacity: .45; text-decoration: line-through; }
   .cx-tr.cx-on { background: var(--accent-soft); }
   .cx-tr .cx-nm { cursor: pointer; }
@@ -131,7 +141,7 @@
   .cx-ctab th input { width: 74px; font-size: 12px; padding: 0 3px; }
   .cx-ctab .cx-sw { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
   /* clean view (for screenshots): the page title and the plots only */
-  body.cx-clean .bar, body.cx-clean aside, body.cx-clean .tabs, body.cx-clean .meta, body.cx-clean .cx-head,
+  body.cx-clean .bar, body.cx-clean aside, body.cx-clean .tabs, body.cx-clean .meta, body.cx-clean .cx-head, body.cx-clean .cx-sbar,
   body.cx-clean details.cx-tl, body.cx-clean .card.cx-nocur details.cx-cur, body.cx-clean .card.cx-blank, body.cx-clean .modebar-container { display: none !important; }
   body.cx-clean .wrap { grid-template-columns: minmax(0, 1fr); }
   /* the cursor table stays in the clean view, as plain text */
@@ -144,7 +154,7 @@
   body.cx-clean #cx-exit { display: block; }
   body.cx-clean #cx-exit:hover, body.cx-clean #cx-exit.cx-flash { opacity: 1; }
   @media print {
-    .bar, aside, .cx-head, details.cx-tl, .card.cx-nocur details.cx-cur, .cx-cur > summary, .cx-cbar,
+    .bar, aside, .cx-head, .cx-sbar, details.cx-tl, .card.cx-nocur details.cx-cur, .cx-cur > summary, .cx-cbar,
     .cx-cv, .cx-cdel, .card.cx-blank, .modebar-container, #cx-exit { display: none !important; }
     .wrap { grid-template-columns: minmax(0, 1fr); }
     .card { break-inside: avoid; }
@@ -253,6 +263,9 @@
                  "#7b4173", "#3182bd", "#31a354", "#843c39", "#d6616b", "#636363"];
   var DASHES = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"];
   var WIDTHS = [0.5, 1, 1.5, 2, 2.5, 3, 4];
+  // quick colours of the selection bar
+  var SWATCHES = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2",
+                  "#17becf", "#bcbd22", "#7f7f7f", "#000000"];
   var LIST_PAGE = 400;
   var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"}[c]; }); };
@@ -634,19 +647,24 @@
       '<input type="number" class="cx-ymax" placeholder="max" step="any">' +
       '<button class="cx-dup" title="Copy this plot">Copy</button><button class="cx-clr" title="Remove every curve">Clear</button>' +
       '<button class="cx-x cx-del" title="Delete this plot">×</button></div>' +
-      '<div class="cx-plot"></div><details class="cx-tl"><summary></summary>' +
-      '<div class="cx-bulk"><label title="Tick / untick every trace"><input type="checkbox" class="cx-all"> all</label>' +
-      '<span class="cx-n muted"></span>' +
-      '<input type="color" class="cx-bc" title="Colour of the ticked traces" value="#1f77b4">' +
-      '<select class="cx-bw" title="Width of the ticked traces"><option value="">width</option>' +
+      '<div class="cx-sbar cx-none"><span class="cx-n"></span>' +
+      '<span class="cx-pal">' + SWATCHES.map(function (c) {
+        return '<button class="cx-sw2" data-c="' + c + '" style="background:' + c + '" title="' + c + '"></button>'; }).join("") + "</span>" +
+      '<input type="color" class="cx-bc" title="Any colour for the selected traces" value="#1f77b4">' +
+      '<select class="cx-bw" title="Width of the selected traces"><option value="">width</option>' +
       WIDTHS.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select>" +
-      '<select class="cx-bd" title="Line style of the ticked traces"><option value="">style</option>' +
+      '<select class="cx-bd" title="Line style of the selected traces"><option value="">style</option>' +
       DASHES.map(function (x) { return "<option>" + x + "</option>"; }).join("") + "</select>" +
       '<button class="cx-bshow">Show</button><button class="cx-bhide">Hide</button>' +
       '<button class="cx-breset" title="Back to the theme colour / width / solid">Reset</button>' +
-      '<button class="cx-brm" title="Remove the ticked traces from this plot">Remove</button>' +
+      '<button class="cx-brm" title="Remove the selected traces from this plot">Remove</button>' +
       '<span class="cx-move"><select class="cx-bcopy" title="Copy the ticked traces (with their styles) to another plot"><option value="">copy to…</option></select>' +
-      '<select class="cx-bmove" title="Move the ticked traces (with their styles) to another plot"><option value="">move to…</option></select></span></div>' +
+      '<select class="cx-bmove" title="Move the ticked traces (with their styles) to another plot"><option value="">move to…</option></select></span>' +
+      '<button class="cx-ball" title="Select every trace of this plot">All</button>' +
+      '<button class="cx-bnone" title="Clear the selection (Esc)">✕</button></div>' +
+      '<div class="cx-plot"></div><details class="cx-tl"><summary></summary>' +
+      '<div class="cx-bulk"><label title="Select / clear every trace"><input type="checkbox" class="cx-all"> all</label>' +
+      '<span class="muted" style="font-size:11px">click a name: select it · Ctrl/⌘: add or drop · Shift: a run</span></div>' +
       '<div class="cx-traces"></div></details>' +
       '<details class="cx-cur"><summary></summary><div class="cx-cbar">' +
       '<input type="number" class="cx-cx" placeholder="x" step="any" title="X of a new cursor">' +
@@ -719,7 +737,7 @@
     });
     // bulk changes to the ticked traces
     function nothing() {
-      var n = q(".cx-n"); n.textContent = "tick traces first ←"; n.style.color = "#d62728";
+      var n = q(".cx-n"); n.textContent = "select traces first: click a curve or its name"; n.style.color = "#d62728";
       setTimeout(function () { n.style.color = ""; }, 1500);
     }
     function bulk(fn) {
@@ -732,6 +750,11 @@
       if (e.target.checked) p.items.forEach(function (t) { picked[p.id][t.id] = 1; });
       render(p); });
     q(".cx-bc").addEventListener("input", function (e) { bulk(function (t) { t.color = e.target.value; }); });
+    q(".cx-pal").addEventListener("click", function (e) {
+      var c = e.target.dataset && e.target.dataset.c; if (c) bulk(function (t) { t.color = c; }); });
+    q(".cx-ball").addEventListener("click", function () {
+      picked[p.id] = {}; p.items.forEach(function (t) { picked[p.id][t.id] = 1; }); render(p); });
+    q(".cx-bnone").addEventListener("click", function () { picked[p.id] = {}; render(p); });
     q(".cx-bw").addEventListener("change", function (e) {
       var v = +e.target.value; e.target.value = ""; if (v) bulk(function (t) { t.width = v; }); });
     q(".cx-bd").addEventListener("change", function (e) {
@@ -744,7 +767,7 @@
       var s = sel(p), n = selected(p).length;
       if (!n) { nothing(); return; }
       p.items = p.items.filter(function (t) { return !s[t.id]; }); picked[p.id] = {}; changed(p); });
-    var tl = q(".cx-traces"), lastTick = -1;
+    var tl = q(".cx-traces");
     tl.addEventListener("input", function (ev) {
       var row = ev.target.closest(".cx-tr"); if (!row) return;
       if (ev.target.classList.contains("cx-sel")) return;
@@ -757,13 +780,8 @@
     tl.addEventListener("click", function (ev) {
       var row = ev.target.closest(".cx-tr"); if (!row) return;
       var i = +row.dataset.i, t = p.items[i];
-      if (ev.target.classList.contains("cx-sel") || ev.target.classList.contains("cx-nm")) {
-        var s = sel(p), on = !s[t.id];
-        if (ev.shiftKey && lastTick >= 0) {
-          for (var k = Math.min(lastTick, i); k <= Math.max(lastTick, i); k++) s[p.items[k].id] = 1;
-        } else if (on) s[t.id] = 1; else delete s[t.id];
-        lastTick = i; render(p, false); return;
-      }
+      if (ev.target.classList.contains("cx-sel")) { choose(p, i, { ctrlKey: true, shiftKey: ev.shiftKey }); return; }
+      if (ev.target.closest(".cx-nm")) { choose(p, i, ev); return; }
       if (ev.target.classList.contains("cx-rm")) { p.items.splice(+row.dataset.i, 1); changed(p); }
       else if (ev.target.classList.contains("cx-eye")) { t.hidden = !t.hidden; render(p); save(); }
       else if (ev.target.classList.contains("cx-rs")) { delete t.color; delete t.width; delete t.dash; render(p); save(); }
@@ -788,17 +806,57 @@
     q(".cx-cur").open = p.cursors.length > 0;
     return card;
   }
+  // pick traces the way a file list does: a click selects one, Ctrl/⌘ adds or drops one,
+  // Shift selects the run from the last click (Ctrl+Shift adds it)
+  var lastPick = {};
+  function choose(p, i, ev) {
+    var t = p.items[i]; if (!t) return;
+    var s = sel(p), add = ev.ctrlKey || ev.metaKey;
+    if (ev.shiftKey && lastPick[p.id] !== undefined && p.items[lastPick[p.id]]) {
+      if (!add) { picked[p.id] = {}; s = sel(p); }
+      var a = lastPick[p.id];
+      for (var k = Math.min(a, i); k <= Math.max(a, i); k++) s[p.items[k].id] = 1;
+    } else if (add) {
+      if (s[t.id]) delete s[t.id]; else s[t.id] = 1;
+      lastPick[p.id] = i;
+    } else {
+      var only = s[t.id] && Object.keys(s).length === 1;
+      picked[p.id] = {}; if (!only) picked[p.id][t.id] = 1;
+      lastPick[p.id] = i;
+    }
+    render(p);
+  }
+  // the part of each name the plot's traces do not share (whole words), the rest greyed
+  function nameParts(p) {
+    var ws = p.items.map(function (t) { return traceName(BYID[t.id]).split(" "); });
+    if (ws.length < 2) return ws.map(function (w) { return ["", w.join(" "), ""]; });
+    var pre = 0, suf = 0, n = Math.min.apply(null, ws.map(function (w) { return w.length; }));
+    while (pre < n && ws.every(function (w) { return w[pre] === ws[0][pre]; })) pre++;
+    while (suf < n - pre && ws.every(function (w) { return w[w.length - 1 - suf] === ws[0][ws[0].length - 1 - suf]; })) suf++;
+    return ws.map(function (w) {
+      return [w.slice(0, pre).join(" "), w.slice(pre, w.length - suf).join(" "), w.slice(w.length - suf).join(" ")]; });
+  }
+  // what the legend's names share, as its title: "WRITE VTF-XT@DRAM | DQ3 ← … (FEXT)"
+  function legendTitle(parts) {
+    if (parts.length < 2) return "";
+    var a = parts[0][0], b = parts[0][2];
+    return a || b ? esc((a ? a + " " : "") + "…" + (b ? " " + b : "")) : "";
+  }
   function traceRows(p) {
+    var parts = nameParts(p);
     var s = sel(p);
     return p.items.map(function (t, i) {
       var si = BYID[t.id], st = style(t, i);
       var w = WIDTHS.map(function (x) { return "<option" + (x === st.width ? " selected" : "") + ">" + x + "</option>"; }).join("");
       var d = DASHES.map(function (x) { return "<option" + (x === st.dash ? " selected" : "") + ">" + x + "</option>"; }).join("");
       return '<div class="cx-tr' + (t.hidden ? " cx-hid" : "") + (s[t.id] ? " cx-on" : "") + '" data-i="' + i + '">' +
-        '<input type="checkbox" class="cx-sel" title="Tick for a bulk change (Shift-click: a run)"' + (s[t.id] ? " checked" : "") + ">" +
+        '<input type="checkbox" class="cx-sel" title="Select (Shift: a run)"' + (s[t.id] ? " checked" : "") + ">" +
         '<input type="color" value="' + st.color + '" title="Colour">' +
+        '<span class="cx-nm" title="' + esc(traceName(si)) + '">' +
+        (parts[i][0] ? '<span class="cx-cm">' + esc(parts[i][0]) + "</span> " : "") +
+        "<b>" + esc(parts[i][1] || traceName(si)) + "</b>" +
+        (parts[i][2] ? ' <span class="cx-cm">' + esc(parts[i][2]) + "</span>" : "") + "</span>" +
         '<select class="cx-w" title="Width">' + w + '</select><select class="cx-d" title="Line style">' + d + "</select>" +
-        '<span class="cx-nm" title="' + esc(traceName(si)) + '">' + esc(traceName(si)) + "</span>" +
         '<button class="cx-x cx-eye" title="Show / hide">' + (t.hidden ? "◌" : "●") + "</button>" +
         '<button class="cx-x cx-rs" title="Back to the theme colour / width / style">↺</button>' +
         '<button class="cx-x cx-rm" title="Remove from this plot">×</button></div>';
@@ -855,6 +913,12 @@
   // plot that is already selected); Ctrl/⌘ adds or drops it; Shift selects the run
   function pick(id, ev) {
     var order = sheetPanes().map(function (p) { return p.id; });
+    var plotEl = ev.target.closest && ev.target.closest(".cx-plot");
+    if ((ev.ctrlKey || ev.metaKey || ev.shiftKey) && plotEl &&
+        (plotEl._onCurve || ev.target.closest(".legend"))) {
+      if (targets.indexOf(id) < 0) setTargets([id]);
+      return;
+    }
     if (ev.ctrlKey || ev.metaKey) {
       var at = targets.indexOf(id), next = targets.slice();
       if (at >= 0) next.splice(at, 1); else next.push(id);
@@ -863,7 +927,7 @@
       var a = order.indexOf(anchor), b = order.indexOf(id);
       var keepAnchor = anchor;
       setTargets(order.slice(Math.min(a, b), Math.max(a, b) + 1)); anchor = keepAnchor;
-    } else if (!(targets.indexOf(id) >= 0 && ev.target.closest("input, select, button, label, summary, .cx-traces"))) {
+    } else if (!(targets.indexOf(id) >= 0 && ev.target.closest("input, select, button, label, summary, .cx-traces, .cx-sbar"))) {
       if (targets.length !== 1 || targets[0] !== id) setTargets([id]);
     }
   }
@@ -889,10 +953,12 @@
   function render(p, keepRows) {
     var card = cards[p.id]; if (!card) return;
     var q = function (s) { return card.querySelector(s); };
-    q("summary").textContent = "Traces (" + p.items.length + ") - colour, width, style, show / hide";
+    q("summary").textContent = "Traces (" + p.items.length + ") - list, colour, width, style, show / hide";
     if (!keepRows) q(".cx-traces").innerHTML = traceRows(p);
     var nsel = selected(p).length;
-    q(".cx-n").textContent = nsel ? nsel + " ticked:" : "tick traces, then:";
+    q(".cx-n").textContent = nsel ? nsel + " selected:" :
+      (p.items.length ? "Click a curve or its legend entry to select it (Ctrl/⌘: more, Shift: a run), then colour / width / style here" : "");
+    q(".cx-sbar").classList.toggle("cx-none", !nsel);
     q(".cx-all").checked = nsel > 0 && nsel === p.items.length;
     q(".cx-all").indeterminate = nsel > 0 && nsel < p.items.length;
     var cv = cursorValues(p);
@@ -909,11 +975,13 @@
       return;
     }
     if (!el.dataset.drawn) el.innerHTML = "";
-    var marks = {}, traces = [];
+    var marks = {}, traces = [], chosen = sel(p), parts = nameParts(p);
+    var dim = nsel > 0 && !printing && !document.body.classList.contains("cx-clean");
     p.items.forEach(function (t, i) {
       var si = BYID[t.id], s = D.series[si], st = style(t, i);
       if (!t.hidden && D.keys[s[0]].n) marks[D.keys[s[0]].n] = 1;
-      traces.push({ x: xs(s[2]), y: ys(si), type: "scatter", mode: "lines", name: traceName(si),
+      traces.push({ x: xs(s[2]), y: ys(si), type: "scatter", mode: "lines", name: parts[i][1] || traceName(si),
+        opacity: dim && !chosen[t.id] ? 0.22 : 1,
         visible: t.hidden ? "legendonly" : true, line: { color: st.color, width: st.width, dash: st.dash },
         hovertemplate: "%{x:.4g}, %{y:.2f}<extra>" + esc(traceName(si)) + "</extra>" });
     });
@@ -972,7 +1040,9 @@
       paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: ink, size: 11 },
       xaxis: xa, yaxis: y,
       showlegend: S.legend === "on" || (S.legend === "auto" && traces.length <= 12),
-      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)" }, shapes: shapes, annotations: annotations,
+      legend: { font: { size: 10 }, bgcolor: "rgba(0,0,0,0)",
+                title: { text: legendTitle(parts), font: { size: 10, color: css("--muted") } } },
+      shapes: shapes, annotations: annotations,
       // a zoom survives redraws, but new axis settings take effect
       uirevision: [p.id, p.xmin, p.xmax, p.xlog, p.ymin, p.ymax].join("|") };
     if (p.cursors.length) layout.margin.t += 10;
@@ -1009,8 +1079,23 @@
         if (moved) { render(p, true); save(); }
       });
       el.on("plotly_click", function (ev) {
-        if (!cards[p.id] || !cards[p.id].querySelector(".cx-cclick").checked || !ev.points.length) return;
-        addCursor(p, +ev.points[0].x);
+        if (!cards[p.id] || !ev.points.length) return;
+        if (cards[p.id].querySelector(".cx-cclick").checked) { addCursor(p, +ev.points[0].x); return; }
+        var c = ev.points[0].curveNumber;
+        if (c < p.items.length) choose(p, c, ev.event || {});
+      });
+      // a curve under the pointer: Ctrl/Shift there pick curves, not plots
+      el.on("plotly_hover", function () { el._onCurve = true; });
+      el.on("plotly_unhover", function () { el._onCurve = false; });
+      // legend: a click selects (Ctrl/⌘, Shift as on the curves), a double click shows / hides
+      el.on("plotly_legendclick", function (ev) {
+        if (ev.curveNumber < p.items.length) choose(p, ev.curveNumber, ev.event || {});
+        return false;
+      });
+      el.on("plotly_legenddoubleclick", function (ev) {
+        var t = p.items[ev.curveNumber];
+        if (t) { t.hidden = !t.hidden; render(p); save(); }
+        return false;
       });
     }
   }
@@ -1407,6 +1492,7 @@
       var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
     document.body.classList.toggle("cx-clean", on);
     openCursorTables(on);
+    redrawPicked();  // the clean view shows every curve at full strength
     var x = document.getElementById("cx-exit");
     if (on) { x.classList.add("cx-flash"); setTimeout(function () { x.classList.remove("cx-flash"); }, 1500); }
     setTimeout(function () {
@@ -1419,13 +1505,20 @@
   document.addEventListener("keydown", function (e) {
     var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA");
     if (e.key === "Escape" && document.body.classList.contains("cx-clean")) setClean(false);
+    else if (e.key === "Escape" && !typing) {
+      S.panes.forEach(function (p) { if (selected(p).length) { picked[p.id] = {}; render(p); } });
+    }
     else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "c" || e.key === "C")) setClean();
   });
+  var printing = false;
+  function redrawPicked() { S.panes.forEach(function (p) { if (selected(p).length) render(p, true); }); }
   window.addEventListener("beforeprint", function () {
+    printing = true; redrawPicked();
     S.panes.forEach(function (p) { var c = cards[p.id]; if (c) c.classList.toggle("cx-blank", !p.items.length); });
     if (!document.body.classList.contains("cx-clean")) openCursorTables(true);
   });
   window.addEventListener("afterprint", function () {
+    printing = false; redrawPicked();
     if (!document.body.classList.contains("cx-clean")) openCursorTables(false);
   });
   document.getElementById("cols").addEventListener("change", function (e) { S.cols = +e.target.value; applyView(); setTimeout(redrawAll, 50); save(); });
