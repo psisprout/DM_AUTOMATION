@@ -2338,7 +2338,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_eye_box(self) -> QtWidgets.QGroupBox:
         d = correlate.EyeSettings()
         box = QtWidgets.QGroupBox("Eye correlation - eye data (SPICE / measured) against loss, "
-                                  "reflection and crosstalk (at Nyquist, weighted, pulse response)")
+                                  "reflection and crosstalk (IL / RL / PSXT, at Nyquist and weighted)")
         g = QtWidgets.QGridLayout(box)
         g.addWidget(QtWidgets.QLabel("Eye data (CSV)"), 0, 0)
         self.edit_eye = QtWidgets.QLineEdit()
@@ -2404,8 +2404,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                     data=list(correlate.RISE_DEFS))
         self.combo_eye_rise.setToolTip(
             "What the edge time measures: 20-80 % or 10-90 % (converted as a Gaussian edge), or "
-            "0-100 % of a linear ramp\n(20-80 % = 0.6 x the full ramp).  The pulse reading uses a "
-            "linear-ramp edge with the same 20-80 % time.")
+            "0-100 % of a linear ramp\n(20-80 % = 0.6 x the full ramp).")
         row.addWidget(self.combo_eye_rise)
         row.addWidget(QtWidgets.QLabel("   RX bandwidth f_r ="))
         self.spin_eye_rx = QtWidgets.QDoubleSpinBox()
@@ -2425,28 +2424,47 @@ class MainWindow(QtWidgets.QMainWindow):
                            "f_t = 0.2365 / t_r(20-80 %)   (IEEE 802.3 ICN weighting)"), 1)
         g.addLayout(row, 2, 1, 1, 6)
 
+        g.addWidget(QtWidgets.QLabel("Victims"), 3, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.edit_eye_victims = QtWidgets.QLineEdit(d.victims)
+        self.edit_eye_victims.setPlaceholderText("all  (e.g. DQ*, DM*   or   re:^(DQ|DMI))")
+        self.edit_eye_victims.setToolTip(
+            "Which nets are looked at as victims (globs separated by commas or spaces, or re:regex).\n"
+            "The aggressors are always every other net the scenario drives (tab 2: nets with an IN "
+            "port),\nso CA / CS / CK / WCK driven in the scenario still add their crosstalk to a DQ "
+            "victim's PSXT.")
+        row.addWidget(self.edit_eye_victims, 1)
+        row.addWidget(hint("   aggressors: every other net the scenario drives, whatever the filter"))
+        g.addLayout(row, 3, 1, 1, 6)
+
         row = QtWidgets.QHBoxLayout()
         self.btn_eye = QtWidgets.QPushButton("Correlate")
         self.btn_eye_html = QtWidgets.QPushButton("Save HTML report...")
         self.btn_eye_csv = QtWidgets.QPushButton("Save CSV...")
-        for b in (self.btn_eye, self.btn_eye_html, self.btn_eye_csv):
+        self.btn_eye_values = QtWidgets.QPushButton("Save values CSV (no eye data)...")
+        self.btn_eye_values.setToolTip(
+            "IL / RL / PSXT at Nyquist and weighted (ICN), and every aggressor's part, for every "
+            "victim the filter keeps\nin every analysed model and scenario - no eye data needed.  "
+            "Writes <name>.csv and <name>_xt.csv.")
+        for b in (self.btn_eye, self.btn_eye_html, self.btn_eye_csv, self.btn_eye_values):
             row.addWidget(b)
         self.lbl_eye = hint("")
         self.lbl_eye.setWordWrap(True)
         row.addWidget(self.lbl_eye, 1)
-        g.addLayout(row, 3, 0, 1, 7)
+        g.addLayout(row, 4, 0, 1, 7)
 
         self.table_eye = QtWidgets.QTableWidget(0, 0)
         self.table_eye.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table_eye.verticalHeader().setVisible(False)
-        g.addWidget(self.table_eye, 4, 0, 1, 7)
-        g.setRowStretch(4, 1)
+        g.addWidget(self.table_eye, 5, 0, 1, 7)
+        g.setRowStretch(5, 1)
 
         self.eye_result: Optional[correlate.EyeResult] = None
         self.btn_eye_browse.clicked.connect(self._browse_eye)
         self.btn_eye.clicked.connect(lambda: self.on_eye_correlate())
         self.btn_eye_html.clicked.connect(lambda: self.on_eye_html())
         self.btn_eye_csv.clicked.connect(lambda: self.on_eye_csv())
+        self.btn_eye_values.clicked.connect(lambda: self.on_eye_values())
         self._fill_eye_models()
         return box
 
@@ -2497,6 +2515,7 @@ class MainWindow(QtWidgets.QMainWindow):
             rise_def=combo_value(self.combo_eye_rise),
             rx_bw=float(self.spin_eye_rx.value()),
             worst=int(self.spin_eye_worst.value()),
+            victims=self.edit_eye_victims.text().strip(),
         )
 
     def _restore_eye(self) -> None:
@@ -2513,6 +2532,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_eye_rise_unit(st.rise_unit)
         self.spin_eye_rx.setValue(st.rx_bw)
         self.spin_eye_worst.setValue(st.worst)
+        self.edit_eye_victims.setText(st.victims)
         self.eye_result = None
         self.table_eye.setRowCount(0)
         self.lbl_eye.setText("")
@@ -2582,7 +2602,7 @@ class MainWindow(QtWidgets.QMainWindow):
                               f"{win * 100:.0f} %" if math.isfinite(win) else "",
                               _f2(s.rho), _f2(s.r_byte),
                               ", ".join(f"{m} {_f2(v)}" for m, v in s.r_models.items()),
-                              f"{_f2(s.slope)} {unit}/{correlate.METRIC_UNITS[s.metric]}", note],
+                              f"{_f2(s.slope)} {unit}/dB", note],
                              c == rk.top, not s.sign_ok))
             for m in correlate.METHODS:
                 f = res.fit(scen, target, m)
@@ -2659,11 +2679,43 @@ class MainWindow(QtWidgets.QMainWindow):
             if not path:
                 return
         try:
-            bits, stats = correlate.write_csv(self.eye_result, path)
+            written = correlate.write_csv(self.eye_result, path)
         except OSError as exc:
             self._warn("Cannot write the table", str(exc))
             return
-        self._status(f"wrote {bits} and {stats}")
+        self._status("wrote " + ", ".join(written))
+
+    def on_eye_values(self, path: Optional[str] = None) -> None:
+        """Every victim's IL / RL / PSXT and aggressor parts, with no eye data."""
+        st = self._eye_settings()
+        if not self._ensure_computed():
+            return
+        if path is None:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Channel values", self._eye_default("chanxt_values.csv"), "CSV (*.csv)")
+            if not path:
+                return
+        self._busy(True)
+        try:
+            res = correlate.extract_values(self.analysis, st)
+        except Exception as exc:  # show anything unexpected instead of dying
+            self._busy(False)
+            self._warn("Values failed", f"{exc}\n\n{traceback.format_exc()}")
+            return
+        self._busy(False)
+        self.project.eye = st.to_dict()
+        if not res.bits:
+            self._warn("Channel values", "\n".join(res.messages) or "No victim.")
+            return
+        try:
+            written = correlate.write_csv(res, path)
+        except OSError as exc:
+            self._warn("Cannot write the table", str(exc))
+            return
+        line = (f"{len(res.bits)} victim(s), {sum(len(b.xt) for b in res.bits)} aggressor "
+                f"entries - wrote " + ", ".join(written))
+        self.lbl_eye.setText("\n".join([line] + res.messages))
+        self._status(line)
 
     # ==================================================================
     # refresh

@@ -1,41 +1,31 @@
 """Eye data against the channel's metrics, bit by bit.
 
 Which of loss, reflection and crosstalk does a bit's eye (simulated or
-measured) follow?  Three readings of the channel are put side by side:
+measured) follow?  Three metrics, read two ways:
 
-* ``nyq``  the frequency-domain metrics at the net's Nyquist frequency;
-* ``wtd``  the same metrics' power averaged over every frequency, weighted by
-           the spectrum of the data - the weighting IEEE 802.3 uses for
-           integrated crosstalk noise (ICN)::
+* ``IL``    VTF-IL at the receiver   (``VTF``    IN -> OUT)
+* ``RL``    VTF-RL at the driver     (``VTF_RL`` at the IN port)
+* ``PSXT``  VTF-PSXT at the receiver (every aggressor of the scenario)
+
+(the S-parameter IL / RL / PSXT with the ``s`` basis), and
+
+* ``nyq``  at the net's Nyquist frequency;
+* ``wtd``  over every frequency, weighted by the spectrum of the data - the
+           weighting IEEE 802.3 uses for integrated crosstalk noise (ICN)::
 
                W(f) = sinc^2(f / fb) / (1 + (f / ft)^4) / (1 + (f / fr)^8)
 
            fb the bit rate, ft = 0.2365 / t_r (20-80 % edge of the driver), fr
-           the receiver bandwidth; the metric is ``10 log10(sum W |M|^2 df / sum W df)``;
-* ``pr``   pulse responses (:mod:`chanxt.pulse`): what the eye reads in the time
-           domain.
+           the receiver bandwidth.  IL and RL: ``10 log10(sum W |M|^2 df / sum W df)``.
+           PSXT is the ICN itself, relative to the aggressors' amplitude: every
+           aggressor weighted by its own data spectrum (its own bit rate and
+           edge) and the victim's receiver,
+           ``10 log10(sum_a (2 / fb_a) sum W_a |XT_a|^2 df)`` - so each
+           aggressor's share of it is exact and they add up to 100 %.
 
-Frequency-domain metrics (VTF, or S-parameter with that basis):
-
-* ``IL``    VTF-IL at the receiver   (``VTF``    IN -> OUT)
-* ``RL``    VTF-RL at the driver     (``VTF_RL`` at the IN port)
-* ``RLRX``  VTF-RL at the receiver   (``VTF_RL`` at the OUT port)
-* ``PSXT``  VTF-PSXT at the receiver (``PS_VTF`` at the OUT port)
-* ``IL-PSXT`` signal over crosstalk, dB
-
-Pulse metrics, from the complex transfer functions behind the same items:
-
-* ``H0``     main cursor at the receiver, ``20 log10 h0``
-* ``REFL``   reflection ISI at the driver, ERL-like: the reflected pulse's peak
-             distortion ``sum_k |rho(t + kT)|`` at its worst phase, in dB (same
-             sign as RL: higher = more reflection)
-* ``REFLRX`` the same at the receiver
-* ``XTC``    coherent crosstalk: the peak distortion of the pulse of
-             ``sum_a H_xa`` (every aggressor driven with the same data, as in
-             the PDA patterns where the other bits toggle with or against the
-             victim), worst phase, dB
-* ``EYE``    the peak-distortion eye ``h0 - ISI - XT`` (XT at the sampling
-             phase), % of the source swing
+Every bit carries the contribution of each aggressor (at Nyquist and to the
+ICN).  The victims can be narrowed by a name filter; the aggressors are every
+other net the scenario drives, whatever the filter.
 
 Per scenario and target (eye width in ps, eye height in mV), for every
 candidate (reading x metric): Pearson r with its 95 % interval, Spearman rho,
@@ -46,8 +36,9 @@ its sign is the physical one.  Per reading a linear fit on its three metrics
 inflation).  Then a ranking: the bits are resampled (bootstrap) and each time
 the candidate with the strongest correlation in the expected direction wins;
 the share of wins, per candidate and per mechanism (loss / reflection /
-crosstalk), and the interval of the winner's lead over the runner-up give the
-verdict: *clear*, *lead*, *tie*, or *none* (nothing tracks the eye).
+crosstalk), the interval of the winner's lead over the runner-up and a check
+against chance give the verdict: *clear*, *lead*, *tie*, *none* (nothing
+tracks the eye) or *models* (only the difference between models does).
 """
 
 from __future__ import annotations
@@ -63,33 +54,20 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import pulse as _pulse
 from .analysis import Analysis, Key
+from .units import name_matcher
 
 BASES = ("vtf", "s")
 BASIS_LABELS = {"vtf": "VTF (Ron / ODT / C_io terminations)", "s": "S-parameter (Z0 reference)"}
-#: the three metrics of the frequency readings' fit
 METRICS = ("IL", "RL", "PSXT")
-FREQ_METRICS = ("IL", "RL", "RLRX", "PSXT")
-PULSE_METRICS = ("H0", "REFL", "REFLRX", "XTC")
-DERIVED = "IL-PSXT"
-PULSE_DERIVED = "EYE"
-ALL_METRICS = FREQ_METRICS + (DERIVED,)
-METHODS = ("nyq", "wtd", "pr")
-METHOD_LABELS = {"nyq": "at Nyquist", "wtd": "data-spectrum weighted", "pr": "pulse response"}
-METHOD_SHORT = {"nyq": "@Nyq", "wtd": "(wtd)", "pr": "(pulse)"}
-METHOD_METRICS = {"nyq": ALL_METRICS, "wtd": ALL_METRICS,
-                  "pr": PULSE_METRICS + (PULSE_DERIVED,)}
-FIT_TERMS = {"nyq": METRICS, "wtd": METRICS, "pr": ("H0", "REFL", "XTC")}
+METHODS = ("nyq", "wtd")
+METHOD_LABELS = {"nyq": "at Nyquist", "wtd": "data-spectrum weighted"}
+METHOD_SHORT = {"nyq": "@Nyq", "wtd": "@wtd"}
 MECHANISMS = ("loss", "reflection", "crosstalk")
-MECH_OF = {"IL": "loss", "H0": "loss", "RL": "reflection", "RLRX": "reflection",
-           "REFL": "reflection", "REFLRX": "reflection", "PSXT": "crosstalk", "XTC": "crosstalk",
-           DERIVED: "combined", PULSE_DERIVED: "combined"}
-#: the physical sign of the correlation with the eye: less loss (higher IL, h0) and less
-#: reflection / crosstalk (lower RL, ERL, PSXT, XT) open it
-EXPECT = {"IL": 1, "H0": 1, "RL": -1, "RLRX": -1, "REFL": -1, "REFLRX": -1, "PSXT": -1,
-          "XTC": -1, DERIVED: 1, PULSE_DERIVED: 1}
-METRIC_UNITS = {m: ("%" if m == PULSE_DERIVED else "dB") for m in EXPECT}
+MECH_OF = {"IL": "loss", "RL": "reflection", "PSXT": "crosstalk"}
+#: the physical sign of the correlation with the eye: less loss (higher IL) and less
+#: reflection / crosstalk (lower RL, PSXT) open it
+EXPECT = {"IL": 1, "RL": -1, "PSXT": -1}
 TARGETS = ("eye_ps", "eye_mv")
 TARGET_LABELS = {"eye_ps": "Eye width (ps)", "eye_mv": "Eye height (mV)"}
 TARGET_UNITS = {"eye_ps": "ps", "eye_mv": "mV"}
@@ -106,8 +84,6 @@ FT_FACTOR = 0.2365
 MIN_COVERAGE = 0.95
 #: a bit whose leverage in the three-metric fit is above this is named in the note
 HIGH_LEVERAGE = 0.8
-#: a pulse still this high (over DC) at the file's top frequency rings: warn
-PULSE_CUT = 0.02
 #: bootstrap resamples, and the share of wins called a clear / a lead
 N_BOOT = 1000
 BOOT_SEED = 20240611
@@ -120,31 +96,20 @@ CLEAR_WIN = 0.75
 LEAD_WIN = 0.5
 #: fewer bits than this: no ranking
 MIN_RANK_BITS = 6
-#: a metric spreading less than this across the bits (standard deviation) gives a noise r
-SMALL_SPREAD = {"dB": 0.02, "%": 0.05}
+#: a metric spreading less than this across the bits (standard deviation, dB) gives a noise r
+SMALL_SPREAD = 0.02
 _Z95 = 1.959964
 
 _KINDS = {
-    "vtf": {"IL": "VTF", "RL": "VTF_RL", "PSXT": "PS_VTF"},
-    "s": {"IL": "IL", "RL": "RL", "PSXT": "PSXT"},
+    "vtf": {"IL": "VTF", "RL": "VTF_RL", "PSXT": "PS_VTF", "XT": "XT_VTF"},
+    "s": {"IL": "IL", "RL": "RL", "PSXT": "PSXT", "XT": "XT"},
 }
 
 
 def metric_label(basis: str, metric: str) -> str:
-    """``VTF-IL@RX``, ``VTF-RL@TX``, ``VTF-h0@RX`` ... (no ``VTF-`` with the S basis)."""
+    """``VTF-IL@RX``, ``VTF-RL@TX``, ``VTF-PSXT@RX`` (no ``VTF-`` with the S basis)."""
     pre = "VTF-" if basis == "vtf" else ""
-    return {
-        "IL": f"{pre}IL@RX",
-        "RL": f"{pre}RL@TX",
-        "RLRX": f"{pre}RL@RX",
-        "PSXT": f"{pre}PSXT@RX",
-        DERIVED: f"{pre}IL - {pre}PSXT",
-        "H0": f"{pre}h0@RX",
-        "REFL": f"{pre}ERL@TX",
-        "REFLRX": f"{pre}ERL@RX",
-        "XTC": f"{pre}XTcoh@RX",
-        PULSE_DERIVED: f"{pre}PDA eye",
-    }[metric]
+    return {"IL": f"{pre}IL@RX", "RL": f"{pre}RL@TX", "PSXT": f"{pre}PSXT@RX"}[metric]
 
 
 def cand_id(method: str, metric: str) -> str:
@@ -152,7 +117,7 @@ def cand_id(method: str, metric: str) -> str:
 
 
 def cand_label(basis: str, method: str, metric: str) -> str:
-    """``VTF-IL@RX @Nyq``, ``VTF-PSXT@RX (wtd)``, ``VTF-h0@RX (pulse)``."""
+    """``VTF-IL@RX @Nyq``, ``VTF-PSXT@RX @wtd``."""
     return f"{metric_label(basis, metric)} {METHOD_SHORT[method]}"
 
 
@@ -161,7 +126,6 @@ def metric_keys(basis: str, scen: str, net: str, tx: str, rx: str) -> Dict[str, 
     return {
         "IL": Key(scen, k["IL"], rx, net, "", tx),
         "RL": Key(scen, k["RL"], tx, net),
-        "RLRX": Key(scen, k["RL"], rx, net),
         "PSXT": Key(scen, k["PSXT"], rx, net),
     }
 
@@ -182,6 +146,7 @@ class EyeSettings:
     rise_def: str = "20-80"  # what the edge measures: "20-80", "10-90" or "0-100" (linear ramp) %
     rx_bw: float = 0.75  # receiver bandwidth f_r / f_b; 0 = no receiver filter
     worst: int = 3  # bits marked as the worst in the report
+    victims: str = ""  # victim nets to keep (globs like "DQ*, DM*", or re:...); "" = all
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -223,10 +188,6 @@ class EyeSettings:
             return t * RAMP_2080
         return t
 
-    def ramp_s(self, gbps: float = 0.0) -> float:
-        """The pulse's edge: a linear ramp (0-100 %) with the driver's 20-80 % time."""
-        return self.rise_2080_s(gbps) / RAMP_2080
-
     def describe_edge(self) -> str:
         """``0.2 UI (0-100 %) of each net's own rate`` / ``17.1 ps (20-80 %)`` / ``off``."""
         if not self.has_rise():
@@ -251,19 +212,6 @@ class EyeSettings:
         else:
             ft = f"f_t = {FT_FACTOR} / {self.rise_2080_s() * 1e12:.4g} ps (20-80 %)"
         return f"W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸);  {ft};  {fr}"
-
-    def describe_pulse(self, rates: Sequence[float] = ()) -> str:
-        if not self.has_rise():
-            edge = "ideal edges"
-        elif self.rise_unit == "UI":
-            each = self._per_rate(rates, self.ramp_s)
-            edge = (f"linear-ramp edges (driver edge {self.describe_edge()})"
-                    + (f" - 0-100 %: {each}" if each else ""))
-        else:
-            edge = f"linear-ramp edges of {self.ramp_s() * 1e12:.4g} ps (0-100 %)"
-        rx = (f"4th-order Butterworth receiver at {self.rx_bw:g} f_b" if self.rx_bw > 0
-              else "no receiver filter")
-        return f"1 UI pulse, {edge}, {rx}; cursors every UI from the eye's centre"
 
 
 # ----------------------------------------------------------------------
@@ -306,6 +254,20 @@ def weight_total(fb: float, ft: float = 0.0, fr: float = 0.0, span: float = 40.0
     if fr > 0:
         filt /= 1.0 + (fend / fr) ** 8
     return body + fb / (2.0 * math.pi ** 2 * span) * filt
+
+
+def icn_power(f, p, fb: float, ft: float = 0.0, fr: float = 0.0) -> float:
+    """One aggressor's integrated crosstalk noise power over its amplitude squared:
+    ``(2 / fb) sum W |XT|^2 df`` with the aggressor's own bit rate ``fb`` and edge ``ft``
+    and the victim's receiver ``fr``.  A flat |XT| of 1 and no filters give 1."""
+    if not fb > 0:
+        return float("nan")
+    w = weight(f, fb, ft, fr)
+    return 2.0 / fb * float(np.sum(w * np.asarray(p, dtype=float) * bin_widths(f)))
+
+
+def _db10(p: float) -> float:
+    return 10.0 * math.log10(p) if math.isfinite(p) and p > 0 else float("nan")
 
 
 def weighted_db(f, p, w) -> float:
@@ -456,6 +418,19 @@ def guess_bytes(nets: Sequence[str]) -> Dict[str, str]:
 
 
 @dataclass
+class XtPart:
+    """One aggressor's crosstalk on a victim."""
+
+    aggr: str  # aggressor net
+    xtype: str  # NEXT / FEXT / XT
+    gbps: float  # the aggressor's bit rate (its data spectrum in the ICN)
+    nyq_db: float  # at the victim's Nyquist
+    icn_db: float  # its part of the ICN, dB re its amplitude
+    share_nyq: float = float("nan")  # of the power sum at Nyquist
+    share_icn: float = float("nan")  # of the ICN power
+
+
+@dataclass
 class Bit:
     model: str
     scenario: str
@@ -466,15 +441,14 @@ class Bit:
     gbps: float
     eye: Dict[str, float]
     nyq: Dict[str, float] = field(default_factory=dict)  # metric -> dB at Nyquist
-    wtd: Dict[str, float] = field(default_factory=dict)  # metric -> weighted dB
-    pr: Dict[str, float] = field(default_factory=dict)  # pulse metric -> dB (EYE: %)
-    pulse: Dict[str, float] = field(default_factory=dict)  # the pulse readings, linear
+    wtd: Dict[str, float] = field(default_factory=dict)  # metric -> weighted dB (PSXT: ICN)
+    xt: List[XtPart] = field(default_factory=list)  # every aggressor, largest ICN part first
     coverage: float = float("nan")  # share of the weight inside the file's range
     edge_ps: float = float("nan")  # the driver's 20-80 % edge used for this bit
     pred: Dict[str, float] = field(default_factory=dict)  # "method|target" -> fitted value
 
     def metric(self, method: str, metric: str) -> float:
-        d = self.nyq if method == "nyq" else self.wtd if method == "wtd" else self.pr
+        d = self.nyq if method == "nyq" else self.wtd
         return d.get(metric, float("nan"))
 
 
@@ -578,7 +552,7 @@ class EyeResult:
     stats: List[Stat] = field(default_factory=list)
     fits: List[Fit] = field(default_factory=list)
     rankings: List[Ranking] = field(default_factory=list)
-    #: (scenario, method) -> Pearson r of the fit's metrics with each other (FIT_TERMS order)
+    #: (scenario, method) -> Pearson r of the three metrics with each other (METRICS order)
     collin: Dict[Tuple[str, str], List[List[float]]] = field(default_factory=dict)
     messages: List[str] = field(default_factory=list)
 
@@ -839,6 +813,81 @@ def _match_net(name: str, nets: Sequence[str], sides: Sequence[str]) -> Optional
     return None
 
 
+class _Reader:
+    """Reads one bit's metrics and crosstalk parts; caches what bits share."""
+
+    def __init__(self, analysis: Analysis, st: EyeSettings):
+        self.a, self.st = analysis, st
+        self.totals: Dict[tuple, float] = {}
+
+    def edge(self, gbps: float) -> Tuple[float, float]:
+        """(20-80 % edge in s, f_t) for a net at ``gbps``."""
+        t = self.st.rise_2080_s(gbps)
+        return t, (FT_FACTOR / t if t > 0 else 0.0)
+
+    def bit(self, alias: str, scen: str, net: str, tx: str, rx: str, byte: str = "",
+            eye: Optional[Dict[str, float]] = None) -> Bit:
+        a, st, proj = self.a, self.st, self.a.project
+        gbps = proj.gbps_of(net)
+        fb = gbps * 1e9
+        fr = st.rx_bw * fb if st.rx_bw > 0 else 0.0
+        t_edge, ft = self.edge(gbps)
+        b = Bit(model=alias, scenario=scen, net=net, tx=tx, rx=rx, byte=byte, gbps=gbps,
+                eye=dict(eye or {}), edge_ps=t_edge * 1e12 if t_edge > 0 else float("nan"))
+        nyq = proj.nyquist_hz(net)
+        f = a.models[alias].freq
+        w = weight(f, fb, ft, fr)
+        tkey = (fb, ft, fr)
+        if tkey not in self.totals:
+            self.totals[tkey] = weight_total(fb, ft, fr)
+        if self.totals[tkey] > 0:
+            b.coverage = min(1.0, float(np.sum(w * bin_widths(f)) / self.totals[tkey]))
+        keys = metric_keys(st.basis, scen, net, tx, rx)
+        for m in ("IL", "RL"):
+            b.nyq[m] = a.value_at(alias, keys[m], nyq)
+            b.wtd[m] = weighted_db(f, a.power(alias, keys[m]), w)
+        b.nyq["PSXT"] = a.value_at(alias, keys["PSXT"], nyq)
+        # the ICN, aggressor by aggressor: each at its own rate and edge, the victim's receiver
+        parts = []
+        for k in a.slot(alias, scen, _KINDS[st.basis]["XT"], rx, net):
+            g = proj.gbps_of(k.aggr)
+            _, ft_a = self.edge(g)
+            parts.append(XtPart(k.aggr, a.item(alias, k).xtype, g, a.value_at(alias, k, nyq),
+                                _db10(icn_power(f, a.power(alias, k), g * 1e9, ft_a, fr))))
+        tot_n = sum(10 ** (x.nyq_db / 10) for x in parts if math.isfinite(x.nyq_db))
+        tot_i = sum(10 ** (x.icn_db / 10) for x in parts if math.isfinite(x.icn_db))
+        for x in parts:
+            if tot_n > 0 and math.isfinite(x.nyq_db):
+                x.share_nyq = 10 ** (x.nyq_db / 10) / tot_n
+            if tot_i > 0 and math.isfinite(x.icn_db):
+                x.share_icn = 10 ** (x.icn_db / 10) / tot_i
+        parts.sort(key=lambda x: -x.share_icn if math.isfinite(x.share_icn) else 0.0)
+        b.xt = parts
+        b.wtd["PSXT"] = _db10(tot_i) if parts else float("nan")
+        return b
+
+
+def _finish_bits(analysis: Analysis, res: EyeResult) -> None:
+    """Bytes guessed from the names, and the weighting's notes."""
+    st, msgs = res.settings, res.messages
+    guessed = guess_bytes(_unique(b.net for b in res.bits))
+    for b in res.bits:
+        if not b.byte:
+            b.byte = guessed.get(b.net, "")
+    low = [b for b in res.bits if math.isfinite(b.coverage) and b.coverage < MIN_COVERAGE]
+    if low:
+        worst = min(low, key=lambda b: b.coverage)
+        msgs.append(f"{len(low)} bit(s): the weighting reaches past the file's top frequency "
+                    f"({analysis.models[worst.model].freq[-1] / 1e9:g} GHz) - as little as "
+                    f"{worst.coverage * 100:.0f} % of the weight lies inside it ({worst.net})")
+    if st.basis == "vtf" and not st.has_rise():
+        msgs.append("no driver rise time: the weighting has no transmitter filter")
+    lone = [b for b in res.bits if not b.xt]
+    if lone:
+        msgs.append(f"{len(lone)} bit(s) have no aggressor in their scenario (no PSXT): "
+                    + ", ".join(f"{b.model} {b.scenario} {b.net}" for b in lone[:8]))
+
+
 def correlate(analysis: Analysis, rows: Sequence[EyeRow],
               settings: Optional[EyeSettings] = None) -> EyeResult:
     """Every eye row matched to its bit, the bit's metrics, and the statistics."""
@@ -852,7 +901,8 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         msgs.append("no analysed model")
         return res
     default_model = st.model if st.model in models else (models[0] if len(models) == 1 else None)
-    totals: Dict[tuple, float] = {}
+    keep = name_matcher(st.victims)
+    reader = _Reader(analysis, st)
     seen: Dict[tuple, int] = {}
     unmatched: Dict[str, List[str]] = {}
 
@@ -895,6 +945,9 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         if net is None:
             miss(f"net not driven in {scen}", f"{where}")
             continue
+        if not keep(net):
+            miss(f"outside the victim filter ({st.victims})", where)
+            continue
         tx, _, outs = roles[net]
         if not outs:
             miss(f"net has no OUT port in {scen}", where)
@@ -923,28 +976,7 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
                         f"{seen[ident]}; the later row is used")
             res.bits = [b for b in res.bits if (b.model, b.scenario, b.net, b.rx) != ident]
         seen[ident] = row.line
-        gbps = proj.gbps_of(net)
-        fb = gbps * 1e9
-        fr = st.rx_bw * fb if st.rx_bw > 0 else 0.0
-        ft_s = st.rise_2080_s(gbps)
-        ft = FT_FACTOR / ft_s if ft_s > 0 else 0.0
-        bit = Bit(model=alias, scenario=scen, net=net, tx=tx, rx=rx, byte=row.byte,
-                  gbps=gbps, eye=dict(row.values),
-                  edge_ps=ft_s * 1e12 if ft_s > 0 else float("nan"))
-        nyq = proj.nyquist_hz(net)
-        f = md.freq
-        w = weight(f, fb, ft, fr)
-        tkey = (fb, ft, fr)
-        if tkey not in totals:
-            totals[tkey] = weight_total(fb, ft, fr)
-        if totals[tkey] > 0:
-            bit.coverage = min(1.0, float(np.sum(w * bin_widths(f)) / totals[tkey]))
-        for m, key in keys.items():
-            bit.nyq[m] = analysis.value_at(alias, key, nyq)
-            bit.wtd[m] = weighted_db(f, analysis.power(alias, key), w)
-        for d in (bit.nyq, bit.wtd):
-            d[DERIVED] = d["IL"] - d["PSXT"]
-        res.bits.append(bit)
+        res.bits.append(reader.bit(alias, scen, net, tx, rx, row.byte, row.values))
 
     for why, what in unmatched.items():
         more = f", ... (+{len(what) - 8})" if len(what) > 8 else ""
@@ -952,72 +984,50 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
     if not res.bits:
         msgs.append("no eye row matched a bit")
         return res
-    _pulse_readings(analysis, res, st)
-
-    guessed = guess_bytes(_unique(b.net for b in res.bits))
-    for b in res.bits:
-        if not b.byte:
-            b.byte = guessed.get(b.net, "")
-    low = [b for b in res.bits if math.isfinite(b.coverage) and b.coverage < MIN_COVERAGE]
-    if low:
-        worst = min(low, key=lambda b: b.coverage)
-        msgs.append(f"{len(low)} bit(s): the weighting reaches past the file's top frequency "
-                    f"({analysis.models[worst.model].freq[-1] / 1e9:g} GHz) - as little as "
-                    f"{worst.coverage * 100:.0f} % of the weight lies inside it ({worst.net})")
-    if st.basis == "vtf" and not st.has_rise():
-        msgs.append("no driver rise time: the weighting has no transmitter filter")
+    _finish_bits(analysis, res)
     _statistics(res)
     return res
 
 
-def _db20(x: float) -> float:
-    return 20.0 * math.log10(x) if math.isfinite(x) and x > 0 else float("nan")
+def extract_values(analysis: Analysis, settings: Optional[EyeSettings] = None,
+                   models: Sequence[str] = (), scenarios: Sequence[str] = ()) -> EyeResult:
+    """No eye data: every victim of every scenario (those the victim filter keeps), with its
+    metrics and crosstalk parts - the bit and crosstalk tables, without statistics."""
+    st = settings or EyeSettings()
+    res = EyeResult(settings=st)
+    keep = name_matcher(st.victims)
+    reader = _Reader(analysis, st)
+    scen_names = [s.name for s in analysis.project.scenarios]
+    skipped: List[str] = []
+    for alias in (list(models) or list(analysis.models)):
+        md = analysis.models.get(alias)
+        if md is None:
+            continue
+        for scen in (list(scenarios) or scen_names):
+            for net, (tx, _, outs) in sorted(md.roles.get(scen, {}).items(),
+                                             key=lambda kv: _net_order(kv[0])):
+                if not keep(net):
+                    continue
+                for rx, _ in outs:
+                    keys = metric_keys(st.basis, scen, net, tx, rx)
+                    if any(analysis.item(alias, k) is None for k in keys.values()):
+                        skipped.append(f"{alias} {scen}")
+                        break
+                    res.bits.append(reader.bit(alias, scen, net, tx, rx))
+    if skipped:
+        res.messages.append("no VTF in " + ", ".join(_unique(skipped))
+                            + " - turn VTF on for the scenario (tab 2), or use the S-parameter basis")
+    if not res.bits:
+        res.messages.append("no victim" + (f" matches the filter {st.victims!r}" if st.victims else ""))
+        return res
+    _finish_bits(analysis, res)
+    return res
 
 
-def _pulse_readings(analysis: Analysis, res: EyeResult, st: EyeSettings) -> None:
-    """Every bit's pulse metrics, from the complex curves behind its items."""
-    by_model: Dict[str, List[Bit]] = {}
-    for b in res.bits:
-        by_model.setdefault(b.model, []).append(b)
-    cut: List[Bit] = []
-    failed: List[str] = []
-    for alias, bits in by_model.items():
-        f = analysis.models[alias].freq
-        keys = [metric_keys(st.basis, b.scenario, b.net, b.tx, b.rx) for b in bits]
-        cx = analysis.complex_items(alias, [k for ks in keys for k in ks.values()])
-        grids: Dict[float, _pulse.Grid] = {}
-        for b, k in zip(bits, keys):
-            if not b.gbps > 0:
-                failed.append(f"{b.model} {b.net}")
-                continue
-            ui = 1.0 / (b.gbps * 1e9)
-            if ui not in grids:
-                grids[ui] = _pulse.make_grid(f, ui)
-            fr = st.rx_bw * b.gbps * 1e9 if st.rx_bw > 0 else 0.0
-            m = _pulse.bit_metrics(f, cx[k["IL"]][:, 0], ui, xt=cx[k["PSXT"]].sum(axis=1),
-                                   refl_tx=cx[k["RL"]][:, 0], refl_rx=cx[k["RLRX"]][:, 0],
-                                   ramp_s=st.ramp_s(b.gbps), fr=fr, grid=grids[ui])
-            b.pulse = {"h0": m.h0, "isi": m.isi, "xt": m.xt, "xt0": m.xt0,
-                       "refl_tx": m.refl_tx, "refl_rx": m.refl_rx, "t0_ps": m.t0 * 1e12,
-                       "cut": m.cut}
-            b.pr = {"H0": _db20(m.h0), "REFL": _db20(m.refl_tx), "REFLRX": _db20(m.refl_rx),
-                    "XTC": _db20(m.xt),
-                    PULSE_DERIVED: 100.0 * m.eye if math.isfinite(m.eye) else float("nan")}
-            if not math.isfinite(m.h0):
-                failed.append(f"{b.model} {b.net}")
-            elif math.isfinite(m.cut) and m.cut > PULSE_CUT:
-                cut.append(b)
-    if failed:
-        res.messages.append(f"{len(failed)} bit(s) have no pulse reading (no positive main "
-                            f"cursor, or no bit rate): {', '.join(failed[:8])}")
-    if cut:
-        worst = max(cut, key=lambda b: b.pulse["cut"])
-        res.messages.append(
-            f"{len(cut)} bit(s): the pulse still holds up to {worst.pulse['cut'] * 100:.0f} % of its "
-            f"DC level at the file's top frequency "
-            f"({analysis.models[worst.model].freq[-1] / 1e9:g} GHz, {worst.net}) - the cut rings, "
-            f"so small ISI / ERL / crosstalk values carry some of it (a file to a higher frequency, "
-            f"or an RX bandwidth, helps)")
+def _net_order(name: str):
+    from .units import natural_key
+
+    return natural_key(name)
 
 
 def _byte_key(b: Bit) -> str:
@@ -1041,7 +1051,7 @@ def _statistics(res: EyeResult) -> None:
     for scen in res.scenarios():
         bits = [b for b in res.bits if b.scenario == scen]
         for method in METHODS:
-            terms = FIT_TERMS[method]
+            terms = METRICS
             good = [b for b in bits if all(math.isfinite(b.metric(method, m)) for m in terms)]
             if len(good) >= 3:
                 mat = np.array([[b.metric(method, m) for m in terms] for b in good])
@@ -1052,7 +1062,7 @@ def _statistics(res: EyeResult) -> None:
             if not tb:
                 continue
             for method in METHODS:
-                for metric in METHOD_METRICS[method]:
+                for metric in METRICS:
                     pts = [b for b in tb if math.isfinite(b.metric(method, metric))]
                     x = [b.metric(method, metric) for b in pts]
                     y = [b.eye[target] for b in pts]
@@ -1068,7 +1078,7 @@ def _statistics(res: EyeResult) -> None:
                                           r_inmodel=rm if gm >= 2 else float("nan"),
                                           n_inmodel=nm if gm >= 2 else 0,
                                           models=gm if gm >= 2 else 0))
-                terms = FIT_TERMS[method]
+                terms = METRICS
                 pts = [b for b in tb if all(math.isfinite(b.metric(method, m)) for m in terms)]
                 fit = Fit(scen, target, method, len(pts))
                 if pts:
@@ -1200,9 +1210,9 @@ def _rank(res: EyeResult, scen: str, target: str, tb: Sequence[Bit]) -> Ranking:
         if math.isfinite(s.rho) and abs(s.rho - s.r) > 0.3:
             rk.notes.append(f"{lab}: Spearman {s.rho:+.2f} against r {s.r:+.2f} - outliers or a "
                             f"curved relation")
-        if math.isfinite(s.sd) and s.sd < SMALL_SPREAD[METRIC_UNITS[s.metric]]:
+        if math.isfinite(s.sd) and s.sd < SMALL_SPREAD:
             rk.notes.append(f"{lab} hardly changes across the bits (sd {s.sd:.3g} "
-                            f"{METRIC_UNITS[s.metric]}) - too little to move the eye by itself; "
+                            f"dB) - too little to move the eye by itself; "
                             f"its r likely comes from something that changes with it")
     wrong = [c for c in ids if stats[c].score < 0 and abs(stats[c].r) >= 0.5]
     if wrong:
@@ -1223,23 +1233,14 @@ def _r(v: float, nd: int = 4):
     return round(float(v), nd)
 
 
-#: the pulse readings in the bit table: key, column, digits
-PULSE_COLUMNS = (("h0", "pulse h0 (of swing)", 5), ("isi", "pulse ISI sum|h_k|", 5),
-                 ("xt", "pulse XTcoh worst sum", 5), ("xt0", "pulse XTcoh at eye centre", 5),
-                 ("refl_tx", "pulse ERL@TX sum|rho_k|", 5), ("refl_rx", "pulse ERL@RX sum|rho_k|", 5),
-                 ("t0_ps", "pulse eye centre ps", 2), ("cut", "pulse level at fmax / DC", 4))
-
-
 def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     basis = res.settings.basis
     targets = res.targets()
     header = ["model", "scenario", "net", "byte", "tx", "rx", "gbps", "nyquist_GHz"]
     header += targets
     for method in METHODS:
-        header += [f"{metric_label(basis, m)} {method} {METRIC_UNITS[m]}"
-                   for m in METHOD_METRICS[method]]
-    header += [c for _, c, _ in PULSE_COLUMNS]
-    header += ["driver_edge_2080_ps", "weight_coverage"]
+        header += [f"{metric_label(basis, m)} {method} dB" for m in METRICS]
+    header += ["aggressors", "top aggressor (ICN share)", "driver_edge_2080_ps", "weight_coverage"]
     for t in targets:
         for method in METHODS:
             header += [f"fit {t} ({method})", f"residual {t} ({method})"]
@@ -1248,9 +1249,10 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
         row = [b.model, b.scenario, b.net, b.byte, b.tx, b.rx, b.gbps, round(b.gbps / 2, 6)]
         row += [_r(b.eye.get(t, float("nan"))) for t in targets]
         for method in METHODS:
-            row += [_r(b.metric(method, m)) for m in METHOD_METRICS[method]]
-        row += [_r(b.pulse.get(k, float("nan")), nd) for k, _, nd in PULSE_COLUMNS]
-        row += [_r(b.edge_ps, 3), _r(b.coverage)]
+            row += [_r(b.metric(method, m)) for m in METRICS]
+        top = (f"{b.xt[0].aggr} ({b.xt[0].share_icn * 100:.0f} %)"
+               if b.xt and math.isfinite(b.xt[0].share_icn) else "")
+        row += [len(b.xt), top, _r(b.edge_ps, 3), _r(b.coverage)]
         for t in targets:
             for method in METHODS:
                 p = b.pred.get(f"{method}|{t}", float("nan"))
@@ -1260,7 +1262,27 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     return header, rows
 
 
-STAT_HEADER = ["scenario", "target", "method", "kind", "metric", "mechanism", "unit",
+XT_HEADER = ["model", "scenario", "victim", "rx", "victim_gbps", "rank", "aggressor", "type",
+             "aggressor_gbps", "xt_nyq_dB", "share_nyq_pct", "icn_part_dB", "share_icn_pct",
+             "cumulative_icn_pct", "victim_psxt_nyq_dB", "victim_icn_dB"]
+
+
+def xt_table(res: EyeResult) -> Tuple[List[str], List[list]]:
+    """Every aggressor of every bit: its crosstalk at Nyquist and its part of the ICN."""
+    rows = []
+    for b in sorted(res.bits, key=lambda b: (b.scenario, b.model, b.byte, _net_order(b.net))):
+        cum = 0.0
+        for i, x in enumerate(b.xt, 1):
+            if math.isfinite(x.share_icn):
+                cum += x.share_icn
+            rows.append([b.model, b.scenario, b.net, b.rx, b.gbps, i, x.aggr, x.xtype, x.gbps,
+                         _r(x.nyq_db), _r(x.share_nyq * 100, 2), _r(x.icn_db),
+                         _r(x.share_icn * 100, 2), _r(cum * 100, 2), _r(b.nyq.get("PSXT")),
+                         _r(b.wtd.get("PSXT"))])
+    return list(XT_HEADER), rows
+
+
+STAT_HEADER = ["scenario", "target", "method", "kind", "metric", "mechanism",
                "expected_sign", "n", "pearson_r", "r_lo95", "r_hi95", "spearman_rho", "slope",
                "intercept", "within_byte_r", "within_byte_n", "bytes", "within_model_r",
                "r_per_model", "metric_sd",
@@ -1285,7 +1307,7 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
                 top = res.stat_by_id(scen, target, rk.top)
                 rows.append(row(scenario=scen, target=target, method=top.method, kind="verdict",
                                 metric=cand_label(basis, top.method, top.metric),
-                                mechanism=top.mech, unit=METRIC_UNITS[top.metric], n=rk.n,
+                                mechanism=top.mech, n=rk.n,
                                 pearson_r=_r(top.r), r_lo95=_r(top.r_lo), r_hi95=_r(top.r_hi),
                                 rank=1, boot_win=_r(rk.win.get(rk.top, float("nan")), 3),
                                 note=f"{rk.verdict}; chance p {_p(rk.p_chance)}; lead over the runner-up "
@@ -1298,20 +1320,20 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
                     s = res.stat_by_id(scen, target, c)
                     rows.append(row(scenario=scen, target=target, method=s.method,
                                     kind="mechanism", metric=cand_label(basis, s.method, s.metric),
-                                    mechanism=mech, unit=METRIC_UNITS[s.metric],
+                                    mechanism=mech,
                                     expected_sign=s.expect, n=s.n, pearson_r=_r(s.r),
                                     r_lo95=_r(s.r_lo), r_hi95=_r(s.r_hi), rank=rank.get(c, ""),
                                     boot_win=_r(rk.mech_win.get(mech, float("nan")), 3),
                                     note=(rk.mech_verdict if mech == rk.mech_top else "")))
             for method in METHODS:
-                for metric in METHOD_METRICS[method]:
+                for metric in METRICS:
                     s = res.stat(scen, target, method, metric)
                     if s is None:
                         continue
                     rows.append(row(
                         scenario=scen, target=target, method=method, kind="single",
                         metric=metric_label(basis, metric), mechanism=s.mech,
-                        unit=METRIC_UNITS[metric], expected_sign=s.expect, n=s.n,
+                        expected_sign=s.expect, n=s.n,
                         pearson_r=_r(s.r), r_lo95=_r(s.r_lo), r_hi95=_r(s.r_hi),
                         spearman_rho=_r(s.rho), slope=_r(s.slope), intercept=_r(s.intercept),
                         within_byte_r=_r(s.r_byte), within_byte_n=s.n_byte, bytes=s.bytes,
@@ -1334,7 +1356,7 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
                 for m in f.terms:
                     rows.append(row(scenario=scen, target=target, method=method, kind="fit",
                                     metric=metric_label(basis, m), mechanism=MECH_OF[m],
-                                    unit=METRIC_UNITS[m], expected_sign=EXPECT[m], n=f.n,
+                                    expected_sign=EXPECT[m], n=f.n,
                                     slope=_r(f.coef[m]), r2=_r(f.r2), r2_adj=_r(f.r2_adj),
                                     q2_loo=_r(f.q2), beta_std=_r(f.beta[m]), vif=_r(f.vif[m]),
                                     dr2_unique=_r(f.dr2.get(m, float("nan")))))
@@ -1342,7 +1364,7 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
             mat = res.collin.get((scen, method))
             if not mat:
                 continue
-            terms = FIT_TERMS[method]
+            terms = METRICS
             for i, a in enumerate(terms):
                 for j in range(i + 1, len(terms)):
                     rows.append(row(scenario=scen, method=method, kind="metric_vs_metric",
@@ -1357,14 +1379,26 @@ def stats_path(path: str) -> str:
     return f"{stem}_stats{ext or '.csv'}"
 
 
-def write_csv(res: EyeResult, path: str) -> Tuple[str, str]:
-    """The bit table at ``path``, the statistics next to it (``<name>_stats.csv``)."""
+def xt_path(path: str) -> str:
+    stem, ext = os.path.splitext(path)
+    return f"{stem}_xt{ext or '.csv'}"
+
+
+def write_csv(res: EyeResult, path: str) -> Tuple[str, ...]:
+    """The bit table at ``path``, the aggressors next to it (``<name>_xt.csv``) and, with eye
+    data, the statistics (``<name>_stats.csv``)."""
     from .export import write_csv as _write
 
     _write(path, *bit_table(res))
-    sp = stats_path(path)
-    _write(sp, *stat_table(res))
-    return path, sp
+    out = [path]
+    xp = xt_path(path)
+    _write(xp, *xt_table(res))
+    out.append(xp)
+    if res.targets():
+        sp = stats_path(path)
+        _write(sp, *stat_table(res))
+        out.append(sp)
+    return tuple(out)
 
 
 # ----------------------------------------------------------------------
@@ -1387,13 +1421,14 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
     st = res.settings
     rates = [b.gbps for b in res.bits]
     lines = [f"Metrics: {BASIS_LABELS[st.basis]}",
-             "Nyquist reading: each net's own bit rate / 2",
-             f"Weighted reading: {st.describe_weight(rates)}",
-             f"Pulse reading: {st.describe_pulse(rates)}"]
+             "@Nyq: each net's own bit rate / 2",
+             f"@wtd: {st.describe_weight(rates)}; PSXT @wtd is the ICN, each aggressor at its own "
+             f"rate and edge, dB re the aggressors' amplitude"]
+    if st.victims:
+        lines.append(f"Victims: {st.victims} (aggressors: every other net the scenario drives)")
     lines += list(meta)
-    every = list(EXPECT)
     return _j({
-        "v": 2,
+        "v": 3,
         "title": title,
         "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "meta": lines,
@@ -1401,12 +1436,10 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "basis": st.basis,
         "methods": {m: METHOD_LABELS[m] for m in METHODS},
         "short": dict(METHOD_SHORT),
-        "methodMetrics": {m: list(METHOD_METRICS[m]) for m in METHODS},
-        "fitTerms": {m: list(FIT_TERMS[m]) for m in METHODS},
-        "labels": {m: metric_label(st.basis, m) for m in every},
-        "mech": {m: MECH_OF[m] for m in every},
-        "expect": {m: EXPECT[m] for m in every},
-        "mUnits": {m: METRIC_UNITS[m] for m in every},
+        "metrics": list(METRICS),
+        "labels": {m: metric_label(st.basis, m) for m in METRICS},
+        "mech": dict(MECH_OF),
+        "expect": dict(EXPECT),
         "mechanisms": list(MECHANISMS),
         "nBoot": N_BOOT,
         "targets": {t: TARGET_LABELS[t] for t in res.targets()},
@@ -1415,8 +1448,9 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "worst": int(st.worst),
         "bits": [{"model": b.model, "scen": b.scenario, "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
-                  "wtd": b.wtd, "pr": b.pr, "pulse": b.pulse, "pred": b.pred,
-                  "cov": b.coverage, "edge": b.edge_ps} for b in res.bits],
+                  "wtd": b.wtd, "pred": b.pred, "cov": b.coverage, "edge": b.edge_ps,
+                  "xt": [[x.aggr, x.xtype, x.gbps, x.nyq_db, x.share_nyq, x.icn_db, x.share_icn]
+                         for x in b.xt]} for b in res.bits],
         "stats": [{"scen": s.scenario, "target": s.target, "method": s.method,
                    "metric": s.metric, "n": s.n, "r": s.r, "lo": s.r_lo, "hi": s.r_hi,
                    "rho": s.rho, "slope": s.slope, "icpt": s.intercept, "rb": s.r_byte,
@@ -1572,7 +1606,7 @@ def summary_lines(res: EyeResult) -> List[str]:
             out.append(f"{scen} - {TARGET_LABELS[target]} ({n} bits), Pearson r per reading:")
             for method in METHODS:
                 cells = []
-                for metric in METHOD_METRICS[method]:
+                for metric in METRICS:
                     s = res.stat(scen, target, method, metric)
                     val = f"{s.r:+.2f}" if s is not None and math.isfinite(s.r) else "-"
                     cells.append(f"{metric_label(basis, metric)} {val}")

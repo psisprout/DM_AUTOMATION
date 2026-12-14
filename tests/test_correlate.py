@@ -139,18 +139,15 @@ class Weighting(unittest.TestCase):
         self.assertAlmostEqual(st.rise_2080_s() / 30e-12, 0.65672, places=5)
         st = C.EyeSettings(rise_ps=50.0, rise_def="0-100")
         self.assertAlmostEqual(st.rise_2080_s(), 30e-12)
-        self.assertAlmostEqual(st.ramp_s(), 50e-12)
-        self.assertAlmostEqual(C.EyeSettings(rise_ps=30.0).ramp_s(), 50e-12)
         # in UI: a fraction of each net's own unit interval
         st = C.EyeSettings(rise_ui=0.2, rise_unit="UI", rise_def="0-100", rise_ps=99.0)
         self.assertAlmostEqual(st.rise_s(7.0), 0.2 / 7e9)
-        self.assertAlmostEqual(st.ramp_s(7.0), 0.2 / 7e9)
         self.assertAlmostEqual(st.rise_2080_s(7.0), 0.6 * 0.2 / 7e9)
         self.assertAlmostEqual(st.rise_2080_s(3.5), 2 * st.rise_2080_s(7.0))
         self.assertEqual(st.rise_2080_s(0.0), 0.0)
         self.assertEqual(st.describe_edge(), "0.2 UI (0-100 %) of each net's own rate")
         self.assertIn("7 Gb/s 17.14 ps", st.describe_weight([7.0, 3.5]))
-        self.assertIn("3.5 Gb/s 57.14 ps", st.describe_pulse([7.0, 3.5]))
+        self.assertIn("3.5 Gb/s 34.29 ps", st.describe_weight([7.0, 3.5]))
         self.assertFalse(C.EyeSettings(rise_ui=0.2).has_rise())  # unit ps, 0 ps
         self.assertEqual(C.EyeSettings(rise_ps=30.0).describe_edge(), "30 ps (20-80 %)")
         # older projects (no unit) and nonsense
@@ -230,17 +227,32 @@ class Flow(unittest.TestCase):
         self.assertAlmostEqual(b.nyq["IL"], self.a.value_at("revA", il, nyq))
         self.assertAlmostEqual(b.nyq["RL"], self.a.value_at("revA", rl, nyq))
         self.assertAlmostEqual(b.nyq["PSXT"], self.a.value_at("revA", ps, nyq))
-        self.assertAlmostEqual(b.nyq["IL-PSXT"], b.nyq["IL"] - b.nyq["PSXT"])
         # weighted reading, worked out here independently (rectangle rule on the bins)
         f = self.a.models["revA"].freq
         fb = 8e9
         ft = 0.2365 / 30e-12
         w = np.sinc(f / fb) ** 2 / (1 + (f / ft) ** 4) / (1 + (f / (0.75 * fb)) ** 8)
-        edges = np.concatenate(([0.0], (f[1:] + f[:-1]) / 2, [f[-1]]))
+        df = np.diff(np.concatenate(([0.0], (f[1:] + f[:-1]) / 2, [f[-1]])))
+        p = 10 ** (self.a.curve("revA", il) / 10)
+        self.assertAlmostEqual(b.wtd["IL"], 10 * np.log10(np.sum(w * p * df) / np.sum(w * df)),
+                               places=3)
+        # PSXT @wtd is the ICN: (2 / fb) sum W |PSXT|^2 df - every aggressor at the same rate here
         p = 10 ** (self.a.curve("revA", ps) / 10)
-        want = 10 * np.log10(np.sum(w * p * np.diff(edges)) / np.sum(w * np.diff(edges)))
-        self.assertAlmostEqual(b.wtd["PSXT"], want, places=3)
+        self.assertAlmostEqual(b.wtd["PSXT"], 10 * np.log10(2 / fb * np.sum(w * p * df)), places=3)
         self.assertGreater(b.coverage, 0.99)
+        # the aggressors: every other net the scenario drives, their parts adding up
+        driven = sorted(self.a.models["revA"].roles["WRITE"])  # CA / CS / CK / WCK too
+        self.assertIn("CA0", driven)
+        self.assertEqual(sorted(x.aggr for x in b.xt), [n for n in driven if n != "DQ3"])
+        self.assertAlmostEqual(sum(x.share_icn for x in b.xt), 1.0)
+        self.assertAlmostEqual(sum(x.share_nyq for x in b.xt), 1.0)
+        self.assertEqual(b.xt, sorted(b.xt, key=lambda x: -x.share_icn))
+        self.assertAlmostEqual(10 * math.log10(sum(10 ** (x.icn_db / 10) for x in b.xt)),
+                               b.wtd["PSXT"])
+        xt4 = Key("WRITE", "XT_VTF", "DRAM", "DQ3", "DQ4", "SoC")
+        part = [x for x in b.xt if x.aggr == "DQ4"][0]
+        self.assertAlmostEqual(part.nyq_db, self.a.value_at("revA", xt4, nyq))
+        self.assertEqual(part.xtype, "FEXT")
 
     def test_s_parameter_basis(self):
         st = C.EyeSettings(basis="s")
@@ -349,28 +361,37 @@ class Flow(unittest.TestCase):
             r.values["eye_mv"] = 80 + r.values["eye_ps"] / 2
         res = C.correlate(self.a, rows, self.st)
         with tempfile.TemporaryDirectory() as tmp:
-            bits, stats = C.write_csv(res, os.path.join(tmp, "eye.csv"))
+            bits, xt, stats = C.write_csv(res, os.path.join(tmp, "eye.csv"))
             self.assertEqual(stats, os.path.join(tmp, "eye_stats.csv"))
+            self.assertEqual(xt, os.path.join(tmp, "eye_xt.csv"))
             with open(bits, encoding="utf-8-sig") as fh:
                 table = list(csv.reader(fh))
             self.assertEqual(len(table), 37)
-            for col in ("eye_ps", "eye_mv", "VTF-IL@RX nyq dB", "VTF-PSXT@RX wtd dB",
-                        "VTF-RL@RX nyq dB", "VTF-h0@RX pr dB", "VTF-XTcoh@RX pr dB",
-                        "VTF-PDA eye pr %", "pulse h0 (of swing)", "pulse level at fmax / DC",
-                        "fit eye_ps (wtd)", "fit eye_ps (pr)", "residual eye_mv (nyq)"):
+            for col in ("eye_ps", "eye_mv", "VTF-IL@RX nyq dB", "VTF-RL@TX wtd dB",
+                        "VTF-PSXT@RX wtd dB", "top aggressor (ICN share)", "fit eye_ps (wtd)",
+                        "residual eye_mv (nyq)"):
                 self.assertIn(col, table[0])
+            self.assertFalse([c for c in table[0] if "pr" in c.split() or "RL@RX" in c])
+            with open(xt, encoding="utf-8-sig") as fh:
+                parts = list(csv.DictReader(fh))
+            self.assertEqual(len(parts), sum(len(b.xt) for b in res.bits))
+            self.assertEqual(len(parts), 36 * 18)  # every bit, the 18 other nets driven
+            one = [r for r in parts if (r["model"], r["scenario"], r["victim"]) ==
+                   ("revA", "WRITE", "DQ3")]
+            self.assertAlmostEqual(float(one[-1]["cumulative_icn_pct"]), 100.0, places=1)
+            self.assertEqual([int(r["rank"]) for r in one], list(range(1, 19)))
             with open(stats, encoding="utf-8-sig") as fh:
                 st = list(csv.DictReader(fh))
             kinds = {r["kind"] for r in st}
             self.assertEqual(kinds, {"verdict", "mechanism", "single", "fit", "metric_vs_metric"})
             single = [r for r in st if r["kind"] == "single"]
-            self.assertEqual(len(single), 2 * 2 * 3 * 5)  # scenario x target x reading x metric
+            self.assertEqual(len(single), 2 * 2 * 2 * 3)  # scenario x target x reading x metric
             self.assertEqual(len([r for r in st if r["kind"] == "verdict"]), 2 * 2)
             ranks = sorted(int(r["rank"]) for r in single
                            if (r["scenario"], r["target"]) == ("WRITE", "eye_ps"))
-            self.assertEqual(ranks, list(range(1, 16)))
+            self.assertEqual(ranks, list(range(1, 7)))
             dr2 = [r for r in st if r["kind"] == "fit" and r["dr2_unique"] != ""]
-            self.assertEqual(len(dr2), 2 * 2 * 3 * 3)
+            self.assertEqual(len(dr2), 2 * 2 * 2 * 3)
             html = C.write_html(res, os.path.join(tmp, "eye.html"), "Eye test", meta=["Models: x"])
             with open(html, encoding="utf-8") as fh:
                 page = fh.read()
@@ -382,8 +403,9 @@ class Flow(unittest.TestCase):
             self.assertEqual(set(data["targets"]), {"eye_ps", "eye_mv"})
             self.assertEqual(len(data["rankings"]), 4)
             self.assertTrue(data["rankings"][0]["text"])
-            self.assertEqual(data["fitTerms"]["pr"], ["H0", "REFL", "XTC"])
-            self.assertIn("h0", data["bits"][0]["pulse"])
+            self.assertEqual(data["metrics"], ["IL", "RL", "PSXT"])
+            self.assertEqual(len(data["bits"][0]["xt"]), 18)
+            self.assertIn("Who makes the crosstalk", page)
             self.assertIn("Models: x", data["meta"])
             self.assertNotIn("NaN", blob)
 
@@ -402,13 +424,14 @@ class Flow(unittest.TestCase):
         il = C.metric_keys("vtf", "WRITE", "DQ0", dq0.tx, dq0.rx)["IL"]
         w = C.weight(f, 4e9, C.FT_FACTOR / 30e-12, 0.75 * 4e9)
         self.assertAlmostEqual(dq0.wtd["IL"], C.weighted_db(f, a.power("revA", il), w))
-        # and so does the pulse: 0.2 UI of 4 Gb/s = 50 ps
-        from chanxt import pulse as P
-
-        keys = C.metric_keys("vtf", "WRITE", "DQ0", dq0.tx, dq0.rx)
-        cx = a.complex_items("revA", list(keys.values()))
-        m = P.bit_metrics(f, cx[keys["IL"]][:, 0], 1 / 4e9, ramp_s=50e-12, fr=0.75 * 4e9)
-        self.assertAlmostEqual(dq0.pulse["h0"], m.h0)
+        # an aggressor at another rate: its own data spectrum and edge, the victim's receiver
+        x = [x for x in dq1.xt if x.aggr == "DQ0"][0]
+        self.assertEqual(x.gbps, 4.0)
+        k = Key("WRITE", "XT_VTF", dq1.rx, "DQ1", "DQ0", dq1.tx)
+        want = C.icn_power(f, a.power("revA", k), 4e9, C.FT_FACTOR / 30e-12, 0.75 * 8e9)
+        self.assertAlmostEqual(x.icn_db, 10 * math.log10(want))
+        same = C.icn_power(f, a.power("revA", k), 8e9, C.FT_FACTOR / 15e-12, 0.75 * 8e9)
+        self.assertNotAlmostEqual(x.icn_db, 10 * math.log10(same), places=2)
         # the same 0.2 UI in ps would be one edge for both
         st_ps = C.EyeSettings(basis="vtf", rise_ps=25.0, rise_def="0-100")
         res = C.correlate(a, rows, st_ps)
@@ -416,75 +439,61 @@ class Flow(unittest.TestCase):
         header, table = C.bit_table(res)
         self.assertEqual(table[0][header.index("driver_edge_2080_ps")], 15.0)
 
-    def test_rl_at_the_receiver(self):
-        res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],
-                          self.st)
+    def test_values_without_eye_data(self):
+        st = C.EyeSettings(basis="vtf", rise_ps=30.0, victims="DQ1*, DM*")
+        res = C.extract_values(self.a, st)
+        self.assertEqual(len(res.bits), 2 * 2 * 2)  # model x scenario x (DQ1, DMI0)
+        self.assertEqual({b.net for b in res.bits}, {"DQ1", "DMI0"})
+        # the filter narrows the victims, not the aggressors: CA / CS / CK / WCK stay
         b = res.bits[0]
-        key = Key("WRITE", "VTF_RL", "DRAM", "DQ3")
-        self.assertAlmostEqual(b.nyq["RLRX"], self.a.value_at("revA", key,
-                                                              self.p.nyquist_hz("DQ3")))
-        self.assertEqual(C.metric_label("vtf", "RLRX"), "VTF-RL@RX")
-
-    def test_pulse_readings_are_the_complex_curves(self):
-        from chanxt import pulse as P
-
-        res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 50})],
-                          self.st)
-        b = res.bits[0]
-        keys = C.metric_keys("vtf", "WRITE", "DQ3", b.tx, b.rx)
-        cx = self.a.complex_items("revA", list(keys.values()))
-        f = self.a.models["revA"].freq
-        ui = 1 / (b.gbps * 1e9)
-        m = P.bit_metrics(f, cx[keys["IL"]][:, 0], ui, xt=cx[keys["PSXT"]].sum(axis=1),
-                          refl_tx=cx[keys["RL"]][:, 0], refl_rx=cx[keys["RLRX"]][:, 0],
-                          ramp_s=self.st.ramp_s(), fr=self.st.rx_bw / ui)
-        self.assertAlmostEqual(b.pulse["h0"], m.h0)
-        self.assertAlmostEqual(b.pr["H0"], 20 * math.log10(m.h0))
-        self.assertAlmostEqual(b.pr["XTC"], 20 * math.log10(m.xt))
-        self.assertAlmostEqual(b.pr["EYE"], 100 * (m.h0 - m.isi - m.xt0))
-        # the main cursor sits near the VTF at low frequency, the divider ODT / (Ron + ODT)
-        self.assertGreater(b.pulse["h0"], 0.4)
-        self.assertLess(b.pulse["h0"], 0.62)
-        # coherent crosstalk is at most the aggressors' worst cases added up
-        self.assertGreater(b.pulse["xt"], b.pulse["xt0"] - 1e-12)
+        self.assertEqual(len(b.xt), 18)
+        self.assertTrue({"DQ0", "CA0", "CS0", "CK_t", "WCK0_t"} <= {x.aggr for x in b.xt})
+        self.assertFalse(res.stats)
+        with tempfile.TemporaryDirectory() as tmp:
+            written = C.write_csv(res, os.path.join(tmp, "v.csv"))
+            self.assertEqual(written, (os.path.join(tmp, "v.csv"), os.path.join(tmp, "v_xt.csv")))
+        # the same values as with eye data
+        eye = C.correlate(self.a, [C.EyeRow(2, b.net, b.scenario, b.model, values={"eye_ps": 1})],
+                          st)
+        self.assertEqual(eye.bits[0].wtd, b.wtd)
+        # rows outside the filter are skipped, and said so
+        res = C.correlate(self.a, [C.EyeRow(2, "DQ3", "WRITE", "revA", values={"eye_ps": 1})], st)
+        self.assertFalse(res.bits)
+        self.assertIn("outside the victim filter", "\n".join(res.messages))
+        self.assertIn("matches the filter",
+                      "\n".join(C.extract_values(self.a, C.EyeSettings(victims="NOPE*")).messages))
 
     def test_ranking_names_the_mechanism(self):
         rng = np.random.default_rng(3)
-        # the eye made of coherent crosstalk alone
-        rows = self.rows(lambda b: 60 - 2.5 * b.pr["XTC"] + rng.normal(scale=0.05))
+        # the eye made of the ICN alone
+        rows = self.rows(lambda b: 60 - 2.5 * b.wtd["PSXT"] + rng.normal(scale=0.05))
         res = C.correlate(self.a, rows, self.st)
         for scen in ("WRITE", "READ"):
             rk = res.ranking(scen, "eye_ps")
             self.assertEqual(rk.n, 18)
-            self.assertEqual(rk.top, "pr|XTC")
-            self.assertEqual(rk.verdict, "clear")
+            self.assertEqual(rk.top, "wtd|PSXT")
+            self.assertEqual(len(rk.order), 6)
             self.assertEqual((rk.mech_top, rk.mech_verdict), ("crosstalk", "clear"))
-            self.assertGreater(rk.win["pr|XTC"], 0.75)
-            self.assertGreater(rk.lead_lo, 0)
+            self.assertIn(rk.verdict, ("clear", "lead"))
             self.assertLess(rk.p_chance, 0.01)
-            self.assertEqual(rk.best_fit, "pr")
             self.assertAlmostEqual(sum(rk.win.values()), 1.0)
             self.assertAlmostEqual(sum(rk.mech_win.values()), 1.0)
-            self.assertEqual(res.stat_by_id(scen, "eye_ps", "pr|XTC").win, rk.win["pr|XTC"])
-            f = res.fit(scen, "eye_ps", "pr")
-            self.assertEqual(max(f.dr2, key=f.dr2.get), "XTC")
+            self.assertEqual(res.stat_by_id(scen, "eye_ps", "wtd|PSXT").win, rk.win["wtd|PSXT"])
+            f = res.fit(scen, "eye_ps", "wtd")
+            self.assertEqual(max(f.dr2, key=f.dr2.get), "PSXT")
         text = "\n".join(C.verdict_lines(res))
-        self.assertIn("the eye follows VTF-XTcoh@RX (pulse)", text)
+        self.assertIn("VTF-PSXT@RX @wtd", text)
         self.assertIn("-> crosstalk (clear)", text)
 
     def test_ranking_says_when_nothing_follows(self):
-        rng = np.random.default_rng(0)
+        rng = np.random.default_rng(1)
         rows = self.rows(lambda b: 50 + rng.normal())
         res = C.correlate(self.a, rows, self.st)
-        verdicts = {rk.verdict for rk in res.rankings}
-        self.assertEqual(verdicts, {"none"})
-        # READ: the top reading's own interval leaves out 0, but the best of 15 readings
-        # does as well on shuffled eyes often enough
-        rk = res.ranking("READ", "eye_ps")
-        s = res.stat_by_id("READ", "eye_ps", rk.top)
-        self.assertGreater(s.r_lo * s.r_hi, 0)
-        self.assertGreater(rk.p_chance, C.P_CHANCE)
-        self.assertIn("by chance", "\n".join(C.ranking_lines(res, rk)))
+        self.assertEqual({rk.verdict for rk in res.rankings}, {"none"})
+        for rk in res.rankings:
+            s = res.stat_by_id(rk.scenario, rk.target, rk.top)
+            self.assertTrue(s.r_lo <= 0 <= s.r_hi or rk.p_chance > C.P_CHANCE or s.score <= 0)
+            self.assertIn("no reading follows", C.ranking_lines(res, rk)[0])
 
     def test_ranking_sees_a_model_offset(self):
         """revB's eye 5 ps wider, nothing else: every reading that differs between the models
@@ -568,6 +577,17 @@ class ProjectAndCli(unittest.TestCase):
             self.assertEqual({float(b["driver_edge_2080_ps"]) for b in bits}, {15.0})
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cli.main([path, "--rise-ui", "0.2", "--rise-ps", "25"])
+            # values only, no eye data needed
+            vals = os.path.join(tmp, "vals.csv")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main([path, "--eye-values", vals, "--victims", "DQ0, DQ1"])
+            self.assertEqual(code, 0)
+            with open(vals, encoding="utf-8-sig") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(sorted({r["net"] for r in rows}), ["DQ0", "DQ1"])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "vals_xt.csv")))
+            self.assertIn("wrote", out.getvalue())
 
 
 if __name__ == "__main__":

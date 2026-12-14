@@ -4,6 +4,7 @@
     python -m chanxt.cli project.json --preset "Byte0 WRITE" --list
     python -m chanxt.cli project.json --model revB=/new/path/revB.s41p --html cmp.html
     python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv
+    python -m chanxt.cli project.json --eye-values values.csv --victims "DQ*, DM*" --rise-ui 0.2
 """
 
 from __future__ import annotations
@@ -39,12 +40,18 @@ def main(argv=None) -> int:
     ap.add_argument("--list", action="store_true", help="print the selected curves")
     eye = ap.add_argument_group(
         "eye correlation", "eye data (net, eye_ps and / or eye_mv; optional scenario, model, byte, "
-        "rx) against loss, reflection and crosstalk - at Nyquist, data-spectrum weighted and from "
-        "the pulse response; unset options come from the project")
+        "rx) against IL, RL and PSXT, at Nyquist and data-spectrum weighted (PSXT: the ICN); "
+        "unset options come from the project")
     eye.add_argument("--eye", metavar="CSV", help="the eye data")
     eye.add_argument("--eye-html", metavar="PATH", help="write the correlation report here")
     eye.add_argument("--eye-csv", metavar="PATH",
-                     help="write the bit table here (and the statistics to <name>_stats.csv)")
+                     help="write the bit table here (the aggressors to <name>_xt.csv, the statistics to "
+                          "<name>_stats.csv)")
+    eye.add_argument("--eye-values", metavar="PATH",
+                     help="no eye data: every victim's IL / RL / PSXT and aggressor parts "
+                          "(and <name>_xt.csv)")
+    eye.add_argument("--victims", metavar="PATTERN",
+                     help="victim nets to keep, e.g. 'DQ*, DM*' (aggressors stay every driven net)")
     eye.add_argument("--eye-model", metavar="ALIAS", help="model of rows without a model column")
     eye.add_argument("--eye-basis", choices=correlate.BASES,
                      help="vtf (default) or s: the S-parameter IL / RL / PSXT")
@@ -120,7 +127,7 @@ def main(argv=None) -> int:
                                             include_nyquist=not args.no_nyquist)
         export.write_csv(args.csv, header, rows)
         print(f"wrote {args.csv} ({len(rows)} rows)")
-    if args.eye or args.eye_html or args.eye_csv:
+    if args.eye or args.eye_html or args.eye_csv or args.eye_values:
         return _eye(args, project, analysis)
     return 0
 
@@ -128,7 +135,8 @@ def main(argv=None) -> int:
 def _eye(args, project: Project, analysis) -> int:
     st = correlate.EyeSettings.from_dict(project.eye)
     for opt, name in (("eye", "csv"), ("eye_model", "model"), ("eye_basis", "basis"),
-                      ("rise_ps", "rise_ps"), ("rise_def", "rise_def"), ("rx_bw", "rx_bw")):
+                      ("rise_ps", "rise_ps"), ("rise_def", "rise_def"), ("rx_bw", "rx_bw"),
+                      ("victims", "victims")):
         value = getattr(args, opt)
         if value is not None:
             setattr(st, name, value)
@@ -136,6 +144,17 @@ def _eye(args, project: Project, analysis) -> int:
         st.rise_unit = "ps"
     if args.rise_ui is not None:
         st.rise_ui, st.rise_unit = args.rise_ui, "UI"
+    if args.eye_values:
+        vals = correlate.extract_values(analysis, st)
+        for line in vals.messages:
+            print(f"note: {line}")
+        if not vals.bits:
+            return 1
+        written = correlate.write_csv(vals, args.eye_values)
+        print(f"{len(vals.bits)} victim(s), driver edge {st.describe_edge()} - wrote "
+              + ", ".join(written))
+        if not (args.eye or args.eye_html or args.eye_csv):
+            return 0
     if not st.csv:
         print("error: no eye data: give --eye CSV", file=sys.stderr)
         return 2
@@ -157,8 +176,7 @@ def _eye(args, project: Project, analysis) -> int:
         correlate.write_html(res, args.eye_html)
         print(f"wrote {args.eye_html}")
     if args.eye_csv:
-        bits, stats = correlate.write_csv(res, args.eye_csv)
-        print(f"wrote {bits} and {stats}")
+        print("wrote " + ", ".join(correlate.write_csv(res, args.eye_csv)))
     return 0
 
 
