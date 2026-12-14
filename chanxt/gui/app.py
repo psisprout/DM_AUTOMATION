@@ -2441,7 +2441,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_eye = QtWidgets.QPushButton("Correlate")
         self.btn_eye_html = QtWidgets.QPushButton("Save HTML report...")
         self.btn_eye_csv = QtWidgets.QPushButton("Save CSV...")
-        self.btn_eye_values = QtWidgets.QPushButton("Save values CSV (no eye data)...")
+        self.btn_eye_values = QtWidgets.QPushButton("Save values CSV + HTML (no eye data)...")
         self.btn_eye_values.setToolTip(
             "IL / RL / PSXT at Nyquist and weighted (ICN), and every aggressor's part, for every "
             "victim the filter keeps\nin every analysed model and scenario - no eye data needed.  "
@@ -2709,6 +2709,11 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             written = correlate.write_csv(res, path)
+            written += (correlate.write_html(res, os.path.splitext(path)[0] + ".html",
+                                             meta=["Channel values (no eye data)", "Models: "
+                                                   + ", ".join(sorted({b.model for b in res.bits}))]
+                                             + ([f"Project: {self.project.path}"]
+                                                if self.project.path else [])),)
         except OSError as exc:
             self._warn("Cannot write the table", str(exc))
             return

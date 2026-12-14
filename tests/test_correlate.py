@@ -452,6 +452,26 @@ class Flow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             written = C.write_csv(res, os.path.join(tmp, "v.csv"))
             self.assertEqual(written, (os.path.join(tmp, "v.csv"), os.path.join(tmp, "v_xt.csv")))
+            # the report works with no eye data: the crosstalk section and the bits only
+            data = C.report_data(res)
+            self.assertEqual(data["targets"], {})
+            self.assertEqual(data["rankings"], [])
+            with open(C.write_html(res, os.path.join(tmp, "v.html")), encoding="utf-8") as fh:
+                self.assertIn("Who makes the crosstalk", fh.read())
+        # the aggressor curves of the report: the analysis' XT curves on a thinned grid
+        f = self.a.models[b.model].freq
+        grid = res.freqs[b.model]
+        self.assertLessEqual(len(grid), C.SPEC_PTS)
+        self.assertEqual((grid[0], grid[-1]), (f[0], f[-1]))
+        idx = np.searchsorted(f, grid)
+        for x in b.xt:
+            key = next(k for k in self.a.slot(b.model, b.scenario, "XT_VTF", b.rx, b.net)
+                       if k.aggr == x.aggr)
+            np.testing.assert_allclose(x.curve, self.a.curve(b.model, key)[idx], atol=1e-6)
+        data = C.report_data(res)
+        one = data["bits"][0]
+        self.assertEqual(len(one["sx"]), len(one["xt"]))
+        self.assertEqual(len(one["sx"][0]), len(data["freq"][b.model]))
         # the same values as with eye data
         eye = C.correlate(self.a, [C.EyeRow(2, b.net, b.scenario, b.model, values={"eye_ps": 1})],
                           st)
@@ -587,6 +607,7 @@ class ProjectAndCli(unittest.TestCase):
                 rows = list(csv.DictReader(fh))
             self.assertEqual(sorted({r["net"] for r in rows}), ["DQ0", "DQ1"])
             self.assertTrue(os.path.exists(os.path.join(tmp, "vals_xt.csv")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "vals.html")))
             self.assertIn("wrote", out.getvalue())
 
 

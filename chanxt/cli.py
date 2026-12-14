@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 
 from . import correlate, export
@@ -151,6 +152,7 @@ def _eye(args, project: Project, analysis) -> int:
         if not vals.bits:
             return 1
         written = correlate.write_csv(vals, args.eye_values)
+        written += (correlate.write_html(vals, os.path.splitext(args.eye_values)[0] + ".html"),)
         print(f"{len(vals.bits)} victim(s), driver edge {st.describe_edge()} - wrote "
               + ", ".join(written))
         if not (args.eye or args.eye_html or args.eye_csv):

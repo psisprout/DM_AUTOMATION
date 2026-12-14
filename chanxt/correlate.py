@@ -82,6 +82,8 @@ RAMP_2080 = 0.6
 FT_FACTOR = 0.2365
 #: below this share of the weight inside the file's frequency range, warn
 MIN_COVERAGE = 0.95
+#: points kept per aggressor curve for the report's crosstalk spectra
+SPEC_PTS = 300
 #: a bit whose leverage in the three-metric fit is above this is named in the note
 HIGH_LEVERAGE = 0.8
 #: bootstrap resamples, and the share of wins called a clear / a lead
@@ -428,6 +430,8 @@ class XtPart:
     icn_db: float  # its part of the ICN, dB re its amplitude
     share_nyq: float = float("nan")  # of the power sum at Nyquist
     share_icn: float = float("nan")  # of the ICN power
+    ft: float = 0.0  # its transmitter edge corner (Hz), 0 = none
+    curve: Optional[np.ndarray] = field(default=None, repr=False, compare=False)  # dB, report grid
 
 
 @dataclass
@@ -555,6 +559,8 @@ class EyeResult:
     #: (scenario, method) -> Pearson r of the three metrics with each other (METRICS order)
     collin: Dict[Tuple[str, str], List[List[float]]] = field(default_factory=dict)
     messages: List[str] = field(default_factory=list)
+    #: model -> the report's frequency grid (Hz) for the aggressor curves
+    freqs: Dict[str, np.ndarray] = field(default_factory=dict, repr=False)
 
     def scenarios(self) -> List[str]:
         return _unique(b.scenario for b in self.bits)
@@ -819,6 +825,16 @@ class _Reader:
     def __init__(self, analysis: Analysis, st: EyeSettings):
         self.a, self.st = analysis, st
         self.totals: Dict[tuple, float] = {}
+        self.picks: Dict[str, np.ndarray] = {}  # model -> indices of the report grid
+        self.freqs: Dict[str, np.ndarray] = {}
+
+    def pick(self, alias: str, f: np.ndarray) -> np.ndarray:
+        """At most SPEC_PTS evenly spread points of the model's grid, for the report."""
+        if alias not in self.picks:
+            n = len(f)
+            idx = np.unique(np.round(np.linspace(0, n - 1, min(n, SPEC_PTS))).astype(int))
+            self.picks[alias], self.freqs[alias] = idx, f[idx]
+        return self.picks[alias]
 
     def edge(self, gbps: float) -> Tuple[float, float]:
         """(20-80 % edge in s, f_t) for a net at ``gbps``."""
@@ -849,11 +865,14 @@ class _Reader:
         b.nyq["PSXT"] = a.value_at(alias, keys["PSXT"], nyq)
         # the ICN, aggressor by aggressor: each at its own rate and edge, the victim's receiver
         parts = []
+        idx = self.pick(alias, f)
         for k in a.slot(alias, scen, _KINDS[st.basis]["XT"], rx, net):
             g = proj.gbps_of(k.aggr)
             _, ft_a = self.edge(g)
+            p = a.power(alias, k)
             parts.append(XtPart(k.aggr, a.item(alias, k).xtype, g, a.value_at(alias, k, nyq),
-                                _db10(icn_power(f, a.power(alias, k), g * 1e9, ft_a, fr))))
+                                _db10(icn_power(f, p, g * 1e9, ft_a, fr)), ft=ft_a,
+                                curve=10.0 * np.log10(np.maximum(np.asarray(p, float)[idx], 1e-30))))
         tot_n = sum(10 ** (x.nyq_db / 10) for x in parts if math.isfinite(x.nyq_db))
         tot_i = sum(10 ** (x.icn_db / 10) for x in parts if math.isfinite(x.icn_db))
         for x in parts:
@@ -984,6 +1003,7 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
     if not res.bits:
         msgs.append("no eye row matched a bit")
         return res
+    res.freqs = reader.freqs
     _finish_bits(analysis, res)
     _statistics(res)
     return res
@@ -1020,6 +1040,7 @@ def extract_values(analysis: Analysis, settings: Optional[EyeSettings] = None,
     if not res.bits:
         res.messages.append("no victim" + (f" matches the filter {st.victims!r}" if st.victims else ""))
         return res
+    res.freqs = reader.freqs
     _finish_bits(analysis, res)
     return res
 
@@ -1416,6 +1437,13 @@ def _j(v):
     return v
 
 
+def _curve(c: Optional[np.ndarray]) -> list:
+    """A dB curve for the report: 0.01 dB, the -300 dB floor as null."""
+    if c is None:
+        return []
+    return [round(float(v), 2) if v > -299.0 else None for v in c]
+
+
 def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
                 meta: Sequence[str] = ()) -> dict:
     st = res.settings
@@ -1428,7 +1456,7 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         lines.append(f"Victims: {st.victims} (aggressors: every other net the scenario drives)")
     lines += list(meta)
     return _j({
-        "v": 3,
+        "v": 4,
         "title": title,
         "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "meta": lines,
@@ -1446,11 +1474,14 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "units": dict(TARGET_UNITS),
         "scenarios": res.scenarios(),
         "worst": int(st.worst),
+        "rxBw": st.rx_bw,
+        "freq": {m: [round(float(x) / 1e9, 5) for x in f] for m, f in res.freqs.items()},
         "bits": [{"model": b.model, "scen": b.scenario, "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
                   "wtd": b.wtd, "pred": b.pred, "cov": b.coverage, "edge": b.edge_ps,
-                  "xt": [[x.aggr, x.xtype, x.gbps, x.nyq_db, x.share_nyq, x.icn_db, x.share_icn]
-                         for x in b.xt]} for b in res.bits],
+                  "xt": [[x.aggr, x.xtype, x.gbps, x.nyq_db, x.share_nyq, x.icn_db, x.share_icn,
+                          x.ft / 1e9] for x in b.xt],
+                  "sx": [_curve(x.curve) for x in b.xt]} for b in res.bits],
         "stats": [{"scen": s.scenario, "target": s.target, "method": s.method,
                    "metric": s.metric, "n": s.n, "r": s.r, "lo": s.r_lo, "hi": s.r_hi,
                    "rho": s.rho, "slope": s.slope, "icpt": s.intercept, "rb": s.r_byte,

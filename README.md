@@ -294,7 +294,15 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     그러려면 그 net들이 시나리오에서 구동(IN)되어 있어야 합니다. 비워 두면 모든 net입니다.
   * **크로스톡 기여표**: 비트마다 aggressor별 `XT @Nyq`, Nyquist에서의 몫(%), ICN 몫(dB, %), 누적 %를 큰 순서로 냅니다.
     공격자 종류(NEXT/FEXT)와 그 aggressor의 속도도 같이 나옵니다.
-  * **Save values CSV (no eye data)**: eye 데이터 없이 필터에 맞는 모든 victim의 IL/RL/PSXT @Nyq·@wtd 값과 기여표만 씁니다.
+    리포트에서는 같은 분해를 **주파수 그래프**로도 봅니다(비트를 고르고 *Show*로 전환, 기본은 ICN 몫이 큰 8개, 범례 클릭으로 켜고 끔):
+    * *|XT| (dB)*: aggressor별 크로스톡 곡선과 그 전력 합(PSXT).
+    * *ICN density (dB re 1/GHz)*: `(2/f_b,a)·W_a(f)·|XT_a|²` - aggressor 자기 속도·에지, victim의 리시버. 곡선 아래 넓이가
+      그 aggressor의 ICN 몫이라, 잡음이 **어느 주파수에서** 오는지 보입니다.
+    * *cumulative ICN (%)*: DC부터 f까지의 넓이, 비트 전체 ICN 대비 %. 오른쪽 끝이 각 aggressor의 몫입니다
+      (그래프는 곡선을 300점으로 줄여 그리므로 표와 0.몇 % 다를 수 있습니다).
+    * 점선: victim의 Nyquist(파선)와 리시버 대역폭(점선).
+  * **Save values CSV + HTML (no eye data)**: eye 데이터 없이 필터에 맞는 모든 victim의 IL/RL/PSXT @Nyq·@wtd 값과 기여표,
+    그리고 같은 이름의 HTML(크로스톡 기여표·주파수 그래프·비트 표만, 비트는 ICN이 큰 순서)을 씁니다.
   * **판정**(시나리오 × 대상(eye_ps / eye_mv)마다): 후보 6개(IL, RL, PSXT × @Nyq, @wtd)를
     **물리적 부호로 돌린 r**(손실·반사·크로스톡이 적을수록 eye가 큼)로 줄 세우고,
     * 비트를 1000번 다시 뽑아(bootstrap, 시드 고정) 후보마다 1등 한 비율(*first in*)과, 메커니즘(손실 / 반사 / 크로스톡)끼리
@@ -321,7 +329,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     *Save HTML report...*는 리포트(판정 카드와 메커니즘별 1등 비율, 순위 표, 읽기별 회귀와 ΔR², 2 읽기 × (3 지표 + 회귀)
     산점도, 워스트 비트 표시, byte/모델별 색, 비트 표, **Who makes the crosstalk**: 비트를 골라 aggressor별 몫 막대),
     *Save CSV...*는 비트 표(`<이름>.csv`), 기여표(`<이름>_xt.csv`), 통계(`<이름>_stats.csv`: `verdict`, `mechanism`, `single`, `fit`,
-    `metric_vs_metric` 행)를 씁니다. *Save values CSV (no eye data)...*는 앞의 두 개만 씁니다.
+    `metric_vs_metric` 행)를 씁니다. *Save values CSV + HTML (no eye data)...*는 앞의 두 개와 리포트(eye 부분 없이)를 씁니다.
     CLI는 같은 판정을 출력합니다. 설정(victim 필터 포함)은 프로젝트에 저장됩니다.
   * *Metrics*에서 *S-parameter*를 고르면 VTF 대신 IL / RL / PSXT(Z0 기준)로 같은 분석을 합니다. VTF로 하려면 2번 탭에서 시나리오의 VTF를 켜야 합니다.
   * 비트 수가 적으면 r의 구간이 넓습니다(18비트에서 r = 0.5면 95 % 구간 0.04 – 0.79). 모델(rev, rank)을 합치면 표본이 늘어납니다.
@@ -426,7 +434,7 @@ python -m chanxt.cli project.json --csv vals.csv --freqs "2.67, 5.33 GHz"
 python -m chanxt.cli project.json --model revB=/path/new_revB.s96p --html cmp.html
 python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv \
        --rise-ui 0.2 --rise-def 0-100 --rx-bw 0.75           # eye correlation (에지는 --rise-ps 30처럼 ps로도; 빠진 옵션은 프로젝트 설정)
-python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   # eye 데이터 없이 값 + 크로스톡 기여표(vals_xt.csv)
+python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   # eye 데이터 없이 값 + 크로스톡 기여표(vals_xt.csv) + vals.html
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.

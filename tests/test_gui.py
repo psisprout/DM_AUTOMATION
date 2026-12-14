@@ -259,6 +259,8 @@ class GuiTests(unittest.TestCase):
         with open(vals, encoding="utf-8") as fh:
             self.assertEqual(len(fh.read().strip().splitlines()) - 1, 2 * 2 * 2)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "vals_xt.csv")))
+        with open(os.path.join(self.tmp.name, "vals.html"), encoding="utf-8") as fh:
+            self.assertIn("Who makes the crosstalk", fh.read())
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "vals_stats.csv")))
         html = os.path.join(self.tmp.name, "eye.html")
         w.on_eye_html(html)
