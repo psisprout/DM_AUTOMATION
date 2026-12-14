@@ -180,6 +180,18 @@ class VTF(unittest.TestCase):
         self.assertAlmostEqual(10 ** (a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))[0] / 20),
                                120 / 154, delta=0.03)
 
+    def test_search_alias_names_the_side(self):
+        from chanxt.export import search_alias
+
+        k = Key("WRITE", "XT_VTF", "DRAM", "DQ3", "DQ4", "SoC")
+        lab = self.a.label(k)
+        got = search_alias(self.a, ["ch"], k)
+        self.assertIn(lab.replace("\u2190", "<-"), got)
+        self.assertIn("VTF-XT@rx | DQ3 <- DQ4", got)
+        self.assertIn("VTF-RL@tx | DQ3", search_alias(self.a, ["ch"], Key("WRITE", "VTF_RL", "SoC", "DQ3")))
+        self.assertIn("SoC->DRAM tx->rx",
+                      search_alias(self.a, ["ch"], Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC")))
+
     def test_vtf_rl_against_the_input_impedance(self):
         """VTF-RL = (Zin - R) / (Zin + R), Zin with every other port on its termination."""
         net, scen, a = self.net, self.scen, self.a

@@ -169,6 +169,7 @@ def build_report(
         key_rows.append({
             "id": key_id(key),
             "l": analysis.label(key),
+            "s": search_alias(analysis, models, key),
             "g": [key.scen, _metric(key), key.obs, grp, chan],
             "n": round(analysis.nyquist_hz(key) / 1e9, 6),
         })
@@ -219,6 +220,27 @@ def render_html(data: dict) -> str:
     page = page.replace("/*__DATA__*/", blob)
     head, tail = page.split("/*__PLOTLY__*/")
     return head + plotly + tail
+
+
+def search_alias(analysis: Analysis, models: Sequence[str], key: Key) -> str:
+    """More text the report's search finds a curve by: the label with ASCII arrows
+    (``<-``, ``->``) and the observing side as ``@tx`` / ``@rx`` (the victim's driving /
+    receiving side in the scenario) as well as its own name."""
+    lab = analysis.label(key).replace("\u2190", "<-").replace("\u2192", "->")
+    out = [lab]
+    if key.scen and key.victim and key.obs:
+        for m in models:
+            md = analysis.models.get(m)
+            r = md.roles.get(key.scen, {}).get(key.victim) if md is not None else None
+            if not r:
+                continue
+            outs = {o[0] for o in r[2]}
+            role = "tx" if key.obs == r[0] else "rx" if key.obs in outs else ""
+            if role:
+                out.append(lab.replace(f"@{key.obs}", f"@{role}", 1)
+                           .replace(f"{key.src}->{key.obs}", f"{key.src}->{key.obs} tx->rx", 1))
+            break
+    return " ; ".join(dict.fromkeys(out))
 
 
 def write_html(path: str, analysis: Analysis, keys: Sequence[Key], models: Sequence[str],

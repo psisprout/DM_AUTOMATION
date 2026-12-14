@@ -210,8 +210,8 @@
 <div class="wrap" id="wrap">
   <aside>
     <div class="target">Adding to: <b id="target"></b></div>
-    <input type="search" id="q" placeholder="DQ3   or   XT DQ3 CA   or   /PSXT.*DQ[0-3]$/"
-           title="Enter: put the listed curves into the picks, then search the next ones">
+    <input type="search" id="q" placeholder="DQ3   or   VTF-XT@rx | DQ10 <-   or   /PSXT.*DQ[0-3]$/"
+           title="Words: all must match; comma = or.&#10;DQ10 <-  victim DQ10 (whole name)    <- DQ10  aggressor DQ10    | DQ10  DQ10's own curves&#10;@rx / @tx: the victim's receiving / driving side (or the side's own name, @DRAM)&#10;/regex/ for anything else.&#10;Enter: put the listed curves into the picks, then search the next ones">
     <div class="picks"><button id="pick-add" title="Put every listed curve into the picks (Enter in the search box). Search again and pick more; then add them all at once.">+ Pick listed</button><span id="pick-list"></span></div>
     <div class="acts" id="pick-acts" hidden>
       <span>Picks: <b id="pick-n"></b></span>
@@ -302,7 +302,7 @@
   function applyNames() {
     MSHORT = D.models.map(function (m, i) { return (S.mnames && S.mnames[m.alias]) || AUTOSHORT[i]; });
   }
-  var SEARCH = D.keys.map(function (k) { return (k.l + " " + k.g.join(" ")).toLowerCase(); });
+  var SEARCH = D.keys.map(function (k) { return (k.l + " ; " + (k.s || "") + " ; " + k.g.join(" ")).toLowerCase(); });
 
   // ---------------------------------------------------------------- state
   var STORE = "chanxt-plots:" + D.title + ":" + D.generated;
@@ -461,20 +461,49 @@
   })();
   MPARTS.forEach(function (mp) { facetRow(mp.name, mp.vals, mp.on); });
 
+  var TIE = { "|": 1, "<-": 1, "->": 1 };
+  function words(x) {
+    // split on spaces, but keep "<-", "->" and "|" with their neighbours
+    var t = x.replace(/(<-|->|\|)/g, " $1 ").trim().split(/\s+/).filter(Boolean), out = [], cur = [];
+    function flush() {
+      if (!cur.length) return;
+      if (cur.length === 1 && !TIE[cur[0]]) { out.push(cur[0]); cur = []; return; }
+      var src = cur.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("\\s*");
+      var head = /^[a-z0-9_]/.test(cur[0]) ? "(?:^|[\\s|;])" : "";
+      var tail = /[a-z0-9_]$/.test(cur[cur.length - 1]) ? "(?=[\\s@(;]|$)" : "";
+      out.push(new RegExp(head + src + tail));
+      cur = [];
+    }
+    for (var i = 0; i < t.length; i++) {
+      var tied = TIE[t[i]] || (i > 0 && TIE[t[i - 1]]) || (i + 1 < t.length && TIE[t[i + 1]]);
+      if (!tied) { flush(); out.push(t[i]); continue; }
+      if (cur.length && !TIE[t[i]] && !TIE[cur[cur.length - 1]]) flush();
+      cur.push(t[i]);
+    }
+    flush();
+    return out;
+  }
   function matcher(q) {
     q = q.trim();
     if (!q) return function () { return true; };
     if (q.length > 2 && q[0] === "/" && q[q.length - 1] === "/") {
-      try { var rx = new RegExp(q.slice(1, -1), "i"); return function (s) { return rx.test(s); }; }
+      // each part on its own (the label, its aliases, the chips), so ^ and $ mean the label's ends
+      try { var rx = new RegExp(q.slice(1, -1), "i");
+            return function (s) { return s.split(" ; ").some(function (x) { return rx.test(x); }); }; }
       catch (e) { /* use words */ }
     }
-    // "a b" = both words; "a b, c" = (a and b) or c
-    var alts = q.toLowerCase().split(",").map(function (x) { return x.trim().split(/\s+/).filter(Boolean); })
-      .filter(function (w) { return w.length; });
+    // "a b" = both words; "a b, c" = (a and b) or c.  Words tied by | <- -> (or the arrows
+    // themselves) are one phrase, and a net name next to them is the whole name:
+    // "dq10 <-" = victim DQ10, "<- dq10" = aggressor DQ10, "| dq10" = DQ10's own curves.
+    var alts = q.toLowerCase().replace(/\u2190/g, "<-").replace(/\u2192/g, "->").split(",")
+      .map(function (x) { return words(x); }).filter(function (w) { return w.length; });
     return function (s) {
       for (var a = 0; a < alts.length; a++) {
         var ok = true;
-        for (var i = 0; i < alts[a].length; i++) if (s.indexOf(alts[a][i]) < 0) { ok = false; break; }
+        for (var i = 0; i < alts[a].length; i++) {
+          var w = alts[a][i];
+          if (typeof w === "string" ? s.indexOf(w) < 0 : !w.test(s)) { ok = false; break; }
+        }
         if (ok) return true;
       }
       return !alts.length;
