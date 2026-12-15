@@ -101,6 +101,9 @@
   <span class="pickbar"><label title="Bits to highlight on every plot: net, model or byte, * and ? as wildcards.&#10;DQ1*, DMI0 = either;  revB DQ* = both.  Enter: select them, Shift+Enter: add them.&#10;Or click rows of the bit table / points of the plots (Ctrl/⌘: add or drop, Shift: a run of rows),&#10;or drag a box / lasso on a plot (its tool in the plot's corner menu).">Highlight
     <input type="text" id="pickq" placeholder="DQ1*, DMI0   (Enter)"></label>
     <span class="n" id="pickn"></span><button id="pickclr" title="Clear the highlighted bits (Esc)">Clear</button></span>
+  <span class="pickbar"><label title="What a click on a point does. Alt-click always pins.&#10;A pinned label stays for screenshots: drag it out of the way, click it to remove it.">Click
+    <select id="clickmode"><option value="pick">highlights</option><option value="pin">pins values</option></select></label>
+    <button id="unpin" title="Remove every pinned label">Unpin all</button></span>
   <button id="theme" title="Light / dark">◐</button>
 </div>
 <main>
@@ -174,11 +177,12 @@
   var NOEYE = Object.keys(D.targets).length === 0;  // channel values only: no eye data
   if (NOEYE) Array.prototype.forEach.call(document.querySelectorAll(".eyeonly"), function (e) { e.style.display = "none"; });
   var state = { scen: D.scenarios[0] || "", target: Object.keys(D.targets)[0] || "eye_ps",
-                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {} };
+                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {}, pins: [], clickmode: "pick" };
   try { var saved = JSON.parse(store.getItem(SKEY) || "{}"); for (var k in saved) state[k] = saved[k]; } catch (e) {}
   if (D.scenarios.indexOf(state.scen) < 0) state.scen = D.scenarios[0] || "";
   if (!D.targets[state.target]) state.target = Object.keys(D.targets)[0] || "eye_ps";
   if (!state.pick || typeof state.pick !== "object") state.pick = {};
+  if (!Array.isArray(state.pins)) state.pins = [];
   function save() { try { store.setItem(SKEY, JSON.stringify(state)); } catch (e) {} }
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
@@ -304,6 +308,54 @@
     setPicks(ids, e.shiftKey);
   });
   $("pickclr").onclick = function () { setPicks([], false); };
+
+  // ---- pinned values: a hover label that stays (for screenshots) -------------------------------
+  // a pin: the scenario and target, the plot ("nyq|IL", "fit|wtd", "xt:den"), the bit, and on the
+  // crosstalk plot the curve and the frequency; ax / ay: where the label sits, dragged or not
+  function pinMode(ev) { return state.clickmode === "pin" || (ev && ev.altKey); }
+  function pinsOf(plot, b) {
+    return state.pins.filter(function (q) { return q.scen === state.scen && q.target === state.target && q.plot === plot &&
+                                                    (b === undefined || q.b === b); });
+  }
+  function samePin(a, b) { return a.scen === b.scen && a.target === b.target && a.plot === b.plot && a.b === b.b &&
+                                  (a.c || "") === (b.c || "") && (a.x === undefined || a.x === b.x); }
+  function togglePin(q) {
+    var at = -1;
+    state.pins.forEach(function (o, i) { if (samePin(o, q)) at = i; });
+    if (at >= 0) state.pins.splice(at, 1); else state.pins.push(q);
+    afterPins();
+  }
+  function afterPins() {
+    save();
+    $("unpin").textContent = state.pins.length ? "Unpin all (" + state.pins.length + ")" : "Unpin all";
+    $("unpin").disabled = !state.pins.length;
+    if (!NOEYE) repaint();
+    drawXt();
+  }
+  function pinNote(text, ax, ay) {
+    return { text: text, showarrow: true, arrowhead: 0, arrowwidth: 1, arrowcolor: css("--ink"),
+             ax: ax === undefined ? 40 : ax, ay: ay === undefined ? -40 : ay, align: "left",
+             bgcolor: css("--card"), bordercolor: css("--ink"), borderwidth: 1, borderpad: 3,
+             font: { size: 10, color: css("--ink") }, captureevents: true };
+  }
+  // a dragged label: keep where it went; a click on a label: unpin it
+  function pinEvents(div, getPins) {
+    div.on("plotly_relayout", function (ev) {
+      var moved = false, ps = getPins();
+      Object.keys(ev).forEach(function (k) {
+        var m = /^annotations\[(\d+)\]\.(ax|ay)$/.exec(k);
+        if (m && ps[+m[1]]) { ps[+m[1]][m[2]] = Math.round(+ev[k]); moved = true; }
+      });
+      if (moved) save();
+    });
+    div.on("plotly_clickannotation", function (ev) {
+      var q = getPins()[ev.index];
+      if (q) togglePin(q);
+    });
+  }
+  $("clickmode").value = state.clickmode;
+  $("clickmode").onchange = function () { state.clickmode = this.value; save(); };
+  $("unpin").onclick = function () { state.pins = []; afterPins(); };
   document.addEventListener("keydown", function (e) {
     var t = e.target;
     if (e.key === "Escape" && !(t && (t.tagName === "INPUT" || t.tagName === "SELECT")) && nPicked()) setPicks([], false);
@@ -450,14 +502,18 @@
   }
   var specs = [];  // the plots drawn: repainted in place when the highlighted bits change (zoom kept)
   function scatter(div, list, xs, ys, title, xt, yt, line, worst) {
-    var spec = { div: div, list: list, xs: xs, ys: ys, title: title, xt: xt, yt: yt, line: line, worst: worst };
+    var spec = { div: div, list: list, xs: xs, ys: ys, title: title, xt: xt, yt: yt, line: line, worst: worst,
+                 id: div.getAttribute("data-c"), pins: [] };
     specs.push(spec);
     paint(spec, true);
     plotted.push(div);
     div.on("plotly_click", function (ev) {
       var pt = ev.points && ev.points[0];
-      if (pt && pt.customdata) choose(pt.customdata[0], ev.event || {}, null, pt.customdata[1]);
+      if (!pt || !pt.customdata) return;
+      if (pinMode(ev.event)) togglePin({ scen: state.scen, target: state.target, plot: spec.id, b: pt.customdata[1] });
+      else choose(pt.customdata[0], ev.event || {}, null, pt.customdata[1]);
     });
+    pinEvents(div, function () { return spec.pins; });
     div.on("plotly_selected", function (ev) {
       if (!ev || !ev.points) return;
       var ids = [];
@@ -501,7 +557,21 @@
     var lay = layoutFor(spec.title, spec.xt, spec.yt);
     lay.uirevision = "keep";
     lay.clickmode = "event";
-    Plotly.react(div, traces, lay, { displaylogo: false, responsive: true });
+    // pinned labels: what the hover label says
+    spec.pins = [];
+    lay.annotations = [];
+    pinsOf(spec.id).forEach(function (q) {
+      var i = -1;
+      list.forEach(function (b, j) { if (bid(b) === q.b) i = j; });
+      if (i < 0 || xs[i] === null || !isFinite(xs[i])) return;
+      var b = list[i];
+      spec.pins.push(q);
+      lay.annotations.push(Object.assign(pinNote(
+        "<b>" + esc(b.net) + "</b> · " + esc(b.model) + (b.byte ? " · byte " + esc(b.byte) : "") +
+        "<br>" + esc(spec.xt) + ": " + fmt(xs[i], 3) + "<br>" + esc(spec.yt) + ": " + fmt(ys[i], 2), q.ax, q.ay),
+        { x: xs[i], y: ys[i], xref: "x", yref: "y" }));
+    });
+    Plotly.react(div, traces, lay, { displaylogo: false, responsive: true, edits: { annotationTail: true } });
   }
   function drawPlots() {
     plotted.forEach(function (d) { Plotly.purge(d); });
@@ -532,6 +602,7 @@
       });
       var div = document.createElement("div");
       div.className = "plot";
+      div.setAttribute("data-c", "fit|" + m);
       box.appendChild(div);
       var f = fitOf(m);
       var xs = list.map(function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; });
@@ -686,7 +757,20 @@
     });
     traces.push({ x: f, y: tot, type: "scatter", mode: "lines", name: totName,
                   line: { width: 2.4, color: css("--ink") }, hovertemplate: totName + " %{x:.3f} GHz: %{y:.2f}<extra></extra>" });
+    var curveName = function (ci) { return ci < b.xt.length ? b.xt[ci][0] + " " + b.xt[ci][1] : totName; };
     var lay = layoutFor(b.net + " · " + b.model + " · " + b.scen, "frequency (GHz)", yt);
+    // pinned labels: a curve's value at a frequency
+    var plotId = "xt:" + view, shown = [];
+    lay.annotations = [];
+    pinsOf(plotId, bid(b)).forEach(function (q) {
+      var ci = -1;
+      traces.forEach(function (t, k) { if (curveName(k) === q.c) ci = k; });
+      var j = f.indexOf(q.x);
+      if (ci < 0 || j < 0 || traces[ci].y[j] === null || traces[ci].y[j] === undefined) return;
+      shown.push(q);
+      lay.annotations.push(Object.assign(pinNote("<b>" + esc(q.c) + "</b><br>" + fmt(q.x, 3) + " GHz: " +
+        fmt(traces[ci].y[j], 2) + (view === "cum" ? " %" : " dB"), q.ax, q.ay), { x: q.x, y: traces[ci].y[j], xref: "x", yref: "y" }));
+    });
     lay.showlegend = true; lay.hovermode = "x"; lay.margin.r = 10;
     lay.legend = { font: { size: 10 } };
     var nyq = b.gbps / 2, shapes = [{ type: "line", xref: "x", yref: "paper", x0: nyq, x1: nyq, y0: 0, y1: 1,
@@ -699,12 +783,27 @@
       var mx = -1e9; ys.concat([tot]).forEach(function (c) { c.forEach(function (v) { if (v !== null && v > mx) mx = v; }); });
       lay.yaxis.range = [mx - (view === "den" ? 60 : 80), mx + 3];
     }
-    Plotly.newPlot(div, traces, lay, { displaylogo: false, responsive: true });
+    Plotly.newPlot(div, traces, lay, { displaylogo: false, responsive: true, edits: { annotationTail: true } });
+    // a click picks the curve nearest the pointer among those at that frequency
+    div.on("plotly_click", function (ev) {
+      if (!pinMode(ev.event) || !ev.points || !ev.points.length) return;
+      var fl = div._fullLayout, top = div.getBoundingClientRect().top + fl._size.t, best = null, bd = Infinity;
+      ev.points.forEach(function (pt) {
+        if (pt.y === null || pt.y === undefined) return;
+        var d = Math.abs(top + fl.yaxis.l2p(pt.y) - ev.event.clientY);
+        if (d < bd) { bd = d; best = pt; }
+      });
+      if (best) togglePin({ scen: state.scen, target: state.target, plot: plotId, b: bid(b),
+                            c: curveName(best.curveNumber), x: best.x });
+    });
+    pinEvents(div, function () { return shown; });
   }
 
   function draw() { if (!NOEYE) { drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
   draw();
   showPickCount();
+  $("unpin").textContent = state.pins.length ? "Unpin all (" + state.pins.length + ")" : "Unpin all";
+  $("unpin").disabled = !state.pins.length;
 })();
 </script>
 </body>
