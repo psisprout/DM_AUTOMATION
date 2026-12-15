@@ -547,6 +547,126 @@ class Flow(unittest.TestCase):
         self.assertEqual(C.fmt_q2(float("nan")), "-")
 
 
+class Sets(unittest.TestCase):
+    """Eye rows naming ch0 / ch1 while pkg_, board_ and full_ ch0 / ch1 are analysed."""
+
+    K = {"pkg": (0.3, 0.9), "board": (1.0, 0.4), "full": (0.8, 0.7)}
+
+    @classmethod
+    def setUpClass(cls):
+        p, nets = Project(), {}
+        for seg, ks in cls.K.items():
+            for ch, k in enumerate(ks):
+                n, _ = fx.channel(k)
+                add_model(p, n, f"{seg}_ch{ch}")
+                nets[f"{seg}_ch{ch}"] = n
+        fx.lp5_scenarios(p, "SoC", "DRAM", gbps=8.0)
+        for s in p.scenarios:
+            s.vtf = True
+            s.vtf_tx = TermRule(type="rc_parallel", r=40.0, c=0.8e-12)
+            s.vtf_rx = TermRule(type="rc_parallel", r=60.0, c=0.6e-12)
+        cls.p, cls.nets = p, nets
+        cls.a = Analysis(p, nets).build()
+        cls.st = C.EyeSettings(basis="vtf", rise_ps=30.0, rx_bw=0.75)
+
+    def rows(self, func, scenarios=("WRITE", "READ")):
+        """Rows naming ch0 / ch1, the eye ``func`` of the board set's bit."""
+        probe = C.correlate(self.a, [C.EyeRow(0, n, s, f"ch{c}", values={"eye_ps": 0.0})
+                                     for c in range(2) for s in scenarios for n in BYTE], self.st)
+        board = [b for b in probe.bits if b.group == "board"]
+        return [C.EyeRow(i + 2, b.net, b.scenario, b.unit, values={"eye_ps": func(b)})
+                for i, b in enumerate(board)]
+
+    def test_names(self):
+        self.assertEqual(C.set_label("pkg_ch0", "ch0"), "pkg")
+        self.assertEqual(C.set_label("SoC_PKG_ch0_ext", "CH-0"), "SoC_PKG_ext")
+        self.assertEqual(C.set_label("pkg.ch0.x", "ch0"), "pkg.x")
+        self.assertEqual(C.set_label("pkg_ch10", "ch1"), "")
+        # a number does not run on: ch1 is not in ch10
+        self.assertEqual(C.match_model("ch1", ["a_ch1", "a_ch10"]), ("a_ch1", []))
+        models = ["pkg_ch0", "pkg_ch1", "full_ch0", "full_ch1"]
+        self.assertEqual(C.model_sets(["ch0", "ch1", "ch0"], models),
+                         (["pkg", "full"], {"ch0": {"pkg": "pkg_ch0", "full": "full_ch0"},
+                                            "ch1": {"pkg": "pkg_ch1", "full": "full_ch1"}}))
+        # most rows name one model: a name that fits several is a mistake, not sets
+        self.assertEqual(C.model_sets(["revA", "revB", "rev"], ["revA", "revB"]), ([], {}))
+        self.assertEqual(C.model_sets(["ch0"], ["pkg_ch0", "pkg_ch1"]), ([], {}))
+
+    def test_each_set_on_its_own_and_compared(self):
+        rows = self.rows(lambda b: 40 - 2 * b.wtd["PSXT"])
+        res = C.correlate(self.a, rows, self.st)
+        self.assertEqual(res.groups, ["pkg", "board", "full"])
+        self.assertEqual(C.matched_line(res, len(rows)),
+                         "36 row(s) matched of 36 - 3 sets, each correlated on its own and "
+                         "compared: pkg 36 bits (2 models), board 36 bits (2 models), "
+                         "full 36 bits (2 models).")
+        self.assertEqual(res.scenarios()[:3], ["WRITE · pkg", "WRITE · board", "WRITE · full"])
+        self.assertEqual(res.view_parts("READ · full"), ("READ", "full"))
+        # every set: its own models together, the same eye values
+        for g in res.groups:
+            st = res.stat(f"WRITE{C.VIEW_SEP}{g}", "eye_ps", "wtd", "PSXT")
+            self.assertEqual((st.n, st.models), (18, 2))
+        self.assertAlmostEqual(res.stat("WRITE · board", "eye_ps", "wtd", "PSXT").r, -1.0, places=6)
+        same = {(b.unit, b.scenario, b.net): b.eye["eye_ps"] for b in res.bits if b.group == "board"}
+        for b in res.bits:
+            self.assertEqual(b.eye["eye_ps"], same[(b.unit, b.scenario, b.net)])
+            self.assertEqual(b.model, f"{b.group}_{b.unit}")
+        # the comparison: board, and surely
+        self.assertEqual(len(res.compares), 2)
+        cmp = res.compare("WRITE", "eye_ps")
+        self.assertEqual((cmp.n, cmp.top, cmp.verdict), (18, "board", "clear"))
+        self.assertEqual(cmp.best["board"], "wtd|PSXT")
+        self.assertAlmostEqual(cmp.win["board"], 1.0)
+        self.assertAlmostEqual(sum(cmp.win.values()), 1.0)
+        self.assertAlmostEqual(sum(cmp.cand_win["wtd|PSXT"].values()), 1.0)
+        self.assertEqual(max(cmp.cand_win["wtd|PSXT"], key=cmp.cand_win["wtd|PSXT"].get), "board")
+        text = C.compare_lines(res, cmp)
+        self.assertTrue(text[0].startswith("WRITE - Eye width (ps) - sets pkg, board, full: the "
+                                           "eye follows board most"), text[0])
+        self.assertIn("each set's best (its own verdict): board VTF-PSXT@RX @wtd r -1.00 (clear)",
+                      text[1])
+        summary = C.summary_lines(res)
+        self.assertEqual(summary[0], text[0])
+        self.assertIn("WRITE · pkg - Eye width (ps) (18 bits), Pearson r per reading:", summary)
+
+    def test_outputs(self):
+        rows = self.rows(lambda b: 40 - 2 * b.wtd["PSXT"], scenarios=("WRITE",))
+        rows.append(C.EyeRow(99, "DQ0", "READ", "full_ch1", values={"eye_ps": 50.0}))
+        res = C.correlate(self.a, rows, self.st)
+        one = [b for b in res.bits if b.row == 99]
+        self.assertEqual([(b.model, b.group, b.unit) for b in one], [("full_ch1", "full", "ch1")])
+        with tempfile.TemporaryDirectory() as tmp:
+            bits, xt, stats = C.write_csv(res, os.path.join(tmp, "eye.csv"))
+            with open(bits, encoding="utf-8-sig") as fh:
+                table = list(csv.DictReader(fh))
+            self.assertEqual(len(table), 3 * 18 + 1)
+            self.assertEqual({(r["set"], r["row_model"]) for r in table if r["model"] == "pkg_ch1"},
+                             {("pkg", "ch1")})
+            with open(xt, encoding="utf-8-sig") as fh:
+                self.assertEqual(next(csv.reader(fh))[:3], ["model", "set", "scenario"])
+            with open(stats, encoding="utf-8-sig") as fh:
+                st = list(csv.DictReader(fh))
+            cmp = [r for r in st if r["kind"] == "set_compare"]
+            self.assertEqual([(r["scenario"], r["set"], r["rank"]) for r in cmp][:1],
+                             [("WRITE", "pkg", "3")])
+            top = [r for r in cmp if r["rank"] == "1"]
+            self.assertEqual([(r["set"], r["metric"]) for r in top], [("board", "VTF-PSXT@RX @wtd")])
+            self.assertTrue(top[0]["note"].startswith("clear"))
+            self.assertEqual({r["set"] for r in st if r["kind"] == "single"}, {"pkg", "board", "full"})
+            self.assertEqual({r["scenario"] for r in st if r["kind"] == "single"}, {"WRITE", "READ"})
+            html = C.write_html(res, os.path.join(tmp, "eye.html"))
+            with open(html, encoding="utf-8") as fh:
+                page = fh.read()
+            data = json.loads(page.split('<script type="application/json" id="data">', 1)[1]
+                              .split("</script>", 1)[0])
+            self.assertEqual(data["groups"], ["pkg", "board", "full"])
+            self.assertEqual(data["views"]["WRITE · board"], ["WRITE", "board"])
+            self.assertEqual(data["compares"][0]["top"], "board")
+            self.assertEqual({b["unit"] for b in data["bits"]}, {"ch0", "ch1"})
+            self.assertIn('id="grp"', page)
+            self.assertIn("Which set the eye follows", page)
+
+
 class ProjectAndCli(unittest.TestCase):
     def test_settings_round_trip_and_cli(self):
         if not os.path.exists(os.path.join(fx.DATA, "lp5_revA.s41p")):

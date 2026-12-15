@@ -83,6 +83,10 @@
   .pickbar .n { color: var(--accent); font-weight: 600; }
   #bits tr.worst td { color: var(--bad); font-weight: 600; }
   .muted { color: var(--muted); }
+  #sets tr[data-g] { cursor: pointer; }
+  #sets tr[data-g]:hover td { background: var(--grid); }
+  #sets tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--accent); font-weight: 700; }
+  #sets td.off { color: var(--muted); }
   .bar2 { margin: 2px 0 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   @media (max-width: 1100px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
@@ -95,6 +99,7 @@
 <div id="msgs"></div>
 <div class="bar">
   <label>Scenario <select id="scen"></select></label>
+  <label id="grplab" style="display:none" title="The eye rows name a channel (ch0) that several models share, one in each set (pkg_ch0, board_ch0, full_ch0):&#10;each set is correlated on its own. The table at the top compares them.">Set <select id="grp"></select></label>
   <label class="eyeonly">Target <select id="target"></select></label>
   <label class="eyeonly">Colour by <select id="colour"><option value="byte">Byte</option><option value="model">Model</option></select></label>
   <label class="eyeonly">Mark worst <input type="number" id="worst" min="0" max="50"> bits</label>
@@ -107,6 +112,20 @@
   <button id="theme" title="Light / dark">◐</button>
 </div>
 <main>
+  <section class="card eyeonly" id="setcard" style="display:none">
+    <h2>Which set the eye follows</h2>
+    <div id="setverdict"></div>
+    <div class="tablewrap"><table id="sets"></table></div>
+    <div class="note">The eye rows name a channel (ch0, ch1 ...) that a model in every set shares (pkg_ch0, board_ch0,
+      full_ch0): the same eye values against each set's metrics, each set with its own models together. Each set's
+      <b>best</b>: its candidate with the strongest r the physical way, on the rows every set has. <b>First in</b>: share of
+      the resamples of those rows in which that set's best beats every other set's best. Per candidate, the set with the
+      strongest r is marked (hover: how often it is strongest). <b>Own verdict</b>: the set's own ranking below.
+      A part on its own (a package or a board) is computed with the VTF terminations of the scenario at its open ends, not
+      with the rest of the channel. A part ahead of the full channel means its differences are what the eye follows; when
+      two sets' readings move together across the rows (see the notes), the eye cannot tell them apart. Click a row to
+      look at that set.</div>
+  </section>
   <section class="card eyeonly">
     <h2>What the eye follows</h2>
     <div id="verdict"></div>
@@ -180,6 +199,8 @@
                 colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {}, pins: [], clickmode: "pick" };
   try { var saved = JSON.parse(store.getItem(SKEY) || "{}"); for (var k in saved) state[k] = saved[k]; } catch (e) {}
   if (D.scenarios.indexOf(state.scen) < 0) state.scen = D.scenarios[0] || "";
+  var GROUPS = D.groups || [], VIEWS = D.views || {};
+  var HASSETS = GROUPS.length > 0;
   if (!D.targets[state.target]) state.target = Object.keys(D.targets)[0] || "eye_ps";
   if (!state.pick || typeof state.pick !== "object") state.pick = {};
   if (!Array.isArray(state.pins)) state.pins = [];
@@ -200,11 +221,37 @@
     $("msgs").innerHTML = '<div class="msgs"><b>Notes</b><ul>' +
       D.messages.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>";
   }
-  D.scenarios.forEach(function (s) { $("scen").add(new Option(s, s)); });
+  // with sets: a scenario and a set pick the view ("WRITE · pkg") the statistics are kept under
+  function partsOf(v) { return VIEWS[v] || [v, ""]; }
+  function viewOf(sc, g) {
+    var hit = null, any = null;
+    D.scenarios.forEach(function (v) { var p = partsOf(v);
+      if (p[0] === sc && p[1] === g && hit === null) hit = v;
+      if (p[0] === sc && any === null) any = v; });
+    return hit !== null ? hit : any;
+  }
+  function baseScen() { return partsOf(state.scen)[0]; }
+  if (HASSETS) {
+    var bases = [];
+    D.scenarios.forEach(function (v) { var b = partsOf(v)[0]; if (bases.indexOf(b) < 0) bases.push(b); });
+    bases.forEach(function (s) { $("scen").add(new Option(s, s)); });
+    GROUPS.forEach(function (g) { $("grp").add(new Option(g, g)); });
+    $("grplab").style.display = "";
+    if (!NOEYE) $("setcard").style.display = "";
+  } else {
+    D.scenarios.forEach(function (s) { $("scen").add(new Option(s, s)); });
+  }
+  function showView() {
+    var p = partsOf(state.scen);
+    $("scen").value = HASSETS ? p[0] : state.scen;
+    if (HASSETS) $("grp").value = p[1];
+  }
+  function setView(v) { if (v === null || v === undefined || v === state.scen) return; state.scen = v; showView(); save(); draw(); }
   Object.keys(D.targets).forEach(function (t) { $("target").add(new Option(D.targets[t], t)); });
-  $("scen").value = state.scen; $("target").value = state.target;
+  showView(); $("target").value = state.target;
   $("colour").value = state.colour; $("worst").value = state.worst;
-  $("scen").onchange = function () { state.scen = this.value; save(); draw(); };
+  $("scen").onchange = function () { setView(HASSETS ? viewOf(this.value, $("grp").value) : this.value); };
+  $("grp").onchange = function () { setView(viewOf($("scen").value, this.value)); };
   $("target").onchange = function () { state.target = this.value; save(); draw(); };
   $("colour").onchange = function () { state.colour = this.value; save(); drawPlots(); };
   $("worst").onchange = function () { state.worst = Math.max(0, parseInt(this.value, 10) || 0); save(); draw(); };
@@ -245,7 +292,8 @@
   function bid(b) { return b.model + "|" + b.net + "|" + b.rx; }
 
   // ---- highlighted bits: by model and net, so a net stays highlighted in every scenario -------
-  function pid(b) { return b.model + "|" + b.net; }
+  // (with sets by what the eye row names - ch0 - so it also stays in every set)
+  function pid(b) { return (b.unit || b.model) + "|" + b.net; }
   function isPicked(b) { return !!state.pick[pid(b)]; }
   function nPicked() { return Object.keys(state.pick).length; }
   function showPickCount() {
@@ -296,6 +344,7 @@
     var out = [];
     D.bits.forEach(function (b) {
       var fields = [b.net, b.model, "byte" + b.byte, "byte " + b.byte, b.byte];
+      if (b.unit) fields.push(b.unit, b.grp);
       var ok = alts.some(function (ws) { return ws.every(function (rx) { return fields.some(function (f) { return rx.test(f); }); }); });
       if (ok && out.indexOf(pid(b)) < 0) out.push(pid(b));
     });
@@ -428,6 +477,65 @@
         d.scrollIntoView({ behavior: "smooth", block: "center" });
         d.classList.add("flash"); setTimeout(function () { d.classList.remove("flash"); }, 1500);
       };
+    });
+  }
+
+  // ---- which set the eye follows ---------------------------------------------------------------
+  function comparison() {
+    var out = null;
+    (D.compares || []).forEach(function (c) { if (c.scen === baseScen() && c.target === state.target) out = c; });
+    return out;
+  }
+  function drawSets() {
+    if (!HASSETS) return;
+    var c = comparison();
+    if (!c || !c.top) {
+      $("setverdict").innerHTML = '<div class="verdict">' + esc(c && c.text.length ? c.text[0] : "The sets could not be compared here.") + "</div>";
+      $("sets").innerHTML = "";
+      return;
+    }
+    var head = c.scen + " - " + D.targets[c.target] + " - sets " + c.groups.join(", ") + ": ";
+    var v = '<div class="verdict">' + esc((c.text[0] || "").replace(head, "")) + '<span class="tag' +
+            (c.verdict === "clear" ? "" : " weak") + '">' + esc(VERDICT[c.verdict] || c.verdict) + "</span></div>";
+    var notes = c.text.slice(1).filter(function (l) { return l.indexOf("  each set") !== 0; });
+    if (notes.length) v += '<ul class="notes">' + notes.map(function (l) { return "<li>" + esc(l.replace(/^\s+(note: )?/, "")) + "</li>"; }).join("") + "</ul>";
+    $("setverdict").innerHTML = v;
+    var cands = [];
+    methods.forEach(function (m) { D.metrics.forEach(function (k) { cands.push(m + "|" + k); }); });
+    var strongest = {};
+    cands.forEach(function (cc) {
+      var best = null, bs = -Infinity, sign = D.expect[cid(cc).metric];
+      c.groups.forEach(function (g) { var r = c.r[g] ? c.r[g][cc] : null;
+        if (r !== null && r !== undefined && isFinite(r) && r * sign > bs) { bs = r * sign; best = g; } });
+      strongest[cc] = best;
+    });
+    var order = c.groups.slice().sort(function (a, b) { return (c.score[b] || -9) - (c.score[a] || -9); });
+    var h = '<tr><th class="l" rowspan="2">Set</th><th class="l" rowspan="2">best</th><th rowspan="2">r</th><th class="l" rowspan="2">first in</th>' +
+            '<th class="l" rowspan="2">own verdict</th>';
+    methods.forEach(function (m) { h += '<th class="grp sep" colspan="' + D.metrics.length + '">' + esc(D.short[m]) + "</th>"; });
+    h += "</tr><tr>";
+    methods.forEach(function () { D.metrics.forEach(function (k, i) { h += '<th class="' + (i === 0 ? "sep" : "") + '">' + esc(D.labels[k]) + "</th>"; }); });
+    h += "</tr>";
+    order.forEach(function (g) {
+      var b = c.best[g], w = c.win[g], view = viewOf(c.scen, g), rk = null;
+      D.rankings.forEach(function (k) { if (k.scen === view && k.target === state.target) rk = k; });
+      h += '<tr data-g="' + esc(g) + '" class="' + (view === state.scen ? "cur" : "") + '" title="Click: look at ' + esc(g) + '"><td class="l' +
+           (g === c.top ? " best" : "") + '">' + esc(g) + '</td><td class="l">' + (b ? esc(clabel(b)) : "–") + "</td><td>" +
+           sfmt(b ? c.r[g][b] : null, 2) + '</td><td class="l"><span class="win" style="width:' +
+           (w === null || w === undefined ? 0 : Math.round(60 * w)) + 'px"></span>' + pct(w) + '</td><td class="l">' +
+           (rk ? esc(VERDICT[rk.verdict] || rk.verdict) : "–") + "</td>";
+      cands.forEach(function (cc, i) {
+        var r = c.r[g] ? c.r[g][cc] : null, sign = D.expect[cid(cc).metric], cw = c.candWin[cc] ? c.candWin[cc][g] : null;
+        var cls = (i % D.metrics.length === 0 ? "sep" : "") + (strongest[cc] === g ? " best" : "") +
+                  (r !== null && r !== undefined && r * sign <= 0 ? " off" : "");
+        h += '<td class="' + cls + '" title="' + esc(g + " · " + clabel(cc)) + (cw === null || cw === undefined ? "" : ": the strongest of the sets in " + pct(cw) + " of the resamples") +
+             '">' + sfmt(r, 2) + "</td>";
+      });
+      h += "</tr>";
+    });
+    $("sets").innerHTML = h;
+    Array.prototype.forEach.call($("sets").querySelectorAll("tr[data-g]"), function (tr) {
+      tr.onclick = function () { setView(viewOf(c.scen, this.getAttribute("data-g"))); };
     });
   }
 
@@ -799,7 +907,7 @@
     pinEvents(div, function () { return shown; });
   }
 
-  function draw() { if (!NOEYE) { drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
+  function draw() { if (!NOEYE) { drawSets(); drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
   draw();
   showPickCount();
   $("unpin").textContent = state.pins.length ? "Unpin all (" + state.pins.length + ")" : "Unpin all";

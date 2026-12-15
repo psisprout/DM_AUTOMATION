@@ -39,6 +39,12 @@ the share of wins, per candidate and per mechanism (loss / reflection /
 crosstalk), the interval of the winner's lead over the runner-up and a check
 against chance give the verdict: *clear*, *lead*, *tie*, *none* (nothing
 tracks the eye) or *models* (only the difference between models does).
+
+Sets: when the eye rows name a channel ("ch0") that several analysed models
+share, each in a set of its own (``pkg_ch0``, ``board_ch0``, ``full_ch0``),
+every set is correlated on its own - its models together, as above - and the
+sets are compared on the same rows: the rows are resampled and each time the
+set whose best reading follows the eye most wins.
 """
 
 from __future__ import annotations
@@ -100,6 +106,8 @@ LEAD_WIN = 0.5
 MIN_RANK_BITS = 6
 #: a metric spreading less than this across the bits (standard deviation, dB) gives a noise r
 SMALL_SPREAD = 0.02
+#: between a scenario and a set in the names results are kept under ("WRITE · pkg")
+VIEW_SEP = " · "
 _Z95 = 1.959964
 
 _KINDS = {
@@ -450,6 +458,14 @@ class Bit:
     coverage: float = float("nan")  # share of the weight inside the file's range
     edge_ps: float = float("nan")  # the driver's 20-80 % edge used for this bit
     pred: Dict[str, float] = field(default_factory=dict)  # "method|target" -> fitted value
+    group: str = ""  # its set ("pkg", "board", "full") when the eye rows are compared across sets
+    unit: str = ""  # with sets: what the eye row names ("ch0"), the same in every set
+    row: int = 0  # the eye row's line
+
+    @property
+    def view(self) -> str:
+        """What its statistics are kept under: the scenario, or "scenario · set"."""
+        return f"{self.scenario}{VIEW_SEP}{self.group}" if self.group else self.scenario
 
     def metric(self, method: str, metric: str) -> float:
         d = self.nyq if method == "nyq" else self.wtd
@@ -550,6 +566,28 @@ class Ranking:
 
 
 @dataclass
+class SetCompare:
+    """Which set (pkg / board / full ...) the eye follows most, on the rows every set has."""
+
+    scenario: str
+    target: str
+    groups: List[str] = field(default_factory=list)
+    n: int = 0  # eye rows in every set, with every candidate
+    best: Dict[str, str] = field(default_factory=dict)  # set -> its strongest candidate (same rows)
+    score: Dict[str, float] = field(default_factory=dict)  # set -> that candidate's r, physical way
+    r: Dict[str, Dict[str, float]] = field(default_factory=dict)  # set -> candidate -> r (same rows)
+    win: Dict[str, float] = field(default_factory=dict)  # set -> share of resamples its best wins
+    #: candidate -> set -> share of resamples in which that set's reading is the strongest
+    cand_win: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    top: str = ""
+    runner: str = ""
+    lead_lo: float = float("nan")  # the top set's best score minus the runner-up's, 95 %
+    lead_hi: float = float("nan")
+    verdict: str = ""  # clear / lead / tie / none / few
+    notes: List[str] = field(default_factory=list)
+
+
+@dataclass
 class EyeResult:
     settings: EyeSettings
     bits: List[Bit] = field(default_factory=list)
@@ -561,9 +599,29 @@ class EyeResult:
     messages: List[str] = field(default_factory=list)
     #: model -> the report's frequency grid (Hz) for the aggressor curves
     freqs: Dict[str, np.ndarray] = field(default_factory=dict, repr=False)
+    #: the sets compared ("pkg", "board", "full"), empty when the rows name their models
+    groups: List[str] = field(default_factory=list)
+    compares: List[SetCompare] = field(default_factory=list)
 
     def scenarios(self) -> List[str]:
+        """What the statistics are kept under: the scenarios, or with sets "scenario · set"."""
+        return _unique(b.view for b in self.bits)
+
+    def base_scenarios(self) -> List[str]:
         return _unique(b.scenario for b in self.bits)
+
+    def view_parts(self, view: str) -> Tuple[str, str]:
+        """(scenario, set) of a view."""
+        for b in self.bits:
+            if b.view == view:
+                return b.scenario, b.group
+        return view, ""
+
+    def compare(self, scen: str, target: str) -> Optional[SetCompare]:
+        for c in self.compares:
+            if (c.scenario, c.target) == (scen, target):
+                return c
+        return None
 
     def targets(self) -> List[str]:
         return [t for t in TARGETS if any(t in b.eye for b in self.bits)]
@@ -768,6 +826,18 @@ def _match(name: str, options: Sequence[str]) -> Optional[str]:
     return nn.get(_norm(name))
 
 
+def _name_rx(name: str):
+    """A name found inside another, case and punctuation blind; a number does not run on
+    ("ch1" is not in "ch10")."""
+    key = _norm(name)
+    if not key:
+        return None
+    body = r"[^a-z0-9]*".join(re.escape(c) for c in key)
+    pre = r"(?<![0-9])" if key[0].isdigit() else ""
+    post = r"(?![0-9])" if key[-1].isdigit() else ""
+    return re.compile(pre + body + post, re.I)
+
+
 def match_model(name: str, models: Sequence[str]) -> Tuple[Optional[str], List[str]]:
     """The model a row names: exact, then case / punctuation blind, then the one model whose
     name holds the row's name or is held in it ("revA" -> "lp5_revA").  Returns (model, [])
@@ -775,13 +845,66 @@ def match_model(name: str, models: Sequence[str]) -> Tuple[Optional[str], List[s
     hit = _match(name, models)
     if hit:
         return hit, []
-    key = _norm(name)
-    if not key:
+    rx = _name_rx(name)
+    if rx is None:
         return None, []
-    near = [m for m in models if _norm(m) and (key in _norm(m) or _norm(m) in key)]
+    near = []
+    for m in models:
+        mx = _name_rx(m)
+        if mx is not None and (rx.search(m) or mx.search(name)):
+            near.append(m)
     if len(near) == 1:
         return near[0], []
     return None, near
+
+
+def set_label(model: str, name: str) -> str:
+    """What is left of a model's name without what an eye row names: "pkg_ch0" less "ch0"
+    is "pkg", "SoC_PKG_ch0_ext" less "ch0" is "SoC_PKG_ext"; "" if the name is not in it."""
+    rx = _name_rx(name)
+    m = rx.search(model) if rx is not None else None
+    if not m:
+        return ""
+    rest = model[:m.start()] + model[m.end():]
+    rest = re.sub(r"[\W_]+", lambda x: x.group(0)[0], rest)
+    return re.sub(r"^[\W_]+|[\W_]+$", "", rest)
+
+
+def model_sets(names: Sequence[str], models: Sequence[str]
+               ) -> Tuple[List[str], Dict[str, Dict[str, str]]]:
+    """Eye rows that name what several models share ("ch0" of pkg_ch0, board_ch0, full_ch0),
+    one model in each set: the sets in order (pkg, board, full) and, per such name, its model
+    in each set.  ([], {}) when fewer than two sets come out, or when more rows name a single
+    model than name a channel of the sets (then a name that fits several is a mistake)."""
+    sets: Dict[str, Dict[str, str]] = {}
+    order: List[str] = []
+    n_set = n_one = 0
+    for name in names:
+        if not name:
+            continue
+        hit, near = match_model(name, models)
+        if hit:
+            n_one += 1
+            continue
+        if name in sets:
+            n_set += 1
+            continue
+        if len(near) < 2:
+            continue
+        labels: Dict[str, str] = {}
+        for m in near:
+            lab = set_label(m, name)
+            if not lab or lab in labels:
+                labels = {}
+                break
+            labels[lab] = m
+        if labels:
+            sets[name] = labels
+            n_set += 1
+            order += [lab for lab in labels if lab not in order]
+    if len(order) < 2 or n_set <= n_one:
+        return [], {}
+    return order, sets
 
 
 def bits_per_model(res: "EyeResult") -> List[Tuple[str, int]]:
@@ -794,6 +917,15 @@ def bits_per_model(res: "EyeResult") -> List[Tuple[str, int]]:
 
 def matched_line(res: "EyeResult", n_rows: int) -> str:
     """"36 bit(s) matched of 36 row(s) - 2 models analysed together: revA 18, revB 18." """
+    if res.groups:
+        per = []
+        for g in res.groups:
+            mine = [b for b in res.bits if b.group == g]
+            n_m = len(_unique(b.model for b in mine))
+            per.append(f"{g} {len(mine)} bits" + (f" ({n_m} models)" if n_m > 1 else ""))
+        return (f"{len(_unique(b.row for b in res.bits))} row(s) matched of {n_rows} - "
+                f"{len(res.groups)} sets, each correlated on its own and compared: "
+                + ", ".join(per) + ".")
     line = f"{len(res.bits)} bit(s) matched of {n_rows} row(s)"
     per = bits_per_model(res)
     if len(per) > 1:
@@ -924,6 +1056,13 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
     reader = _Reader(analysis, st)
     seen: Dict[tuple, int] = {}
     unmatched: Dict[str, List[str]] = {}
+    # sets: rows naming "ch0" of pkg_ch0 / board_ch0 / full_ch0 go to every set
+    groups, sets = model_sets([r.model for r in rows], models)
+    res.groups = groups
+    set_of: Dict[str, Tuple[str, str]] = {}  # model -> (its set, what the rows call it)
+    for name, labels in sets.items():
+        for lab, m in labels.items():
+            set_of.setdefault(m, (lab, name))
 
     def miss(why: str, what: str) -> None:
         unmatched.setdefault(why, []).append(what)
@@ -941,8 +1080,10 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         else:
             miss("no scenario column and the project has several scenarios", where)
             continue
-        # model
-        if row.model:
+        # model: one, or with sets one in each
+        if row.model and row.model in sets:
+            targets = [(lab, m, row.model) for lab, m in sets[row.model].items()]
+        elif row.model:
             alias, near = match_model(row.model, models)
             if alias is None:
                 if near:
@@ -952,50 +1093,63 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
                     miss(f"model not analysed (analysed: {', '.join(models)})",
                          f"{where} ({row.model})")
                 continue
+            targets = [("", alias, "")]
         elif default_model:
-            alias = default_model
+            targets = [("", default_model, "")]
         else:
             miss(f"no model column and {len(models)} models are analysed: add a model column "
                  f"or pick the model for rows without one", where)
             continue
-        md = analysis.models[alias]
-        roles = md.roles.get(scen, {})
-        net = _match_net(row.net, list(roles), proj.locations)
-        if net is None:
-            miss(f"net not driven in {scen}", f"{where}")
-            continue
-        if not keep(net):
-            miss(f"outside the victim filter ({st.victims})", where)
-            continue
-        tx, _, outs = roles[net]
-        if not outs:
-            miss(f"net has no OUT port in {scen}", where)
-            continue
-        rx = outs[0][0]
-        if row.rx:
-            got = _match(row.rx, [o for o, _ in outs])
-            if got is None:
-                miss("receiving side not an OUT port of the net", f"{where} ({row.rx})")
+        if groups and not targets[0][0]:
+            # a row naming one model while the others name the sets' channels: its model's set
+            lab, name = set_of.get(targets[0][1], ("", ""))
+            if not lab:
+                miss(f"model in none of the sets ({', '.join(groups)})",
+                     f"{where} ({targets[0][1]})")
                 continue
-            rx = got
-        elif len(outs) > 1:
-            msgs.append(f"{alias} / {scen} / {net}: {len(outs)} OUT ports, {rx} used "
-                        f"(add an rx column to pick)")
-        keys = metric_keys(st.basis, scen, net, tx, rx)
-        if any(analysis.item(alias, k) is None for k in keys.values()):
-            if st.basis == "vtf":
-                miss("VTF is off for the scenario (tab 2), or use the S-parameter basis",
-                     f"{where} ({scen})")
-            else:
-                miss("metric missing", where)
-            continue
-        ident = (alias, scen, net, rx)
-        if ident in seen:
-            msgs.append(f"line {row.line}: {alias} / {scen} / {net} repeats line "
-                        f"{seen[ident]}; the later row is used")
-            res.bits = [b for b in res.bits if (b.model, b.scenario, b.net, b.rx) != ident]
-        seen[ident] = row.line
-        res.bits.append(reader.bit(alias, scen, net, tx, rx, row.byte, row.values))
+            targets = [(lab, targets[0][1], name)]
+        for group, alias, unit in targets:
+            at = f"{where} [{alias}]" if group else where
+            md = analysis.models[alias]
+            roles = md.roles.get(scen, {})
+            net = _match_net(row.net, list(roles), proj.locations)
+            if net is None:
+                miss(f"net not driven in {scen}", at)
+                continue
+            if not keep(net):
+                miss(f"outside the victim filter ({st.victims})", at)
+                continue
+            tx, _, outs = roles[net]
+            if not outs:
+                miss(f"net has no OUT port in {scen}", at)
+                continue
+            rx = outs[0][0]
+            if row.rx:
+                got = _match(row.rx, [o for o, _ in outs])
+                if got is None:
+                    miss("receiving side not an OUT port of the net", f"{at} ({row.rx})")
+                    continue
+                rx = got
+            elif len(outs) > 1:
+                msgs.append(f"{alias} / {scen} / {net}: {len(outs)} OUT ports, {rx} used "
+                            f"(add an rx column to pick)")
+            keys = metric_keys(st.basis, scen, net, tx, rx)
+            if any(analysis.item(alias, k) is None for k in keys.values()):
+                if st.basis == "vtf":
+                    miss("VTF is off for the scenario (tab 2), or use the S-parameter basis",
+                         f"{at} ({scen})")
+                else:
+                    miss("metric missing", at)
+                continue
+            ident = (alias, scen, net, rx)
+            if ident in seen:
+                msgs.append(f"line {row.line}: {alias} / {scen} / {net} repeats line "
+                            f"{seen[ident]}; the later row is used")
+                res.bits = [b for b in res.bits if (b.model, b.scenario, b.net, b.rx) != ident]
+            seen[ident] = row.line
+            b = reader.bit(alias, scen, net, tx, rx, row.byte, row.values)
+            b.group, b.unit, b.row = group, unit, row.line
+            res.bits.append(b)
 
     for why, what in unmatched.items():
         more = f", ... (+{len(what) - 8})" if len(what) > 8 else ""
@@ -1005,7 +1159,13 @@ def correlate(analysis: Analysis, rows: Sequence[EyeRow],
         return res
     res.freqs = reader.freqs
     _finish_bits(analysis, res)
+    if groups:
+        found = [g for g in groups if any(b.group == g for b in res.bits)]
+        if len(found) < len(groups):
+            msgs.append("no bit in the set(s) " + ", ".join(g for g in groups if g not in found))
+        res.groups = found
     _statistics(res)
+    _compare_sets(res)
     return res
 
 
@@ -1070,7 +1230,7 @@ def _per_model(pts: Sequence[Bit], x: Sequence[float], y: Sequence[float]) -> Di
 
 def _statistics(res: EyeResult) -> None:
     for scen in res.scenarios():
-        bits = [b for b in res.bits if b.scenario == scen]
+        bits = [b for b in res.bits if b.view == scen]
         for method in METHODS:
             terms = METRICS
             good = [b for b in bits if all(math.isfinite(b.metric(method, m)) for m in terms)]
@@ -1243,6 +1403,100 @@ def _rank(res: EyeResult, scen: str, target: str, tb: Sequence[Bit]) -> Ranking:
     return rk
 
 
+def _compare_sets(res: EyeResult) -> None:
+    """Per scenario and target, the sets on the rows they all have: which set's strongest
+    reading follows the eye most.  The rows are resampled (the same rows for every set) and
+    each time the set with the highest r the physical way, its best candidate's, wins."""
+    if len(res.groups) < 2:
+        return
+    basis = res.settings.basis
+    cands = [cand_id(m, k) for m in METHODS for k in METRICS]
+    sign = np.array([EXPECT[c.split("|", 1)[1]] for c in cands], dtype=float)
+    for scen in res.base_scenarios():
+        for target in res.targets():
+            by: Dict[str, Dict[int, Bit]] = {}
+            for g in res.groups:
+                mine = {b.row: b for b in res.bits
+                        if b.scenario == scen and b.group == g and target in b.eye}
+                if mine:
+                    by[g] = mine
+            groups = list(by)
+            if len(groups) < 2:
+                continue
+            cmp = SetCompare(scen, target, groups)
+            res.compares.append(cmp)
+            rows = [r for r in by[groups[0]]
+                    if all(r in by[g] for g in groups)
+                    and all(math.isfinite(by[g][r].metric(*c.split("|", 1)))
+                            for g in groups for c in cands)]
+            cmp.n = len(rows)
+            if cmp.n < 3:
+                cmp.verdict = "few"
+                continue
+            n_g, n_c = len(groups), len(cands)
+            x = np.array([[[by[g][r].metric(*c.split("|", 1)) for c in cands] for g in groups]
+                          for r in rows])
+            y = np.array([by[groups[0]][r].eye[target] for r in rows], dtype=float)
+            flat = x.reshape(cmp.n, n_g * n_c)
+            sg = np.tile(sign, n_g)
+            obs = _scores(flat[None], y[None], sg)[0].reshape(n_g, n_c)
+            for gi, g in enumerate(groups):
+                cmp.r[g] = {c: float(obs[gi, ci] * sign[ci]) if np.isfinite(obs[gi, ci])
+                            else float("nan") for ci, c in enumerate(cands)}
+                ci = int(np.argmax(obs[gi]))
+                cmp.best[g] = cands[ci]
+                cmp.score[g] = float(obs[gi, ci]) if np.isfinite(obs[gi, ci]) else float("nan")
+            order = sorted(groups, key=lambda g: -cmp.score[g] if math.isfinite(cmp.score[g])
+                           else math.inf)
+            cmp.top, cmp.runner = order[0], order[1]
+            if cmp.n >= MIN_RANK_BITS:
+                rng = np.random.default_rng(BOOT_SEED)
+                idx = rng.integers(0, cmp.n, size=(N_BOOT, cmp.n))
+                sc = _scores(flat[idx], y[idx], sg).reshape(N_BOOT, n_g, n_c)
+                best = sc.max(axis=2)
+                first = np.argmax(best, axis=1)
+                cmp.win = {g: float(np.mean(first == gi)) for gi, g in enumerate(groups)}
+                each = np.argmax(sc, axis=1)  # per candidate, the set whose reading is strongest
+                cmp.cand_win = {c: {g: float(np.mean(each[:, ci] == gi))
+                                    for gi, g in enumerate(groups)}
+                                for ci, c in enumerate(cands)}
+                with np.errstate(invalid="ignore"):
+                    d = best[:, groups.index(cmp.top)] - best[:, groups.index(cmp.runner)]
+                d = d[np.isfinite(d)]
+                if len(d):
+                    cmp.lead_lo, cmp.lead_hi = (float(v) for v in np.percentile(d, [2.5, 97.5]))
+            top_rk = res.ranking(f"{scen}{VIEW_SEP}{cmp.top}", target)
+            if cmp.n < MIN_RANK_BITS:
+                cmp.verdict = "few"
+            elif not cmp.score[cmp.top] > 0 or (top_rk is not None
+                                                 and top_rk.verdict in ("none", "few")):
+                cmp.verdict = "none"
+            else:
+                w = cmp.win.get(cmp.top, 0.0)
+                cmp.verdict = ("clear" if w >= CLEAR_WIN and cmp.lead_lo > 0 else
+                               "lead" if w >= LEAD_WIN else "tie")
+            # what to keep in mind
+            more = {g: len(by[g]) for g in groups if len(by[g]) > cmp.n}
+            if more:
+                cmp.notes.append(f"compared on the {cmp.n} rows every set has, with every "
+                                 f"reading (" + ", ".join(f"{g} has {n}" for g, n in more.items())
+                                 + ")")
+            if top_rk is not None and top_rk.verdict == "models":
+                cmp.notes.append(f"inside {cmp.top} the strongest reading only follows the "
+                                 f"difference between its models, not the bits")
+            c = cmp.best[cmp.top]
+            ci, ti = cands.index(c), groups.index(cmp.top)
+            lab = cand_label(basis, *c.split("|", 1))
+            for gi, g in enumerate(groups):
+                if g == cmp.top:
+                    continue
+                rr = pearson(x[:, ti, ci], x[:, gi, ci])
+                if math.isfinite(rr) and rr >= 0.9:
+                    cmp.notes.append(f"{lab} of {cmp.top} and of {g} move together across the "
+                                     f"rows (r {rr:+.2f}): the same differences, which the eye "
+                                     f"cannot tell apart")
+
+
 # ----------------------------------------------------------------------
 # out: CSV
 # ----------------------------------------------------------------------
@@ -1257,7 +1511,9 @@ def _r(v: float, nd: int = 4):
 def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     basis = res.settings.basis
     targets = res.targets()
-    header = ["model", "scenario", "net", "byte", "tx", "rx", "gbps", "nyquist_GHz"]
+    sets = bool(res.groups)
+    header = ["model"] + (["set", "row_model"] if sets else []) + \
+        ["scenario", "net", "byte", "tx", "rx", "gbps", "nyquist_GHz"]
     header += targets
     for method in METHODS:
         header += [f"{metric_label(basis, m)} {method} dB" for m in METRICS]
@@ -1266,8 +1522,9 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
         for method in METHODS:
             header += [f"fit {t} ({method})", f"residual {t} ({method})"]
     rows = []
-    for b in sorted(res.bits, key=lambda b: (b.scenario, b.model, b.byte, b.net)):
-        row = [b.model, b.scenario, b.net, b.byte, b.tx, b.rx, b.gbps, round(b.gbps / 2, 6)]
+    for b in sorted(res.bits, key=lambda b: (b.scenario, b.group, b.model, b.byte, b.net)):
+        row = [b.model] + ([b.group, b.unit] if sets else []) + \
+            [b.scenario, b.net, b.byte, b.tx, b.rx, b.gbps, round(b.gbps / 2, 6)]
         row += [_r(b.eye.get(t, float("nan"))) for t in targets]
         for method in METHODS:
             row += [_r(b.metric(method, m)) for m in METRICS]
@@ -1291,19 +1548,22 @@ XT_HEADER = ["model", "scenario", "victim", "rx", "victim_gbps", "rank", "aggres
 def xt_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     """Every aggressor of every bit: its crosstalk at Nyquist and its part of the ICN."""
     rows = []
-    for b in sorted(res.bits, key=lambda b: (b.scenario, b.model, b.byte, _net_order(b.net))):
+    sets = bool(res.groups)
+    for b in sorted(res.bits, key=lambda b: (b.scenario, b.group, b.model, b.byte,
+                                             _net_order(b.net))):
         cum = 0.0
         for i, x in enumerate(b.xt, 1):
             if math.isfinite(x.share_icn):
                 cum += x.share_icn
-            rows.append([b.model, b.scenario, b.net, b.rx, b.gbps, i, x.aggr, x.xtype, x.gbps,
+            rows.append([b.model] + ([b.group] if sets else []) +
+                        [b.scenario, b.net, b.rx, b.gbps, i, x.aggr, x.xtype, x.gbps,
                          _r(x.nyq_db), _r(x.share_nyq * 100, 2), _r(x.icn_db),
                          _r(x.share_icn * 100, 2), _r(cum * 100, 2), _r(b.nyq.get("PSXT")),
                          _r(b.wtd.get("PSXT"))])
-    return list(XT_HEADER), rows
+    return XT_HEADER[:1] + (["set"] if sets else []) + XT_HEADER[1:], rows
 
 
-STAT_HEADER = ["scenario", "target", "method", "kind", "metric", "mechanism",
+STAT_HEADER = ["scenario", "set", "target", "method", "kind", "metric", "mechanism",
                "expected_sign", "n", "pearson_r", "r_lo95", "r_hi95", "spearman_rho", "slope",
                "intercept", "within_byte_r", "within_byte_n", "bytes", "within_model_r",
                "r_per_model", "metric_sd",
@@ -1317,9 +1577,28 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     def row(**kw) -> list:
         d = dict(blank)
         d.update(kw)
-        return [d[h] for h in STAT_HEADER]
+        d["scenario"], d["set"] = res.view_parts(d["scenario"])
+        return [d[h] for h in header]
 
+    header = [h for h in STAT_HEADER if h != "set" or res.groups]
     rows = []
+    for cmp in res.compares:
+        view = f"{cmp.scenario}{VIEW_SEP}"
+        for g in cmp.groups:
+            c = cmp.best.get(g)
+            if not c:
+                continue
+            method, metric = c.split("|", 1)
+            rows.append(row(scenario=view + g, target=cmp.target, method=method,
+                            kind="set_compare", metric=cand_label(basis, method, metric),
+                            mechanism=MECH_OF[metric], expected_sign=EXPECT[metric], n=cmp.n,
+                            pearson_r=_r(cmp.r[g][c]), rank=1 + sorted(
+                                cmp.groups, key=lambda x: -cmp.score[x]).index(g),
+                            boot_win=_r(cmp.win.get(g, float("nan")), 3),
+                            note=(f"{cmp.verdict}; lead over {cmp.runner} "
+                                  f"{_fmt(cmp.lead_lo)}..{_fmt(cmp.lead_hi)}"
+                                  + "".join(f" | {n}" for n in cmp.notes))
+                            if g == cmp.top else ""))
     for scen in res.scenarios():
         for target in res.targets():
             rk = res.ranking(scen, target)
@@ -1392,7 +1671,7 @@ def stat_table(res: EyeResult) -> Tuple[List[str], List[list]]:
                                     metric=f"{metric_label(basis, a)} ~ "
                                            f"{metric_label(basis, terms[j])}",
                                     pearson_r=_r(mat[i][j])))
-    return list(STAT_HEADER), rows
+    return header, rows
 
 
 def stats_path(path: str) -> str:
@@ -1456,7 +1735,7 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         lines.append(f"Victims: {st.victims} (aggressors: every other net the scenario drives)")
     lines += list(meta)
     return _j({
-        "v": 4,
+        "v": 5,
         "title": title,
         "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "meta": lines,
@@ -1473,10 +1752,18 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "targets": {t: TARGET_LABELS[t] for t in res.targets()},
         "units": dict(TARGET_UNITS),
         "scenarios": res.scenarios(),
+        "groups": list(res.groups),
+        "views": {v: list(res.view_parts(v)) for v in res.scenarios()} if res.groups else {},
+        "compares": [{"scen": c.scenario, "target": c.target, "groups": c.groups, "n": c.n,
+                      "best": c.best, "score": c.score, "r": c.r, "win": c.win,
+                      "candWin": c.cand_win, "top": c.top, "runner": c.runner,
+                      "leadLo": c.lead_lo, "leadHi": c.lead_hi, "verdict": c.verdict,
+                      "notes": c.notes, "text": compare_lines(res, c)} for c in res.compares],
         "worst": int(st.worst),
         "rxBw": st.rx_bw,
         "freq": {m: [round(float(x) / 1e9, 5) for x in f] for m, f in res.freqs.items()},
-        "bits": [{"model": b.model, "scen": b.scenario, "net": b.net, "byte": b.byte,
+        "bits": [{"model": b.model, "scen": b.view, "grp": b.group, "unit": b.unit,
+                  "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
                   "wtd": b.wtd, "pred": b.pred, "cov": b.coverage, "edge": b.edge_ps,
                   "xt": [[x.aggr, x.xtype, x.gbps, x.nyq_db, x.share_nyq, x.icn_db, x.share_icn,
@@ -1621,8 +1908,53 @@ def ranking_lines(res: EyeResult, rk: Ranking) -> List[str]:
     return out
 
 
+def compare_lines(res: EyeResult, cmp: SetCompare) -> List[str]:
+    """Which set the eye follows, in words, then each set's own best and verdict."""
+    basis = res.settings.basis
+    head = f"{cmp.scenario} - {TARGET_LABELS[cmp.target]} - sets {', '.join(cmp.groups)}"
+    if not cmp.best:
+        return [f"{head}: {cmp.n} row(s) are in every set with every reading - too few to "
+                f"compare the sets"]
+
+    def lab(g: str) -> str:
+        c = cmp.best[g]
+        return f"{cand_label(basis, *c.split('|', 1))} r {cmp.r[g][c]:+.2f}"
+
+    def won(g: str) -> str:
+        return _pct(cmp.win.get(g, float("nan")))
+
+    order = sorted(cmp.groups, key=lambda g: -cmp.score[g] if math.isfinite(cmp.score[g])
+                   else math.inf)
+    top, run = cmp.top, cmp.runner
+    if cmp.verdict == "few":
+        out = [f"{head}: {cmp.n} row(s) are in every set with every reading - {MIN_RANK_BITS} "
+               f"are needed to compare the sets; strongest: {top} ({lab(top)})"]
+    elif cmp.verdict == "none":
+        out = [f"{head}: no set's reading follows the eye the physical way - the strongest is "
+               f"{top}'s {lab(top)}"]
+    elif cmp.verdict == "clear":
+        out = [f"{head}: the eye follows {top} most - its {lab(top)} is stronger than every "
+               f"other set's best in {won(top)} of {N_BOOT} resamples, ahead of {run} "
+               f"({lab(run)}) by {_fmt(cmp.lead_lo)}..{_fmt(cmp.lead_hi)} in r"]
+    elif cmp.verdict == "lead":
+        out = [f"{head}: {top} leads ({lab(top)}, first in {won(top)} of resamples) but is not "
+               f"settled against {run} ({lab(run)}, {won(run)})"]
+    else:
+        out = [f"{head}: no set stands out - "
+               + ", ".join(f"{g} {lab(g)} ({won(g)})" for g in order)]
+    each = []
+    for g in order:
+        rk = res.ranking(f"{cmp.scenario}{VIEW_SEP}{g}", cmp.target)
+        each.append(f"{g} {lab(g)}" + (f" ({rk.verdict})" if rk is not None else ""))
+    out.append("  each set's best (its own verdict): " + "; ".join(each))
+    out += [f"  note: {n}" for n in cmp.notes]
+    return out
+
+
 def verdict_lines(res: EyeResult) -> List[str]:
     out: List[str] = []
+    for cmp in res.compares:
+        out += compare_lines(res, cmp)
     for rk in res.rankings:
         out += ranking_lines(res, rk)
     return out
@@ -1631,9 +1963,11 @@ def verdict_lines(res: EyeResult) -> List[str]:
 def summary_lines(res: EyeResult) -> List[str]:
     basis = res.settings.basis
     out = []
+    for cmp in res.compares:
+        out += compare_lines(res, cmp)
     for scen in res.scenarios():
         for target in res.targets():
-            n = len([b for b in res.bits if b.scenario == scen and target in b.eye])
+            n = len([b for b in res.bits if b.view == scen and target in b.eye])
             out.append(f"{scen} - {TARGET_LABELS[target]} ({n} bits), Pearson r per reading:")
             for method in METHODS:
                 cells = []

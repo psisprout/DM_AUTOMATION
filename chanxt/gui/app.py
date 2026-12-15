@@ -2633,6 +2633,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.eye_result = res
         self._fill_eye_table(res)
         lines = [correlate.matched_line(res, len(rows)) + f"  Driver edge: {st.describe_edge()}."]
+        for cmp in res.compares:
+            lines += [x.strip() for x in correlate.compare_lines(res, cmp)[:1]]
         for rk in res.rankings:
             text = correlate.ranking_lines(res, rk)
             lines += [x.strip() for x in text[:2]]
@@ -2649,6 +2651,23 @@ class MainWindow(QtWidgets.QMainWindow):
         header = ["Scenario", "Target", "#", "Candidate", "Mechanism", "r", "95 %", "First in",
                   "ρ", "In-byte r", "Per model", "Slope", "Note"]
         rows = []
+        # with sets: which set the eye follows, each set's best first
+        for cmp in res.compares:
+            tl = correlate.TARGET_LABELS[cmp.target]
+            order = sorted(cmp.groups, key=lambda g: -cmp.score[g]
+                           if math.isfinite(cmp.score.get(g, float("nan"))) else math.inf)
+            for i, g in enumerate(order):
+                c = cmp.best.get(g)
+                if not c:
+                    continue
+                method, metric = c.split("|", 1)
+                win = cmp.win.get(g, float("nan"))
+                note = f"set {cmp.verdict}" if g == cmp.top else ""
+                rows.append(([f"{cmp.scenario} - sets", tl, str(i + 1),
+                              f"{g}: {correlate.cand_label(basis, method, metric)}",
+                              correlate.MECH_OF[metric], _f2(cmp.r[g][c]), "",
+                              f"{win * 100:.0f} %" if math.isfinite(win) else "",
+                              "", "", "", "", note], g == cmp.top, False))
         for rk in res.rankings:
             scen, target = rk.scenario, rk.target
             tl = correlate.TARGET_LABELS[target]

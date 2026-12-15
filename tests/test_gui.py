@@ -304,6 +304,43 @@ class GuiTests(unittest.TestCase):
         w2.on_eye_correlate()
         self.assertEqual(self.warnings[-1][0], "Eye data")
 
+    def test_eye_correlation_sets(self):
+        """pkg_ / full_ ch0 / ch1 loaded, the eye rows naming ch0 / ch1: two sets compared."""
+        import shutil
+
+        paths = []
+        for alias, src in (("pkg_ch0", REV_A), ("pkg_ch1", REV_B), ("full_ch0", REV_B),
+                           ("full_ch1", REV_A)):
+            paths.append(os.path.join(self.tmp.name, alias + ".s41p"))
+            shutil.copy(src, paths[-1])
+        w = self.w
+        w.add_model_files(paths)
+        fx.lp5_scenarios(w.project, "SoC", "DRAM", gbps=8.0)
+        for s in w.project.scenarios:
+            s.vtf = True
+        w.refresh_all()
+        self.assertTrue(w.compute())
+        eye = os.path.join(self.tmp.name, "eye.csv")
+        with open(eye, "w", encoding="utf-8") as fh:
+            fh.write("Channel,Scenario,Bit,Eye Width (ps)\n")
+            for i, ch in enumerate(("ch0", "ch1")):
+                for k, n in enumerate(["DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7"]):
+                    fh.write(f"{ch},WRITE,{n},{50 + 3 * i + 0.5 * k}\n")
+        w.tabs.setCurrentIndex(4)
+        w.edit_eye.setText(eye)
+        w.check_open.setChecked(False)
+        w.on_eye_correlate()
+        self.assertEqual(self.warnings, [])
+        self.assertEqual(w.eye_result.groups, ["pkg", "full"])
+        self.assertIn("16 row(s) matched of 16 - 2 sets", w.lbl_eye.text())
+        self.assertIn("WRITE - Eye width (ps) - sets pkg, full:", w.lbl_eye.text())
+        t = w.table_eye
+        self.assertEqual([t.item(r, 0).text() for r in range(2)], ["WRITE - sets"] * 2)
+        self.assertEqual(sorted(t.item(r, 3).text().split(":")[0] for r in range(2)), ["full", "pkg"])
+        self.assertTrue(t.item(0, 12).text().startswith("set "))
+        self.assertEqual(t.item(2, 0).text(), "WRITE · pkg")
+        self.assertEqual(t.rowCount(), 2 + 2 * (6 + 2))
+
     def test_vtf_in_a_scenario(self):
         w = self._loaded()
         set_combo(w.combo_scen, "WRITE")
