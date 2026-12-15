@@ -83,6 +83,11 @@
   .pickbar .n { color: var(--accent); font-weight: 600; }
   #bits tr.worst td { color: var(--bad); font-weight: 600; }
   .muted { color: var(--muted); }
+  .chans { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .chans button.chip { padding: 1px 8px; border-radius: 10px; }
+  .chans button.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .chans button.chip.off { color: var(--muted); text-decoration: line-through; }
+  .offnote { background: var(--warn); border-radius: 4px; padding: 6px 10px; }
   #sets tr[data-g] { cursor: pointer; }
   #sets tr[data-g]:hover td { background: var(--grid); }
   #sets tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--accent); font-weight: 700; }
@@ -109,9 +114,12 @@
   <span class="pickbar"><label title="What a click on a point does. Alt-click always pins.&#10;A pinned label stays for screenshots: drag it out of the way, click it to remove it.">Click
     <select id="clickmode"><option value="pick">highlights</option><option value="pin">pins values</option></select></label>
     <button id="unpin" title="Remove every pinned label">Unpin all</button></span>
+  <span class="chans" id="chanbar" style="display:none" title="Turn a channel off: every table and plot is computed again without its bits.&#10;Ctrl/⌘-click: only this channel.  All: every channel back (the report's own numbers).">Channels <span class="chans" id="chans"></span>
+    <button id="chanall" title="Every channel on">All</button></span>
   <button id="theme" title="Light / dark">◐</button>
 </div>
 <main>
+  <div class="offnote" id="offnote" style="display:none"></div>
   <section class="card eyeonly" id="setcard" style="display:none">
     <h2>Which set the eye follows</h2>
     <div id="setverdict"></div>
@@ -196,7 +204,7 @@
   var NOEYE = Object.keys(D.targets).length === 0;  // channel values only: no eye data
   if (NOEYE) Array.prototype.forEach.call(document.querySelectorAll(".eyeonly"), function (e) { e.style.display = "none"; });
   var state = { scen: D.scenarios[0] || "", target: Object.keys(D.targets)[0] || "eye_ps",
-                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {}, pins: [], clickmode: "pick" };
+                colour: "byte", worst: D.worst, sortCol: null, sortDir: 1, xtview: "xt", xtn: 8, pick: {}, pins: [], clickmode: "pick", off: {} };
   try { var saved = JSON.parse(store.getItem(SKEY) || "{}"); for (var k in saved) state[k] = saved[k]; } catch (e) {}
   if (D.scenarios.indexOf(state.scen) < 0) state.scen = D.scenarios[0] || "";
   var GROUPS = D.groups || [], VIEWS = D.views || {};
@@ -204,6 +212,7 @@
   if (!D.targets[state.target]) state.target = Object.keys(D.targets)[0] || "eye_ps";
   if (!state.pick || typeof state.pick !== "object") state.pick = {};
   if (!Array.isArray(state.pins)) state.pins = [];
+  if (!state.off || typeof state.off !== "object") state.off = {};
   function save() { try { store.setItem(SKEY, JSON.stringify(state)); } catch (e) {} }
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
@@ -265,19 +274,33 @@
   };
 
   // ---- data access --------------------------------------------------------------
+  // R: what the tables and plots read - the report's own numbers, or with channels off those
+  // computed again from the bits left (Recalc below)
+  var R = D;
+  D.bits.forEach(function (b, i) { b._i = i; });
+  // a channel: what the eye rows name with sets (ch0 in every set), the model otherwise
+  function chanOf(b) { return HASSETS ? (b.unit || b.model) : b.model; }
+  var CHANNELS = [];
+  D.bits.forEach(function (b) { var c = chanOf(b); if (CHANNELS.indexOf(c) < 0) CHANNELS.push(c); });
+  CHANNELS.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
+  Object.keys(state.off).forEach(function (c) { if (CHANNELS.indexOf(c) < 0) delete state.off[c]; });
+  if (CHANNELS.every(function (c) { return state.off[c]; })) state.off = {};
+  function isOn(b) { return !state.off[chanOf(b)]; }
+  function nOff() { return Object.keys(state.off).length; }
+  function predOf(b, key) { var p = R === D ? b.pred : (R.pred[b._i] || {}); var v = p[key]; return v === undefined ? null : v; }
   function bits() {
-    return D.bits.filter(function (b) { return b.scen === state.scen && (NOEYE || b.eye[state.target] !== undefined); });
+    return D.bits.filter(function (b) { return b.scen === state.scen && isOn(b) && (NOEYE || b.eye[state.target] !== undefined); });
   }
   function stat(method, metric) {
-    for (var i = 0; i < D.stats.length; i++) {
-      var s = D.stats[i];
+    for (var i = 0; i < R.stats.length; i++) {
+      var s = R.stats[i];
       if (s.scen === state.scen && s.target === state.target && s.method === method && s.metric === metric) return s;
     }
     return null;
   }
   function fitOf(method) {
-    for (var i = 0; i < D.fits.length; i++) {
-      var f = D.fits[i];
+    for (var i = 0; i < R.fits.length; i++) {
+      var f = R.fits[i];
       if (f.scen === state.scen && f.target === state.target && f.method === method) return f;
     }
     return null;
@@ -411,8 +434,8 @@
   });
   var methods = Object.keys(D.methods);
   function ranking() {
-    for (var i = 0; i < D.rankings.length; i++) {
-      var k = D.rankings[i];
+    for (var i = 0; i < R.rankings.length; i++) {
+      var k = R.rankings[i];
       if (k.scen === state.scen && k.target === state.target) return k;
     }
     return null;
@@ -422,6 +445,575 @@
   function pct(v) { return (v === null || v === undefined || !isFinite(v)) ? "–" : Math.round(100 * v) + " %"; }
   var VERDICT = { clear: "clear", lead: "leads, not settled", tie: "tie", none: "nothing follows",
                   models: "between models only", few: "too few bits" };
+
+  // ---- the statistics again, in the browser: for the bits of the channels left on -------------------
+  // The same as chanxt/correlate.py - r and its interval, Spearman, in-byte and per-model r, the
+  // three-term fit, the ranking with its resampling and chance check, the sets compared, and their
+  // words - so a channel turned off changes every table and plot.  Only the resampling's random
+  // draws differ from Python's, so "first in" can move by a few % from the CSV's.
+  var Recalc = (function () {
+    var K = D.consts || {}, MS = Object.keys(D.methods), CANDS = [];
+    MS.forEach(function (m) { D.metrics.forEach(function (k) { CANDS.push(m + "|" + k); }); });
+    function fin(v) { return typeof v === "number" && isFinite(v); }
+    function met(b, method, metric) { var v = b[method][metric]; return v === null || v === undefined ? NaN : v; }
+    function mean(a) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i]; return a.length ? s / a.length : NaN; }
+    function std(a) { var m = mean(a), s = 0; for (var i = 0; i < a.length; i++) s += (a[i] - m) * (a[i] - m); return a.length ? Math.sqrt(s / a.length) : NaN; }
+    function ptp(a) { var lo = Infinity, hi = -Infinity; a.forEach(function (v) { if (v < lo) lo = v; if (v > hi) hi = v; }); return a.length ? hi - lo : 0; }
+    function pearson(x, y) {
+      if (x.length < 3) return NaN;
+      var mx = mean(x), my = mean(y), sxy = 0, sxx = 0, syy = 0;
+      for (var i = 0; i < x.length; i++) { var a = x[i] - mx, b = y[i] - my; sxy += a * b; sxx += a * a; syy += b * b; }
+      var den = Math.sqrt(sxx * syy);
+      return den > 0 ? sxy / den : NaN;
+    }
+    function ranks(a) {
+      var order = a.map(function (v, i) { return i; }).sort(function (i, j) { return a[i] - a[j] || i - j; });
+      var out = new Array(a.length), i = 0;
+      while (i < a.length) {
+        var j = i;
+        while (j + 1 < a.length && a[order[j + 1]] === a[order[i]]) j++;
+        for (var k = i; k <= j; k++) out[order[k]] = (i + j) / 2 + 1;
+        i = j + 1;
+      }
+      return out;
+    }
+    function spearman(x, y) { return x.length < 3 ? NaN : pearson(ranks(x), ranks(y)); }
+    function fisher(r, n) {
+      if (!fin(r) || n < 4) return [NaN, NaN];
+      if (Math.abs(r) >= 1 - 1e-15) return [r, r];
+      var z = 0.5 * Math.log((1 + r) / (1 - r)), se = 1 / Math.sqrt(n - 3);
+      return [Math.tanh(z - K.z95 * se), Math.tanh(z + K.z95 * se)];
+    }
+    function within(x, y, groups) {  // [r, points, groups] after removing each group's means
+      var idx = {}, keys = [];
+      groups.forEach(function (g, i) { if (!g) return; if (!idx[g]) { idx[g] = []; keys.push(g); } idx[g].push(i); });
+      var xr = [], yr = [], used = 0;
+      keys.forEach(function (g) {
+        var m = idx[g];
+        if (m.length < 2) return;
+        used++;
+        var mx = mean(m.map(function (i) { return x[i]; })), my = mean(m.map(function (i) { return y[i]; }));
+        m.forEach(function (i) { xr.push(x[i] - mx); yr.push(y[i] - my); });
+      });
+      if (!used) return [NaN, 0, 0];
+      if (xr.length - used < 2) return [NaN, xr.length, used];
+      return [pearson(xr, yr), xr.length, used];
+    }
+    function lineFit(x, y) {
+      if (x.length < 2 || ptp(x) === 0) return [NaN, NaN];
+      var mx = mean(x), my = mean(y), sxy = 0, sxx = 0;
+      for (var i = 0; i < x.length; i++) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) * (x[i] - mx); }
+      var s = sxy / sxx;
+      return [s, my - s * mx];
+    }
+    // the pseudo-inverse of a small symmetric matrix (Jacobi), so exactly collinear terms behave as in lstsq
+    function pinvSym(A) {
+      var n = A.length, a = A.map(function (r) { return r.slice(); }), v = [];
+      for (var i = 0; i < n; i++) { v.push([]); for (var j = 0; j < n; j++) v[i].push(i === j ? 1 : 0); }
+      for (var sweep = 0; sweep < 100; sweep++) {
+        var off = 0, diag = 0;
+        for (var p = 0; p < n; p++) { diag += a[p][p] * a[p][p]; for (var q = p + 1; q < n; q++) off += a[p][q] * a[p][q]; }
+        if (off <= 1e-30 * diag || off === 0) break;
+        for (p = 0; p < n; p++) for (q = p + 1; q < n; q++) {
+          if (a[p][q] === 0) continue;
+          var th = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+          var t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c, k, x1, x2;
+          for (k = 0; k < n; k++) { x1 = a[k][p]; x2 = a[k][q]; a[k][p] = c * x1 - s * x2; a[k][q] = s * x1 + c * x2; }
+          for (k = 0; k < n; k++) { x1 = a[p][k]; x2 = a[q][k]; a[p][k] = c * x1 - s * x2; a[q][k] = s * x1 + c * x2; }
+          for (k = 0; k < n; k++) { x1 = v[k][p]; x2 = v[k][q]; v[k][p] = c * x1 - s * x2; v[k][q] = s * x1 + c * x2; }
+        }
+      }
+      var lam = [], top = 0;
+      for (i = 0; i < n; i++) { lam.push(a[i][i]); top = Math.max(top, Math.abs(a[i][i])); }
+      var out = [];
+      for (i = 0; i < n; i++) { out.push([]); for (j = 0; j < n; j++) {
+        var s2 = 0;
+        for (var k2 = 0; k2 < n; k2++) if (Math.abs(lam[k2]) > top * 1e-12) s2 += v[i][k2] * v[j][k2] / lam[k2];
+        out[i].push(s2);
+      } }
+      return out;
+    }
+    // least squares of y on the columns (centred): [coef, intercept, fitted, the centred columns, P]
+    function lsq(cols, y) {
+      var n = y.length, p = cols.length, my = mean(y), mx = cols.map(mean);
+      var xc = cols.map(function (c, j) { return c.map(function (v) { return v - mx[j]; }); });
+      var G = [], g = [];
+      for (var a = 0; a < p; a++) {
+        G.push([]);
+        var s = 0;
+        for (var i = 0; i < n; i++) s += xc[a][i] * (y[i] - my);
+        g.push(s);
+        for (var b = 0; b < p; b++) { var t = 0; for (i = 0; i < n; i++) t += xc[a][i] * xc[b][i]; G[a].push(t); }
+      }
+      var P = p ? pinvSym(G) : [], coef = [];
+      for (a = 0; a < p; a++) { var c = 0; for (b = 0; b < p; b++) c += P[a][b] * g[b]; coef.push(c); }
+      var icpt = my, fitted = [];
+      for (a = 0; a < p; a++) icpt -= coef[a] * mx[a];
+      for (i = 0; i < n; i++) { var f = my; for (a = 0; a < p; a++) f += coef[a] * xc[a][i]; fitted.push(f); }
+      return { coef: coef, icpt: icpt, fitted: fitted, xc: xc, P: P };
+    }
+    function sse(y, f) { var s = 0; for (var i = 0; i < y.length; i++) s += (y[i] - f[i]) * (y[i] - f[i]); return s; }
+    function multiFit(X, y, names) {
+      var n = y.length, k = names.length, cols = [];
+      for (var j = 0; j < k; j++) cols.push(X.map(function (r) { return r[j]; }));
+      var keep = [], dropped = [];
+      for (j = 0; j < k; j++) (ptp(cols[j]) > 1e-12 ? keep : dropped).push(j);
+      var out = { terms: keep.map(function (j) { return names[j]; }), coef: {}, beta: {}, vif: {}, dr2: {},
+                  icpt: NaN, r2: NaN, r2a: NaN, q2: NaN, note: "" };
+      if (dropped.length) out.note = "constant, left out: " + dropped.map(function (j) { return names[j]; }).join(", ");
+      var p = keep.length;
+      if (p === 0 || n < p + 2) {
+        out.note = (out.note ? out.note + "; " : "") + "needs at least " + (p + 2) + " bits for " + p + " term(s), has " + n;
+        return { fit: out, fitted: null, lev: null };
+      }
+      var xs = keep.map(function (j) { return cols[j]; }), L = lsq(xs, y), my = mean(y);
+      var sst = 0;
+      y.forEach(function (v) { sst += (v - my) * (v - my); });
+      var e = sse(y, L.fitted), sy = std(y), lev = null;
+      out.icpt = L.icpt;
+      out.terms.forEach(function (t, j) {
+        out.coef[t] = L.coef[j];
+        out.beta[t] = sy > 0 ? L.coef[j] * std(xs[j]) / sy : NaN;
+      });
+      if (sst > 0) {
+        out.r2 = 1 - e / sst;
+        if (n - p - 1 > 0) out.r2a = 1 - (1 - out.r2) * (n - 1) / (n - p - 1);
+        lev = [];
+        for (var i = 0; i < n; i++) {
+          var h = 1 / n;
+          for (var a = 0; a < p; a++) for (var b = 0; b < p; b++) h += L.xc[a][i] * L.P[a][b] * L.xc[b][i];
+          lev.push(h);
+        }
+        if (lev.every(function (h) { return 1 - h > 1e-9; })) {
+          var press = 0;
+          for (i = 0; i < n; i++) { var r = (y[i] - L.fitted[i]) / (1 - lev[i]); press += r * r; }
+          out.q2 = 1 - press / sst;
+        }
+      }
+      out.terms.forEach(function (t, j) {
+        var others = [];
+        for (var o = 0; o < p; o++) if (o !== j) others.push(xs[o]);
+        if (sst > 0) out.dr2[t] = out.r2 - (1 - sse(y, lsq(others, y).fitted) / sst);
+        if (!others.length) { out.vif[t] = 1; return; }
+        var mj = mean(xs[j]), tot = 0;
+        xs[j].forEach(function (v) { tot += (v - mj) * (v - mj); });
+        var r2j = tot > 0 ? 1 - sse(xs[j], lsq(others, xs[j]).fitted) / tot : 0;
+        out.vif[t] = r2j < 1 - 1e-12 ? 1 / (1 - r2j) : Infinity;
+      });
+      return { fit: out, fitted: L.fitted, lev: lev };
+    }
+    // seeded draws, so the same channels give the same numbers every time
+    function rng(seed) {
+      var a = seed >>> 0;
+      return function () {
+        a = (a + 0x6D2B79F5) | 0;
+        var t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    // r of every candidate (columns of X) on the rows xi against y[yi], turned the physical way
+    function scores(X, y, xi, yi, sign) {
+      var n = xi.length, C = sign.length, mx = new Array(C).fill(0), my = 0, i, c;
+      for (i = 0; i < n; i++) { my += y[yi[i]]; for (c = 0; c < C; c++) mx[c] += X[xi[i]][c]; }
+      my /= n;
+      for (c = 0; c < C; c++) mx[c] /= n;
+      var num = new Array(C).fill(0), sxx = new Array(C).fill(0), syy = 0;
+      for (i = 0; i < n; i++) {
+        var dy = y[yi[i]] - my, row = X[xi[i]];
+        syy += dy * dy;
+        for (c = 0; c < C; c++) { var dx = row[c] - mx[c]; num[c] += dx * dy; sxx[c] += dx * dx; }
+      }
+      return num.map(function (v, k) { var s = v / Math.sqrt(sxx[k] * syy) * sign[k]; return isFinite(s) ? s : -Infinity; });
+    }
+    function argmax(a) { var k = 0; for (var i = 1; i < a.length; i++) if (a[i] > a[k]) k = i; return k; }
+    function percentile(a, q) {
+      var s = a.slice().sort(function (x, y) { return x - y; }), pos = (s.length - 1) * q / 100, lo = Math.floor(pos);
+      return lo + 1 < s.length ? s[lo] + (s[lo + 1] - s[lo]) * (pos - lo) : s[lo];
+    }
+    function score(s) { return fin(s.r) ? s.r * D.expect[s.metric] : NaN; }
+    function betweenModelsOnly(s) {
+      if (s.models < 2 || !fin(s.rim)) return false;
+      var ci = fisher(s.rim, s.nim - s.models + 1);
+      if (!fin(ci[0])) return true;
+      return s.rim * D.expect[s.metric] <= 0 || (ci[0] <= 0 && 0 <= ci[1]);
+    }
+    // words, as chanxt/correlate.py writes them
+    function f2(v) { return fin(v) ? (v >= 0 ? "+" : "") + v.toFixed(2) : "-"; }
+    function rnum(v) { return fin(v) ? (v >= 0 ? "+" : "") + v.toFixed(2) : "+nan"; }
+    function pc(v) { return fin(v) ? (v * 100).toFixed(0) + " %" : "-"; }
+    function pp(v) { return !fin(v) ? "-" : v <= 1.5 / (1 + K.nPerm) ? "< " + (1 / (1 + K.nPerm)).toFixed(3) : v.toFixed(3); }
+    function q2txt(v) { return !fin(v) ? "-" : v < -1 ? "< -1" : f2(v); }
+    function g3(v) { var s = Number(v.toPrecision(3)); return Math.abs(s) >= 1e-4 || s === 0 ? String(s) : s.toExponential().replace(/e([+-])(\d)$/, "e$10$2"); }
+    function lab(c) { var p = c.split("|"); return D.labels[p[1]] + " " + D.short[p[0]]; }
+
+    function rank(view, target, S, tb, fits) {
+      var rk = { scen: view, target: target, n: 0, order: [], win: {}, mechWin: {}, mechBest: {}, top: "", runner: "",
+                 leadLo: NaN, leadHi: NaN, pChance: NaN, verdict: "", mechTop: "", mechVerdict: "", bestFit: "", notes: [] };
+      var ids = Object.keys(S).filter(function (c) { return fin(S[c].r); });
+      if (!ids.length) { rk.verdict = rk.mechVerdict = "few"; return rk; }
+      ids.sort(function (a, b) { return score(S[b]) - score(S[a]); });
+      rk.order = ids;
+      D.mechanisms.forEach(function (m) {
+        for (var i = 0; i < ids.length; i++) if (D.mech[S[ids[i]].metric] === m) { rk.mechBest[m] = ids[i]; break; }
+      });
+      rk.top = ids[0];
+      rk.runner = ids.length > 1 ? ids[1] : "";
+      var bq = -Infinity;
+      MS.forEach(function (m) { var f = fits[m]; if (f && fin(f.q2) && f.q2 > bq) { bq = f.q2; rk.bestFit = m; } });
+      var pts = tb.filter(function (b) { return ids.every(function (c) { return fin(met(b, S[c].method, S[c].metric)); }); });
+      rk.n = pts.length;
+      if (rk.n >= K.minRank) {
+        var X = pts.map(function (b) { return ids.map(function (c) { return met(b, S[c].method, S[c].metric); }); });
+        var y = pts.map(function (b) { return b.eye[target]; });
+        var sign = ids.map(function (c) { return D.expect[S[c].metric]; });
+        var rand = rng(K.seed), n = rk.n, wins = new Array(ids.length).fill(0), mw = {}, d = [], i, k;
+        D.mechanisms.forEach(function (m) { mw[m] = 0; });
+        for (k = 0; k < K.nBoot; k++) {
+          var idx = [];
+          for (i = 0; i < n; i++) idx.push(Math.floor(rand() * n));
+          var sc = scores(X, y, idx, idx, sign), first = argmax(sc);
+          wins[first]++;
+          mw[D.mech[S[ids[first]].metric]]++;
+          if (ids.length > 1 && isFinite(sc[0] - sc[1])) d.push(sc[0] - sc[1]);
+        }
+        var ident = [];
+        for (i = 0; i < n; i++) ident.push(i);
+        var obs = Math.max.apply(null, scores(X, y, ident, ident, sign)), hit = 0;
+        for (k = 0; k < K.nPerm; k++) {
+          var perm = ident.slice();
+          for (i = n - 1; i > 0; i--) { var j = Math.floor(rand() * (i + 1)), t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+          if (Math.max.apply(null, scores(X, y, ident, perm, sign)) >= obs - 1e-12) hit++;
+        }
+        rk.pChance = (1 + hit) / (1 + K.nPerm);
+        ids.forEach(function (c, i2) { rk.win[c] = wins[i2] / K.nBoot; S[c].win = rk.win[c]; });
+        D.mechanisms.forEach(function (m) { rk.mechWin[m] = mw[m] / K.nBoot; });
+        if (d.length) { rk.leadLo = percentile(d, 2.5); rk.leadHi = percentile(d, 97.5); }
+      }
+      var top = S[rk.top];
+      if (rk.n < K.minRank || !fin(top.lo)) rk.verdict = "few";
+      else if (score(top) <= 0 || (top.lo <= 0 && 0 <= top.hi) || rk.pChance > K.pChance) rk.verdict = "none";
+      else if (betweenModelsOnly(top)) rk.verdict = "models";
+      else {
+        var w = rk.win[rk.top] || 0;
+        rk.verdict = w >= K.clearWin && rk.leadLo > 0 ? "clear" : w >= K.leadWin ? "lead" : "tie";
+      }
+      if (Object.keys(rk.mechWin).length) {
+        rk.mechTop = D.mechanisms[0];
+        D.mechanisms.forEach(function (m) { if ((rk.mechWin[m] || 0) > (rk.mechWin[rk.mechTop] || 0)) rk.mechTop = m; });
+      } else if (D.mechanisms.indexOf(D.mech[top.metric]) >= 0) rk.mechTop = D.mech[top.metric];
+      if (["few", "none", "models"].indexOf(rk.verdict) >= 0) rk.mechVerdict = rk.verdict;
+      else {
+        var mw2 = rk.mechWin[rk.mechTop] || 0;
+        rk.mechVerdict = mw2 >= K.clearWin ? "clear" : mw2 >= K.leadWin ? "lead" : "tie";
+      }
+      // what to keep in mind about the leaders
+      var others = D.mechanisms.filter(function (m) { return rk.mechBest[m] && rk.mechBest[m] !== rk.top; })
+        .map(function (m) { return rk.mechBest[m]; }).sort(function (a, b) { return score(S[b]) - score(S[a]); });
+      [rk.top].concat(others).slice(0, 2).forEach(function (c) {
+        var s = S[c], l = lab(c), exp = D.expect[s.metric], sc2 = score(s);
+        if (s.nb >= 4 && fin(s.rb) && Math.abs(s.rb) >= 0.2 && s.rb * exp < 0 && 0 < sc2)
+          rk.notes.push(l + ": inside bytes it goes the other way (in-byte r " + rnum(s.rb) + ") - its r comes from differences " +
+                        "between bytes or models (Vref, strobe, revision), not from the bits themselves");
+        var ms = Object.keys(s.rm), each = ms.map(function (m) { return m + " " + rnum(s.rm[m]); }).join(", ");
+        var same = ms.filter(function (m) { return fin(s.rm[m]) && s.rm[m] * exp >= 0.3; });
+        var flip = ms.filter(function (m) { return fin(s.rm[m]) && s.rm[m] * exp < 0; });
+        if (ms.length && sc2 > 0 && !same.length && !(c === rk.top && rk.verdict === "models"))
+          rk.notes.push(l + ": inside the models it does not follow the eye (" + each + ") - its r comes from the difference " +
+                        "between the models, not from the bits");
+        else if (flip.length && sc2 > 0) rk.notes.push(l + ": the sign is not the same in every model (" + each + ")");
+        if (fin(s.rho) && Math.abs(s.rho - s.r) > 0.3)
+          rk.notes.push(l + ": Spearman " + rnum(s.rho) + " against r " + rnum(s.r) + " - outliers or a curved relation");
+        if (fin(s.sd) && s.sd < K.smallSpread)
+          rk.notes.push(l + " hardly changes across the bits (sd " + g3(s.sd) + " dB) - too little to move the eye by itself; " +
+                        "its r likely comes from something that changes with it");
+      });
+      var wrong = ids.filter(function (c) { return score(S[c]) < 0 && Math.abs(S[c].r) >= 0.5; });
+      if (wrong.length) rk.notes.push("wrong sign, so a companion of something else rather than a cause: " +
+        wrong.slice(0, 4).map(function (c) { return lab(c) + " r " + rnum(S[c].r); }).join(", "));
+      return rk;
+    }
+
+    function rankingLines(rk, S, fits) {
+      var head = rk.scen + " - " + D.targets[rk.target];
+      if (!rk.top) return [head + ": no correlation could be computed (needs at least 3 bits)"];
+      function rr(c) { return "r " + rnum(S[c].r); }
+      var top = S[rk.top], out = [];
+      if (rk.verdict === "few")
+        out.push(head + ": " + rk.n + " bit(s) carry every reading - " + K.minRank + " are needed to rank them; the strongest is " +
+                 lab(rk.top) + " (" + rr(rk.top) + ", 95 % " + f2(top.lo) + ".." + f2(top.hi) + ")");
+      else if (rk.verdict === "none") {
+        var why = fin(rk.pChance) && rk.pChance > K.pChance && score(top) > 0
+          ? "; the best of " + rk.order.length + " readings does as well by chance " + pc(rk.pChance) + " of the time" : "";
+        out.push(head + ": no reading follows the eye the physical way - the strongest, " + lab(rk.top) + ", has " + rr(rk.top) +
+                 " (95 % " + f2(top.lo) + ".." + f2(top.hi) + ")" + why);
+      } else if (rk.verdict === "models")
+        out.push(head + ": the eye follows the model, not the bits - " + lab(rk.top) + " has " + rr(rk.top) + " across all bits, but " +
+                 rnum(top.rim) + " once each model's mean is taken out (" + top.models + " models). Any reading that differs between " +
+                 "the models tracks a difference between them, so no mechanism can be named; look inside each model, or add models");
+      else if (rk.verdict === "clear")
+        out.push(head + ": the eye follows " + lab(rk.top) + " (" + rr(rk.top) + ", 95 % " + f2(top.lo) + ".." + f2(top.hi) +
+                 ", chance p " + pp(rk.pChance) + ") - first in " + pc(rk.win[rk.top]) + " of " + K.nBoot + " resamples, ahead of " +
+                 lab(rk.runner) + " by " + f2(rk.leadLo) + ".." + f2(rk.leadHi) + " in r");
+      else if (rk.verdict === "lead")
+        out.push(head + ": " + lab(rk.top) + " leads (" + rr(rk.top) + ", first in " + pc(rk.win[rk.top]) + " of resamples) but is not " +
+                 "settled against " + lab(rk.runner) + " (" + rr(rk.runner) + ", " + pc(rk.win[rk.runner]) + ")");
+      else {
+        var close = rk.order.filter(function (c) { return (rk.win[c] || 0) >= 0.1; }).slice(0, 4);
+        if (!close.length) close = rk.order.slice(0, 3);
+        out.push(head + ": no single reading stands out - " + close.map(function (c) {
+          return lab(c) + " " + rr(c) + " (" + pc(rk.win[c]) + ")"; }).join(", "));
+      }
+      var cells = [];
+      D.mechanisms.forEach(function (m) {
+        var c = rk.mechBest[m];
+        if (!c) return;
+        cells.push(m + " " + (m in rk.mechWin ? pc(rk.mechWin[m]) + ", " : "") + "best " + lab(c) + " " + rr(c));
+      });
+      if (cells.length) out.push("  by mechanism: " + cells.join("; ") +
+        (rk.mechTop && ["few", "none", "models"].indexOf(rk.mechVerdict) < 0 ? " -> " + rk.mechTop + " (" + rk.mechVerdict + ")" : ""));
+      var per = [];
+      MS.forEach(function (m) {
+        var mine = rk.order.filter(function (c) { return c.indexOf(m + "|") === 0; });
+        if (mine.length) per.push(D.short[m] + " " + D.labels[mine[0].split("|")[1]] + " " + rr(mine[0]));
+      });
+      var line = "  best of each reading: " + per.join(", "), f = rk.bestFit ? fits[rk.bestFit] : null;
+      if (f) {
+        var uniq = f.terms.filter(function (t) { return fin(f.dr2[t]); })
+          .map(function (t) { return D.mech[t] + " " + f.dr2[t].toFixed(2); }).join(", ");
+        line += "; the three-term fit predicts best with the " + D.methods[rk.bestFit] + " reading (LOO R² " + q2txt(f.q2) +
+                (uniq ? ", R² each term alone adds: " + uniq : "") + ")";
+      }
+      out.push(line);
+      rk.notes.forEach(function (n) { out.push("  note: " + n); });
+      return out;
+    }
+
+    function compare(scen, target, on, rankOf) {
+      var by = {}, groups = [];
+      GROUPS.forEach(function (g) {
+        var mine = {}, any = false;
+        on.forEach(function (b) { if (partsOf(b.scen)[0] === scen && b.grp === g && b.eye[target] !== undefined) { mine[b.row] = b; any = true; } });
+        if (any) { by[g] = mine; groups.push(g); }
+      });
+      if (groups.length < 2) return null;
+      var cmp = { scen: scen, target: target, groups: groups, n: 0, best: {}, score: {}, r: {}, win: {}, candWin: {}, top: "",
+                  runner: "", leadLo: NaN, leadHi: NaN, verdict: "", notes: [] };
+      var rows = Object.keys(by[groups[0]]).filter(function (r) {
+        return groups.every(function (g) { return by[g][r] && CANDS.every(function (c) { var p = c.split("|"); return fin(met(by[g][r], p[0], p[1])); }); });
+      });
+      cmp.n = rows.length;
+      if (cmp.n < 3) { cmp.verdict = "few"; return cmp; }
+      var nG = groups.length, nC = CANDS.length, sign = [];
+      groups.forEach(function () { CANDS.forEach(function (c) { sign.push(D.expect[c.split("|")[1]]); }); });
+      var X = rows.map(function (r) {
+        var row = [];
+        groups.forEach(function (g) { CANDS.forEach(function (c) { var p = c.split("|"); row.push(met(by[g][r], p[0], p[1])); }); });
+        return row;
+      });
+      var y = rows.map(function (r) { return by[groups[0]][r].eye[target]; }), ident = [];
+      for (var i = 0; i < cmp.n; i++) ident.push(i);
+      var obs = scores(X, y, ident, ident, sign);
+      groups.forEach(function (g, gi) {
+        cmp.r[g] = {};
+        var bi = 0;
+        CANDS.forEach(function (c, ci) {
+          var s = obs[gi * nC + ci];
+          cmp.r[g][c] = isFinite(s) ? s * sign[gi * nC + ci] : NaN;
+          if (s > obs[gi * nC + bi]) bi = ci;
+        });
+        cmp.best[g] = CANDS[bi];
+        cmp.score[g] = isFinite(obs[gi * nC + bi]) ? obs[gi * nC + bi] : NaN;
+      });
+      var order = groups.slice().sort(function (a, b) {
+        return (fin(cmp.score[b]) ? cmp.score[b] : -Infinity) - (fin(cmp.score[a]) ? cmp.score[a] : -Infinity); });
+      cmp.top = order[0]; cmp.runner = order[1];
+      if (cmp.n >= K.minRank) {
+        var rand = rng(K.seed), wins = new Array(nG).fill(0), cw = CANDS.map(function () { return new Array(nG).fill(0); }), d = [];
+        var ti = groups.indexOf(cmp.top), ri = groups.indexOf(cmp.runner);
+        for (var k = 0; k < K.nBoot; k++) {
+          var idx = [];
+          for (i = 0; i < cmp.n; i++) idx.push(Math.floor(rand() * cmp.n));
+          var sc = scores(X, y, idx, idx, sign), best = [];
+          for (var gi = 0; gi < nG; gi++) best.push(Math.max.apply(null, sc.slice(gi * nC, gi * nC + nC)));
+          wins[argmax(best)]++;
+          for (var ci = 0; ci < nC; ci++) {
+            var col = [];
+            for (gi = 0; gi < nG; gi++) col.push(sc[gi * nC + ci]);
+            cw[ci][argmax(col)]++;
+          }
+          if (isFinite(best[ti] - best[ri])) d.push(best[ti] - best[ri]);
+        }
+        groups.forEach(function (g, gi2) { cmp.win[g] = wins[gi2] / K.nBoot; });
+        CANDS.forEach(function (c, ci2) { cmp.candWin[c] = {}; groups.forEach(function (g, gi2) { cmp.candWin[c][g] = cw[ci2][gi2] / K.nBoot; }); });
+        if (d.length) { cmp.leadLo = percentile(d, 2.5); cmp.leadHi = percentile(d, 97.5); }
+      }
+      var topRk = rankOf(viewOf(scen, cmp.top), target);
+      if (cmp.n < K.minRank) cmp.verdict = "few";
+      else if (!(cmp.score[cmp.top] > 0) || (topRk && (topRk.verdict === "none" || topRk.verdict === "few"))) cmp.verdict = "none";
+      else {
+        var w = cmp.win[cmp.top] || 0;
+        cmp.verdict = w >= K.clearWin && cmp.leadLo > 0 ? "clear" : w >= K.leadWin ? "lead" : "tie";
+      }
+      var more = groups.filter(function (g) { return Object.keys(by[g]).length > cmp.n; });
+      if (more.length) cmp.notes.push("compared on the " + cmp.n + " rows every set has, with every reading (" +
+        more.map(function (g) { return g + " has " + Object.keys(by[g]).length; }).join(", ") + ")");
+      if (topRk && topRk.verdict === "models")
+        cmp.notes.push("inside " + cmp.top + " the strongest reading only follows the difference between its models, not the bits");
+      var c0 = cmp.best[cmp.top], c0i = CANDS.indexOf(c0), t0 = groups.indexOf(cmp.top);
+      groups.forEach(function (g, gi3) {
+        if (g === cmp.top) return;
+        var rr = pearson(X.map(function (r) { return r[t0 * nC + c0i]; }), X.map(function (r) { return r[gi3 * nC + c0i]; }));
+        if (fin(rr) && rr >= 0.9) cmp.notes.push(lab(c0) + " of " + cmp.top + " and of " + g + " move together across the rows (r " +
+          rnum(rr) + "): the same differences, which the eye cannot tell apart");
+      });
+      return cmp;
+    }
+
+    function compareLines(cmp, rankOf) {
+      var head = cmp.scen + " - " + D.targets[cmp.target] + " - sets " + cmp.groups.join(", ");
+      if (!Object.keys(cmp.best).length)
+        return [head + ": " + cmp.n + " row(s) are in every set with every reading - too few to compare the sets"];
+      function bl(g) { var c = cmp.best[g]; return lab(c) + " r " + rnum(cmp.r[g][c]); }
+      function won(g) { return pc(cmp.win[g]); }
+      var order = cmp.groups.slice().sort(function (a, b) {
+        return (fin(cmp.score[b]) ? cmp.score[b] : -Infinity) - (fin(cmp.score[a]) ? cmp.score[a] : -Infinity); });
+      var top = cmp.top, run = cmp.runner, out;
+      if (cmp.verdict === "few") out = [head + ": " + cmp.n + " row(s) are in every set with every reading - " + K.minRank +
+                                        " are needed to compare the sets; strongest: " + top + " (" + bl(top) + ")"];
+      else if (cmp.verdict === "none") out = [head + ": no set's reading follows the eye the physical way - the strongest is " + top + "'s " + bl(top)];
+      else if (cmp.verdict === "clear") out = [head + ": the eye follows " + top + " most - its " + bl(top) + " is stronger than every " +
+        "other set's best in " + won(top) + " of " + K.nBoot + " resamples, ahead of " + run + " (" + bl(run) + ") by " +
+        f2(cmp.leadLo) + ".." + f2(cmp.leadHi) + " in r"];
+      else if (cmp.verdict === "lead") out = [head + ": " + top + " leads (" + bl(top) + ", first in " + won(top) +
+        " of resamples) but is not settled against " + run + " (" + bl(run) + ", " + won(run) + ")"];
+      else out = [head + ": no set stands out - " + order.map(function (g) { return g + " " + bl(g) + " (" + won(g) + ")"; }).join(", ")];
+      out.push("  each set's best (its own verdict): " + order.map(function (g) {
+        var rk = rankOf(viewOf(cmp.scen, g), cmp.target);
+        return g + " " + bl(g) + (rk ? " (" + rk.verdict + ")" : ""); }).join("; "));
+      cmp.notes.forEach(function (n) { out.push("  note: " + n); });
+      return out;
+    }
+
+    // everything the report shows, from these bits
+    function run(on) {
+      var out = { stats: [], fits: [], rankings: [], collin: [], compares: [], pred: {} };
+      var targets = Object.keys(D.targets), keepS = {};
+      D.scenarios.forEach(function (view) {
+        var bv = on.filter(function (b) { return b.scen === view; });
+        if (!bv.length) return;
+        MS.forEach(function (method) {
+          var good = bv.filter(function (b) { return D.metrics.every(function (m) { return fin(met(b, method, m)); }); });
+          if (good.length < 3) return;
+          var cols = D.metrics.map(function (m) { return good.map(function (b) { return met(b, method, m); }); });
+          out.collin.push({ scen: view, method: method, m: cols.map(function (a) { return cols.map(function (b) { return pearson(a, b); }); }) });
+        });
+        targets.forEach(function (target) {
+          var tb = bv.filter(function (b) { return b.eye[target] !== undefined && b.eye[target] !== null; });
+          if (!tb.length) return;
+          var S = {}, fits = {};
+          MS.forEach(function (method) {
+            D.metrics.forEach(function (metric) {
+              var pts = tb.filter(function (b) { return fin(met(b, method, metric)); });
+              var x = pts.map(function (b) { return met(b, method, metric); }), y = pts.map(function (b) { return b.eye[target]; });
+              var r = pearson(x, y), ci = fisher(r, pts.length), lf = lineFit(x, y);
+              var wb = within(x, y, pts.map(function (b) { return b.byte ? b.model + "|" + b.byte : ""; }));
+              var wm = within(x, y, pts.map(function (b) { return b.model; }));
+              var rm = {}, at = {};
+              pts.forEach(function (b, i) { (at[b.model] = at[b.model] || []).push(i); });
+              var big = Object.keys(at).filter(function (m) { return at[m].length >= 4; });
+              if (big.length >= 2) big.forEach(function (m) {
+                rm[m] = pearson(at[m].map(function (i) { return x[i]; }), at[m].map(function (i) { return y[i]; })); });
+              var s = { scen: view, target: target, method: method, metric: metric, n: pts.length, r: r, lo: ci[0], hi: ci[1],
+                        rho: spearman(x, y), slope: lf[0], icpt: lf[1], rb: wb[0], nb: wb[1], g: wb[2],
+                        sd: x.length ? std(x) : NaN, rm: rm, win: NaN,
+                        rim: wm[2] >= 2 ? wm[0] : NaN, nim: wm[2] >= 2 ? wm[1] : 0, models: wm[2] >= 2 ? wm[2] : 0 };
+              out.stats.push(s);
+              S[method + "|" + metric] = s;
+            });
+            var pts = tb.filter(function (b) { return D.metrics.every(function (m) { return fin(met(b, method, m)); }); });
+            var f;
+            if (pts.length) {
+              var mf = multiFit(pts.map(function (b) { return D.metrics.map(function (m) { return met(b, method, m); }); }),
+                                pts.map(function (b) { return b.eye[target]; }), D.metrics);
+              f = mf.fit;
+              var top = mf.lev && mf.lev.length ? Math.max.apply(null, mf.lev) : 0;
+              if (top > K.highLev) {
+                var i = 0;
+                while (mf.lev[i] < top - 1e-3) i++;  // the first of a tie (shown to 0.01), as in Python
+                f.note = (f.note ? f.note + "; " : "") + pts[i].model + " " + pts[i].net + " carries the fit (leverage " + mf.lev[i].toFixed(2) + ")";
+              }
+              if (mf.fitted) pts.forEach(function (b, k) { (out.pred[b._i] = out.pred[b._i] || {})[method + "|" + target] = mf.fitted[k]; });
+            } else {
+              f = { terms: [], coef: {}, beta: {}, vif: {}, dr2: {}, icpt: NaN, r2: NaN, r2a: NaN, q2: NaN, note: "no bit with all three metrics" };
+            }
+            f.scen = view; f.target = target; f.method = method; f.n = pts.length;
+            out.fits.push(f);
+            fits[method] = f;
+          });
+          var rk = rank(view, target, S, tb, fits);
+          rk.text = rankingLines(rk, S, fits);
+          out.rankings.push(rk);
+          keepS[view + "\u0000" + target] = S;
+        });
+      });
+      function rankOf(view, target) {
+        for (var i = 0; i < out.rankings.length; i++) { var k = out.rankings[i]; if (k.scen === view && k.target === target) return k; }
+        return null;
+      }
+      if (GROUPS.length > 1) {
+        var bases = [];
+        on.forEach(function (b) { var s = partsOf(b.scen)[0]; if (bases.indexOf(s) < 0) bases.push(s); });
+        bases.forEach(function (scen) {
+          targets.forEach(function (target) {
+            var c = compare(scen, target, on, rankOf);
+            if (!c) return;
+            c.text = compareLines(c, rankOf);
+            out.compares.push(c);
+          });
+        });
+      }
+      return out;
+    }
+    return { run: run };
+  })();
+
+  // ---- channels on / off ----------------------------------------------------------------------
+  function recompute() {
+    R = NOEYE || !nOff() ? D : Recalc.run(D.bits.filter(isOn));
+    var used = D.bits.filter(isOn).length, off = CHANNELS.filter(function (c) { return state.off[c]; });
+    $("offnote").style.display = off.length ? "" : "none";
+    $("offnote").innerHTML = off.length ? "<b>Off: " + esc(off.join(", ")) + "</b> - " + (NOEYE ? "their bits are not shown" :
+      "every table and plot is computed again in the report from the " + used + " of " + D.bits.length + " bits left " +
+      "(r, intervals, fits, ranking" + (HASSETS ? ", sets compared" : "") + "; the resampling draws differ from Python's, so " +
+      "<i>first in</i> can move by a few %). The CSV and the GUI keep every channel.") + ' <button id="offall">All channels on</button>' : "";
+    if (off.length) $("offall").onclick = function () { setOff({}); };
+    Array.prototype.forEach.call($("chans").querySelectorAll("button.chip"), function (bt) {
+      var on = !state.off[bt.getAttribute("data-ch")];
+      bt.className = "chip " + (on ? "on" : "off");
+      bt.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    $("chanall").style.display = off.length ? "" : "none";
+  }
+  function setOff(off) {
+    if (CHANNELS.every(function (c) { return off[c]; })) return;  // one channel stays on
+    state.off = off; save(); recompute(); xtFor = null; draw();
+  }
+  if (CHANNELS.length > 1) {
+    $("chanbar").style.display = "";
+    CHANNELS.forEach(function (c) {
+      var bt = document.createElement("button");
+      bt.className = "chip on"; bt.textContent = c; bt.setAttribute("data-ch", c);
+      bt.onclick = function (ev) {
+        var off = {};
+        if (ev.ctrlKey || ev.metaKey) CHANNELS.forEach(function (x) { if (x !== c) off[x] = 1; });
+        else { for (var k in state.off) off[k] = 1; if (off[c]) delete off[c]; else off[c] = 1; }
+        setOff(off);
+      };
+      $("chans").appendChild(bt);
+    });
+    $("chanall").onclick = function () { setOff({}); };
+  }
 
   // ---- verdict and the ranked candidates ----------------------------------------------
   function drawSingle() {
@@ -483,7 +1075,7 @@
   // ---- which set the eye follows ---------------------------------------------------------------
   function comparison() {
     var out = null;
-    (D.compares || []).forEach(function (c) { if (c.scen === baseScen() && c.target === state.target) out = c; });
+    (R.compares || []).forEach(function (c) { if (c.scen === baseScen() && c.target === state.target) out = c; });
     return out;
   }
   function drawSets() {
@@ -518,7 +1110,7 @@
     h += "</tr>";
     order.forEach(function (g) {
       var b = c.best[g], w = c.win[g], view = viewOf(c.scen, g), rk = null;
-      D.rankings.forEach(function (k) { if (k.scen === view && k.target === state.target) rk = k; });
+      R.rankings.forEach(function (k) { if (k.scen === view && k.target === state.target) rk = k; });
       h += '<tr data-g="' + esc(g) + '" class="' + (view === state.scen ? "cur" : "") + '" title="Click: look at ' + esc(g) + '"><td class="l' +
            (g === c.top ? " best" : "") + '">' + esc(g) + '</td><td class="l">' + (b ? esc(clabel(b)) : "–") + "</td><td>" +
            sfmt(b ? c.r[g][b] : null, 2) + '</td><td class="l"><span class="win" style="width:' +
@@ -570,7 +1162,7 @@
     c += "</tr>";
     methods.forEach(function (m) {
       var mat = null;
-      D.collin.forEach(function (x) { if (x.scen === state.scen && x.method === m) mat = x.m; });
+      R.collin.forEach(function (x) { if (x.scen === state.scen && x.method === m) mat = x.m; });
       if (!mat) return;
       var at = {};
       D.metrics.forEach(function (t, i) { at[D.mech[t]] = i; });
@@ -713,7 +1305,7 @@
       div.setAttribute("data-c", "fit|" + m);
       box.appendChild(div);
       var f = fitOf(m);
-      var xs = list.map(function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; });
+      var xs = list.map(function (b) { return predOf(b, m + "|" + state.target); });
       var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
       var line = null;
       if (fx.length) {
@@ -739,7 +1331,7 @@
         cols.push({ h: D.labels[k] + " " + D.short[m], v: function (b) { var v = b[m][k]; return v === undefined ? null : v; },
                     d: 2, sep: i === 0 });
       });
-      if (!NOEYE) cols.push({ h: "fit " + D.short[m], v: function (b) { var p = b.pred[m + "|" + state.target]; return p === undefined ? null : p; }, d: 2 });
+      if (!NOEYE) cols.push({ h: "fit " + D.short[m], v: function (b) { return predOf(b, m + "|" + state.target); }, d: 2 });
     });
     cols.push({ h: "top aggressor", v: function (b) { return b.xt.length ? b.xt[0][0] + " " + Math.round(100 * (b.xt[0][6] || 0)) + " %" : ""; },
                 l: true, sep: true });
@@ -908,6 +1500,9 @@
   }
 
   function draw() { if (!NOEYE) { drawSets(); drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
+  // for checks: the statistics of any bits, as the report computes them
+  window.chanxtEye = { data: D, run: function (list) { return Recalc.run(list || D.bits); } };
+  recompute();
   draw();
   showPickCount();
   $("unpin").textContent = state.pins.length ? "Unpin all (" + state.pins.length + ")" : "Unpin all";

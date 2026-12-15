@@ -547,26 +547,28 @@ class Flow(unittest.TestCase):
         self.assertEqual(C.fmt_q2(float("nan")), "-")
 
 
+def sets_project():
+    """pkg_, board_ and full_ ch0 / ch1 (each its own coupling), WRITE / READ, VTF on."""
+    p, nets = Project(), {}
+    for seg, ks in {"pkg": (0.3, 0.9), "board": (1.0, 0.4), "full": (0.8, 0.7)}.items():
+        for ch, k in enumerate(ks):
+            n, _ = fx.channel(k)
+            add_model(p, n, f"{seg}_ch{ch}")
+            nets[f"{seg}_ch{ch}"] = n
+    fx.lp5_scenarios(p, "SoC", "DRAM", gbps=8.0)
+    for s in p.scenarios:
+        s.vtf = True
+        s.vtf_tx = TermRule(type="rc_parallel", r=40.0, c=0.8e-12)
+        s.vtf_rx = TermRule(type="rc_parallel", r=60.0, c=0.6e-12)
+    return p, nets, Analysis(p, nets).build()
+
+
 class Sets(unittest.TestCase):
     """Eye rows naming ch0 / ch1 while pkg_, board_ and full_ ch0 / ch1 are analysed."""
 
-    K = {"pkg": (0.3, 0.9), "board": (1.0, 0.4), "full": (0.8, 0.7)}
-
     @classmethod
     def setUpClass(cls):
-        p, nets = Project(), {}
-        for seg, ks in cls.K.items():
-            for ch, k in enumerate(ks):
-                n, _ = fx.channel(k)
-                add_model(p, n, f"{seg}_ch{ch}")
-                nets[f"{seg}_ch{ch}"] = n
-        fx.lp5_scenarios(p, "SoC", "DRAM", gbps=8.0)
-        for s in p.scenarios:
-            s.vtf = True
-            s.vtf_tx = TermRule(type="rc_parallel", r=40.0, c=0.8e-12)
-            s.vtf_rx = TermRule(type="rc_parallel", r=60.0, c=0.6e-12)
-        cls.p, cls.nets = p, nets
-        cls.a = Analysis(p, nets).build()
+        cls.p, cls.nets, cls.a = sets_project()
         cls.st = C.EyeSettings(basis="vtf", rise_ps=30.0, rx_bw=0.75)
 
     def rows(self, func, scenarios=("WRITE", "READ")):

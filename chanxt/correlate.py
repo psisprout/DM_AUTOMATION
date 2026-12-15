@@ -752,6 +752,26 @@ def line_fit(x, y) -> Tuple[float, float]:
     return float(slope), float(icpt)
 
 
+#: eigenvalues of the centred terms' normal matrix below this share of the largest are left
+#: out (a direction the terms do not span); the report does the same
+LSQ_CUTOFF = 1e-12
+
+
+def _lsq(cols: np.ndarray, y: np.ndarray):
+    """Least squares of y on the columns (n x p) and a constant: the columns centred, the
+    normal equations solved with the pseudo-inverse - the way the report solves them, so both
+    agree even when the terms move together.  Returns (coef, intercept, fitted, centred
+    columns, the pseudo-inverse)."""
+    n, my = len(y), float(np.mean(y))
+    if cols.shape[1] == 0:
+        return np.zeros(0), my, np.full(n, my), cols, np.zeros((0, 0))
+    mx = cols.mean(axis=0)
+    xc = cols - mx
+    pinv = np.linalg.pinv(xc.T @ xc, rcond=LSQ_CUTOFF, hermitian=True)
+    coef = pinv @ (xc.T @ (y - my))
+    return coef, my - float(mx @ coef), my + xc @ coef, xc, pinv
+
+
 def multi_fit(x: np.ndarray, y: np.ndarray, names: Sequence[str]):
     """Least squares of y on the columns of x.  Returns (Fit fields, fitted y);
     constant columns are dropped, and at least terms + 2 points are needed."""
@@ -771,22 +791,20 @@ def multi_fit(x: np.ndarray, y: np.ndarray, names: Sequence[str]):
             f"needs at least {p + 2} bits for {p} term(s), has {n}"
         return out, None
     xs = x[:, keep]
-    a = np.column_stack([np.ones(n), xs])
-    coef, *_ = np.linalg.lstsq(a, y, rcond=None)
-    fitted = a @ coef
+    coef, icpt, fitted, xc, pinv = _lsq(xs, y)
     e = y - fitted
     sst = float(np.sum((y - y.mean()) ** 2))
     sse = float(np.sum(e * e))
-    out["intercept"] = float(coef[0])
+    out["intercept"] = icpt
     sy = float(np.std(y))
     for j, name in enumerate(out["terms"]):
-        out["coef"][name] = float(coef[j + 1])
-        out["beta"][name] = float(coef[j + 1] * np.std(xs[:, j]) / sy) if sy > 0 else float("nan")
+        out["coef"][name] = float(coef[j])
+        out["beta"][name] = float(coef[j] * np.std(xs[:, j]) / sy) if sy > 0 else float("nan")
     if sst > 0:
         out["r2"] = 1.0 - sse / sst
         if n - p - 1 > 0:
             out["r2_adj"] = 1.0 - (1.0 - out["r2"]) * (n - 1) / (n - p - 1)
-        h = np.sum(a * (a @ np.linalg.pinv(a.T @ a)), axis=1)
+        h = 1.0 / n + np.sum(xc * (xc @ pinv), axis=1)
         out["leverage"] = h
         if np.all(1.0 - h > 1e-9):
             press = float(np.sum((e / (1.0 - h)) ** 2))
@@ -795,16 +813,12 @@ def multi_fit(x: np.ndarray, y: np.ndarray, names: Sequence[str]):
         others = [k for k in range(p) if k != j]
         if sst > 0:
             # unique share: the R^2 lost when the term is left out
-            b = np.column_stack([np.ones(n)] + [xs[:, k] for k in others])
-            cj, *_ = np.linalg.lstsq(b, y, rcond=None)
-            ej = y - b @ cj
+            ej = y - _lsq(xs[:, others], y)[2]
             out["dr2"][name] = out["r2"] - (1.0 - float(np.sum(ej * ej)) / sst)
         if not others:
             out["vif"][name] = 1.0
             continue
-        b = np.column_stack([np.ones(n), xs[:, others]])
-        cj, *_ = np.linalg.lstsq(b, xs[:, j], rcond=None)
-        res = xs[:, j] - b @ cj
+        res = xs[:, j] - _lsq(xs[:, others], xs[:, j])[2]
         tot = float(np.sum((xs[:, j] - xs[:, j].mean()) ** 2))
         r2j = 1.0 - float(np.sum(res * res)) / tot if tot > 0 else 0.0
         out["vif"][name] = 1.0 / (1.0 - r2j) if r2j < 1.0 - 1e-12 else float("inf")
@@ -1270,7 +1284,7 @@ def _statistics(res: EyeResult) -> None:
                     for k, v in fields_.items():
                         setattr(fit, k, v)
                     if lev is not None and len(lev) and float(np.max(lev)) > HIGH_LEVERAGE:
-                        i = int(np.argmax(lev))
+                        i = int(np.flatnonzero(lev >= np.max(lev) - 1e-3)[0])  # the first of a tie
                         fit.note = (fit.note + "; " if fit.note else "") + \
                             f"{pts[i].model} {pts[i].net} carries the fit (leverage {lev[i]:.2f})"
                     if fitted is not None:
@@ -1749,6 +1763,10 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "expect": dict(EXPECT),
         "mechanisms": list(MECHANISMS),
         "nBoot": N_BOOT,
+        # for the statistics the report computes again when channels are turned off
+        "consts": {"z95": _Z95, "nBoot": N_BOOT, "nPerm": N_PERM, "pChance": P_CHANCE,
+                   "clearWin": CLEAR_WIN, "leadWin": LEAD_WIN, "minRank": MIN_RANK_BITS,
+                   "highLev": HIGH_LEVERAGE, "smallSpread": SMALL_SPREAD, "seed": BOOT_SEED},
         "targets": {t: TARGET_LABELS[t] for t in res.targets()},
         "units": dict(TARGET_UNITS),
         "scenarios": res.scenarios(),
@@ -1762,7 +1780,7 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
         "worst": int(st.worst),
         "rxBw": st.rx_bw,
         "freq": {m: [round(float(x) / 1e9, 5) for x in f] for m, f in res.freqs.items()},
-        "bits": [{"model": b.model, "scen": b.view, "grp": b.group, "unit": b.unit,
+        "bits": [{"model": b.model, "scen": b.view, "grp": b.group, "unit": b.unit, "row": b.row,
                   "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
                   "wtd": b.wtd, "pred": b.pred, "cov": b.coverage, "edge": b.edge_ps,
