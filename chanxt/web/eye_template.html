@@ -78,6 +78,8 @@
   #single tr[data-c] { cursor: pointer; }
   #single tr[data-c]:hover td { background: var(--grid); }
   .plot.flash { outline: 3px solid var(--accent); }
+  .plot.stale { opacity: 0.45; transition: opacity 0.15s; }
+  body.busy main .card { opacity: 0.55; transition: opacity 0.1s; }
   .pickbar { display: inline-flex; gap: 6px; align-items: center; }
   .pickbar input { width: 170px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
   .pickbar .n { color: var(--accent); font-weight: 600; }
@@ -420,7 +422,12 @@
       });
       if (moved) save();
     });
+    var last = 0;
     div.on("plotly_clickannotation", function (ev) {
+      // Plotly reports one click on a draggable label twice (mouse down, then click): take the first
+      var now = Date.now();
+      if (now - last < 400) return;
+      last = now;
       var q = getPins()[ev.index];
       if (q) togglePin(q);
     });
@@ -612,21 +619,36 @@
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
       };
     }
-    // r of every candidate (columns of X) on the rows xi against y[yi], turned the physical way
-    function scores(X, y, xi, yi, sign) {
-      var n = xi.length, C = sign.length, mx = new Array(C).fill(0), my = 0, i, c;
-      for (i = 0; i < n; i++) { my += y[yi[i]]; for (c = 0; c < C; c++) mx[c] += X[xi[i]][c]; }
-      my /= n;
-      for (c = 0; c < C; c++) mx[c] /= n;
-      var num = new Array(C).fill(0), sxx = new Array(C).fill(0), syy = 0;
-      for (i = 0; i < n; i++) {
-        var dy = y[yi[i]] - my, row = X[xi[i]];
-        syy += dy * dy;
-        for (c = 0; c < C; c++) { var dx = row[c] - mx[c]; num[c] += dx * dy; sxx[c] += dx * dx; }
-      }
-      return num.map(function (v, k) { var s = v / Math.sqrt(sxx[k] * syy) * sign[k]; return isFinite(s) ? s : -Infinity; });
+    // r of every candidate on the rows xi against y[yi], turned the physical way, into out
+    // (cols: one Float64Array per candidate; nothing is allocated, it runs 1000s of times)
+    function columns(X) {
+      var C = X.length ? X[0].length : 0, out = [];
+      for (var c = 0; c < C; c++) { var col = new Float64Array(X.length); for (var i = 0; i < X.length; i++) col[i] = X[i][c]; out.push(col); }
+      return out;
     }
-    function argmax(a) { var k = 0; for (var i = 1; i < a.length; i++) if (a[i] > a[k]) k = i; return k; }
+    function scores(cols, y, xi, yi, sign, out) {
+      var n = xi.length, C = cols.length, my = 0, syy = 0, i, c;
+      out = out || new Float64Array(C);
+      for (i = 0; i < n; i++) my += y[yi[i]];
+      my /= n;
+      for (i = 0; i < n; i++) { var d = y[yi[i]] - my; syy += d * d; }
+      for (c = 0; c < C; c++) {
+        var col = cols[c], mx = 0, num = 0, sxx = 0;
+        for (i = 0; i < n; i++) mx += col[xi[i]];
+        mx /= n;
+        for (i = 0; i < n; i++) { var dx = col[xi[i]] - mx; num += dx * (y[yi[i]] - my); sxx += dx * dx; }
+        var s = num / Math.sqrt(sxx * syy) * sign[c];
+        out[c] = isFinite(s) ? s : -Infinity;
+      }
+      return out;
+    }
+    function maxOf(a, from, to) { var m = -Infinity; for (var i = from; i < to; i++) if (a[i] > m) m = a[i]; return m; }
+    function argmax(a, from, to) {
+      from = from || 0; to = to === undefined ? a.length : to;
+      var k = from;
+      for (var i = from + 1; i < to; i++) if (a[i] > a[k]) k = i;
+      return k - from;
+    }
     function percentile(a, q) {
       var s = a.slice().sort(function (x, y) { return x - y; }), pos = (s.length - 1) * q / 100, lo = Math.floor(pos);
       return lo + 1 < s.length ? s[lo] + (s[lo + 1] - s[lo]) * (pos - lo) : s[lo];
@@ -664,26 +686,26 @@
       var pts = tb.filter(function (b) { return ids.every(function (c) { return fin(met(b, S[c].method, S[c].metric)); }); });
       rk.n = pts.length;
       if (rk.n >= K.minRank) {
-        var X = pts.map(function (b) { return ids.map(function (c) { return met(b, S[c].method, S[c].metric); }); });
-        var y = pts.map(function (b) { return b.eye[target]; });
+        var cols = columns(pts.map(function (b) { return ids.map(function (c) { return met(b, S[c].method, S[c].metric); }); }));
+        var y = Float64Array.from(pts.map(function (b) { return b.eye[target]; }));
         var sign = ids.map(function (c) { return D.expect[S[c].metric]; });
         var rand = rng(K.seed), n = rk.n, wins = new Array(ids.length).fill(0), mw = {}, d = [], i, k;
+        var idx = new Int32Array(n), ident = new Int32Array(n), perm = new Int32Array(n), sc = new Float64Array(ids.length);
         D.mechanisms.forEach(function (m) { mw[m] = 0; });
         for (k = 0; k < K.nBoot; k++) {
-          var idx = [];
-          for (i = 0; i < n; i++) idx.push(Math.floor(rand() * n));
-          var sc = scores(X, y, idx, idx, sign), first = argmax(sc);
+          for (i = 0; i < n; i++) idx[i] = Math.floor(rand() * n);
+          scores(cols, y, idx, idx, sign, sc);
+          var first = argmax(sc);
           wins[first]++;
           mw[D.mech[S[ids[first]].metric]]++;
           if (ids.length > 1 && isFinite(sc[0] - sc[1])) d.push(sc[0] - sc[1]);
         }
-        var ident = [];
-        for (i = 0; i < n; i++) ident.push(i);
-        var obs = Math.max.apply(null, scores(X, y, ident, ident, sign)), hit = 0;
+        for (i = 0; i < n; i++) ident[i] = i;
+        var obs = maxOf(scores(cols, y, ident, ident, sign, sc), 0, ids.length), hit = 0;
         for (k = 0; k < K.nPerm; k++) {
-          var perm = ident.slice();
+          perm.set(ident);
           for (i = n - 1; i > 0; i--) { var j = Math.floor(rand() * (i + 1)), t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
-          if (Math.max.apply(null, scores(X, y, ident, perm, sign)) >= obs - 1e-12) hit++;
+          if (maxOf(scores(cols, y, ident, perm, sign, sc), 0, ids.length) >= obs - 1e-12) hit++;
         }
         rk.pChance = (1 + hit) / (1 + K.nPerm);
         ids.forEach(function (c, i2) { rk.win[c] = wins[i2] / K.nBoot; S[c].win = rk.win[c]; });
@@ -811,9 +833,10 @@
         groups.forEach(function (g) { CANDS.forEach(function (c) { var p = c.split("|"); row.push(met(by[g][r], p[0], p[1])); }); });
         return row;
       });
-      var y = rows.map(function (r) { return by[groups[0]][r].eye[target]; }), ident = [];
-      for (var i = 0; i < cmp.n; i++) ident.push(i);
-      var obs = scores(X, y, ident, ident, sign);
+      var cols = columns(X), y = Float64Array.from(rows.map(function (r) { return by[groups[0]][r].eye[target]; }));
+      var ident = new Int32Array(cmp.n);
+      for (var i = 0; i < cmp.n; i++) ident[i] = i;
+      var obs = scores(cols, y, ident, ident, sign);
       groups.forEach(function (g, gi) {
         cmp.r[g] = {};
         var bi = 0;
@@ -831,16 +854,16 @@
       if (cmp.n >= K.minRank) {
         var rand = rng(K.seed), wins = new Array(nG).fill(0), cw = CANDS.map(function () { return new Array(nG).fill(0); }), d = [];
         var ti = groups.indexOf(cmp.top), ri = groups.indexOf(cmp.runner);
+        var idx = new Int32Array(cmp.n), sc = new Float64Array(nG * nC), best = new Float64Array(nG);
         for (var k = 0; k < K.nBoot; k++) {
-          var idx = [];
-          for (i = 0; i < cmp.n; i++) idx.push(Math.floor(rand() * cmp.n));
-          var sc = scores(X, y, idx, idx, sign), best = [];
-          for (var gi = 0; gi < nG; gi++) best.push(Math.max.apply(null, sc.slice(gi * nC, gi * nC + nC)));
+          for (i = 0; i < cmp.n; i++) idx[i] = Math.floor(rand() * cmp.n);
+          scores(cols, y, idx, idx, sign, sc);
+          for (var gi = 0; gi < nG; gi++) best[gi] = maxOf(sc, gi * nC, gi * nC + nC);
           wins[argmax(best)]++;
           for (var ci = 0; ci < nC; ci++) {
-            var col = [];
-            for (gi = 0; gi < nG; gi++) col.push(sc[gi * nC + ci]);
-            cw[ci][argmax(col)]++;
+            var bg = 0;
+            for (gi = 1; gi < nG; gi++) if (sc[gi * nC + ci] > sc[bg * nC + ci]) bg = gi;
+            cw[ci][bg]++;
           }
           if (isFinite(best[ti] - best[ri])) d.push(best[ti] - best[ri]);
         }
@@ -979,8 +1002,14 @@
   })();
 
   // ---- channels on / off ----------------------------------------------------------------------
+  var memo = {};  // channels off -> what the page computed for them
   function recompute() {
-    R = NOEYE || !nOff() ? D : Recalc.run(D.bits.filter(isOn));
+    var key = CHANNELS.filter(function (c) { return state.off[c]; }).join("\u0001");
+    if (NOEYE || !key) R = D;
+    else R = memo[key] || (memo[key] = Recalc.run(D.bits.filter(isOn)));
+    showOff();
+  }
+  function showOff() {
     var used = D.bits.filter(isOn).length, off = CHANNELS.filter(function (c) { return state.off[c]; });
     $("offnote").style.display = off.length ? "" : "none";
     $("offnote").innerHTML = off.length ? "<b>Off: " + esc(off.join(", ")) + "</b> - " + (NOEYE ? "their bits are not shown" :
@@ -995,9 +1024,18 @@
     });
     $("chanall").style.display = off.length ? "" : "none";
   }
+  var pendingOff = 0;
   function setOff(off) {
     if (CHANNELS.every(function (c) { return off[c]; })) return;  // one channel stays on
-    state.off = off; save(); recompute(); xtFor = null; draw();
+    state.off = off; save();
+    showOff();  // the buttons and the note now (the cards faded); the numbers once this frame is painted
+    document.body.classList.add("busy");
+    var me = ++pendingOff;
+    requestAnimationFrame(function () { setTimeout(function () {
+      if (me !== pendingOff) return;  // clicked again meanwhile: only the last choice counts
+      recompute(); xtFor = null; draw();
+      document.body.classList.remove("busy");
+    }, 0); });
   }
   if (CHANNELS.length > 1) {
     $("chanbar").style.display = "";
@@ -1176,8 +1214,46 @@
     $("collin").innerHTML = c;
   }
 
+  // ---- drawing plots: those on screen first, a few per frame, the others once scrolled to ------
+  // A change (channels, set, target, highlight) only marks a plot; the page stays responsive and
+  // the plots on screen follow within a frame or two.  A plot waiting for its turn is faded.
+  var jobs = [];  // divs with a pending draw (div._job)
+  var ticking = false;
+  var watch = window.IntersectionObserver ? new IntersectionObserver(function (es) {
+    es.forEach(function (e) { e.target._vis = e.isIntersecting; });
+    tick();
+  }, { rootMargin: "300px 0px" }) : null;
+  function later(div, job) {
+    if (watch && !div._watched) { div._watched = true; div._vis = false; watch.observe(div); }
+    if (jobs.indexOf(div) < 0) jobs.push(div);
+    div._job = job;
+    div.classList.add("stale");
+    tick();
+  }
+  function runJob(div) {
+    var job = div._job;
+    jobs.splice(jobs.indexOf(div), 1);
+    div._job = null;
+    div.classList.remove("stale");
+    job();
+  }
+  function tick() { if (!ticking) { ticking = true; requestAnimationFrame(work); } }
+  function work() {
+    ticking = false;
+    var t = performance.now();
+    while (true) {
+      var next = null;
+      for (var i = 0; i < jobs.length; i++) if (!watch || jobs[i]._vis) { next = jobs[i]; break; }
+      if (!next) return;
+      runJob(next);
+      if (performance.now() - t > 12) { tick(); return; }  // the rest next frame
+    }
+  }
+  function cancel(div) { var i = jobs.indexOf(div); if (i >= 0) jobs.splice(i, 1); div._job = null; div.classList.remove("stale"); }
+  function flush() { while (jobs.length) runJob(jobs[0]); }  // every plot now: printing, saving
+  window.addEventListener("beforeprint", flush);
+
   // ---- scatter plots --------------------------------------------------------------------
-  var plotted = [];
   function layoutFor(title, xt, yt) {
     var ink = css("--ink"), grid = css("--grid"), card = css("--card");
     return {
@@ -1201,19 +1277,25 @@
     return names;
   }
   var specs = [];  // the plots drawn: repainted in place when the highlighted bits change (zoom kept)
+  var rev = 0;  // a new one for new data: the zoom starts over; a repaint keeps it
   function scatter(div, list, xs, ys, title, xt, yt, line, worst) {
     var spec = { div: div, list: list, xs: xs, ys: ys, title: title, xt: xt, yt: yt, line: line, worst: worst,
-                 id: div.getAttribute("data-c"), pins: [] };
+                 id: div.getAttribute("data-c"), pins: [], rev: rev };
     specs.push(spec);
-    paint(spec, true);
-    plotted.push(div);
+    div._spec = spec;
+    later(div, function () { paint(spec); bind(div); });
+  }
+  // the plot's own events, once: they read the plot's current spec
+  function bind(div) {
+    if (div._bound) return;
+    div._bound = true;
     div.on("plotly_click", function (ev) {
-      var pt = ev.points && ev.points[0];
+      var pt = ev.points && ev.points[0], spec = div._spec;
       if (!pt || !pt.customdata) return;
       if (pinMode(ev.event)) togglePin({ scen: state.scen, target: state.target, plot: spec.id, b: pt.customdata[1] });
       else choose(pt.customdata[0], ev.event || {}, null, pt.customdata[1]);
     });
-    pinEvents(div, function () { return spec.pins; });
+    pinEvents(div, function () { return div._spec.pins; });
     div.on("plotly_selected", function (ev) {
       if (!ev || !ev.points) return;
       var ids = [];
@@ -1221,8 +1303,8 @@
       if (ids.length) setPicks(ids, false);
     });
   }
-  function repaint() { specs.forEach(function (sp) { paint(sp, false); }); }
-  function paint(spec, first) {
+  function repaint() { specs.forEach(function (sp) { later(sp.div, function () { paint(sp); }); }); }
+  function paint(spec) {
     var div = spec.div, list = spec.list, xs = spec.xs, ys = spec.ys, worst = spec.worst;
     var any = nPicked() > 0;
     var names = groupsOf(list), traces = [];
@@ -1255,7 +1337,7 @@
     if (spec.line) traces.push({ type: "scatter", mode: "lines", x: spec.line[0], y: spec.line[1], hoverinfo: "skip",
       line: { color: css("--muted"), dash: "dash", width: 1.2 } });
     var lay = layoutFor(spec.title, spec.xt, spec.yt);
-    lay.uirevision = "keep";
+    lay.uirevision = spec.rev;
     lay.clickmode = "event";
     // pinned labels: what the hover label says
     spec.pins = [];
@@ -1273,23 +1355,33 @@
     });
     Plotly.react(div, traces, lay, { displaylogo: false, responsive: true, edits: { annotationTail: true } });
   }
+  // the grid of plots, made once; each draw updates its plots in place
+  function plotDiv(id) {
+    var box = $("plots"), div = box.querySelector('.plot[data-c="' + id + '"]');
+    if (!div) {
+      div = document.createElement("div");
+      div.className = "plot";
+      div.setAttribute("data-c", id);
+      box.appendChild(div);
+    }
+    return div;
+  }
   function drawPlots() {
-    plotted.forEach(function (d) { Plotly.purge(d); });
-    plotted = []; specs = [];
+    specs = [];
+    rev++;
     var box = $("plots");
-    box.innerHTML = "";
     var list = bits(), worst = worstSet(list), yt = D.targets[state.target] || state.target;
     var ys = list.map(function (b) { return b.eye[state.target]; });
     methods.forEach(function (m) {
-      var lab = document.createElement("div");
-      lab.className = "rowlab";
-      lab.textContent = D.methods[m];
-      box.appendChild(lab);
+      if (!box.querySelector('.rowlab[data-m="' + m + '"]')) {
+        var lab = document.createElement("div");
+        lab.className = "rowlab";
+        lab.setAttribute("data-m", m);
+        lab.textContent = D.methods[m];
+        box.appendChild(lab);
+      }
       D.metrics.forEach(function (k) {
-        var div = document.createElement("div");
-        div.className = "plot";
-        div.setAttribute("data-c", m + "|" + k);
-        box.appendChild(div);
+        var div = plotDiv(m + "|" + k);
         var xs = list.map(function (b) { var v = b[m][k]; return v === undefined ? null : v; });
         var s = stat(m, k), line = null;
         var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
@@ -1300,10 +1392,7 @@
         scatter(div, list, xs, ys, D.labels[k] + " " + D.short[m] + (s ? "   r = " + sfmt(s.r, 2) : ""),
                 D.labels[k] + " (dB)", yt, line, worst);
       });
-      var div = document.createElement("div");
-      div.className = "plot";
-      div.setAttribute("data-c", "fit|" + m);
-      box.appendChild(div);
+      var div = plotDiv("fit|" + m);
       var f = fitOf(m);
       var xs = list.map(function (b) { return predOf(b, m + "|" + state.target); });
       var fx = xs.filter(function (v) { return v !== null && isFinite(v); });
@@ -1388,7 +1477,7 @@
     if (state.xtbit && list.some(function (b) { return bid(b) === state.xtbit; })) sel.value = state.xtbit;
     var b = null;
     list.forEach(function (x) { if (bid(x) === sel.value) b = x; });
-    if (!b) { $("xt").innerHTML = ""; $("xthead").textContent = ""; Plotly.purge($("xtplot")); return; }
+    if (!b) { $("xt").innerHTML = ""; $("xthead").textContent = ""; cancel($("xtplot")); $("xtplot").style.display = "none"; return; }
     drawXtPlot(b);
     $("xthead").textContent = b.net + " (" + fmt(b.gbps, 3) + " Gb/s) · PSXT @Nyq " + fmt(b.nyq.PSXT, 2) +
       " dB · ICN " + fmt(b.wtd.PSXT, 2) + " dB · " + b.xt.length + " aggressors";
@@ -1422,9 +1511,11 @@
   }
   function drawXtPlot(b) {
     var div = $("xtplot"), f = D.freq[b.model] || [];
-    Plotly.purge(div);
-    if (!b || !f.length || !b.sx || !b.sx.length) { div.style.display = "none"; return; }
+    if (!b || !f.length || !b.sx || !b.sx.length) { cancel(div); div.style.display = "none"; return; }
     div.style.display = "";
+    later(div, function () { paintXt(div, b, f); });
+  }
+  function paintXt(div, b, f) {
     var view = state.xtview, frG = D.rxBw > 0 ? D.rxBw * b.gbps : 0;
     // linear power of each aggressor's |XT|^2 and its ICN density on the plot's grid
     var lin = b.sx.map(function (c) { return c.map(function (v) { return v === null ? 0 : Math.pow(10, v / 10); }); });
@@ -1483,20 +1574,26 @@
       var mx = -1e9; ys.concat([tot]).forEach(function (c) { c.forEach(function (v) { if (v !== null && v > mx) mx = v; }); });
       lay.yaxis.range = [mx - (view === "den" ? 60 : 80), mx + 3];
     }
-    Plotly.newPlot(div, traces, lay, { displaylogo: false, responsive: true, edits: { annotationTail: true } });
+    // the same bit and view: zoom and the curves shown or hidden stay (a pin added, say)
+    lay.uirevision = [state.scen, bid(b), view, n].join("|");
+    Plotly.react(div, traces, lay, { displaylogo: false, responsive: true, edits: { annotationTail: true } });
+    div._xt = { b: b, plotId: plotId, shown: shown, curveName: curveName };
+    if (div._bound) return;
+    div._bound = true;
     // a click picks the curve nearest the pointer among those at that frequency
     div.on("plotly_click", function (ev) {
-      if (!pinMode(ev.event) || !ev.points || !ev.points.length) return;
+      var x = div._xt;
+      if (!x || !pinMode(ev.event) || !ev.points || !ev.points.length) return;
       var fl = div._fullLayout, top = div.getBoundingClientRect().top + fl._size.t, best = null, bd = Infinity;
       ev.points.forEach(function (pt) {
         if (pt.y === null || pt.y === undefined) return;
         var d = Math.abs(top + fl.yaxis.l2p(pt.y) - ev.event.clientY);
         if (d < bd) { bd = d; best = pt; }
       });
-      if (best) togglePin({ scen: state.scen, target: state.target, plot: plotId, b: bid(b),
-                            c: curveName(best.curveNumber), x: best.x });
+      if (best) togglePin({ scen: state.scen, target: state.target, plot: x.plotId, b: bid(x.b),
+                            c: x.curveName(best.curveNumber), x: best.x });
     });
-    pinEvents(div, function () { return shown; });
+    pinEvents(div, function () { return div._xt ? div._xt.shown : []; });
   }
 
   function draw() { if (!NOEYE) { drawSets(); drawSingle(); drawFits(); drawPlots(); } drawXt(); drawBits(); }
