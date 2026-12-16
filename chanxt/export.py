@@ -89,10 +89,10 @@ def _b64_f32(x) -> str:
     return base64.b64encode(np.asarray(x, dtype="<f4").tobytes()).decode("ascii")
 
 
-def _b64_i16(y) -> str:
-    """``y * 100`` as int16; NaN (or anything unplottable) as -32768."""
+def _b64_i16(y, yq: float = 100.0) -> str:
+    """``y * yq`` as int16; NaN (or anything unplottable) as -32768."""
     y = np.asarray(y, dtype=float)
-    q = np.clip(np.round(y * 100.0), -32767, 32767)
+    q = np.clip(np.round(y * yq), -32767, 32767)
     q[~np.isfinite(y)] = -32768
     return base64.b64encode(q.astype("<i2").tobytes()).decode("ascii")
 
@@ -109,8 +109,9 @@ def key_id(key: Key) -> str:
 def plot_page_data(title: str, *, xlabel: str, ylabel: str, facets: Sequence[str],
                    models: Sequence[dict], xs: Sequence, keys: Sequence[dict],
                    series: Sequence[tuple], panes: Sequence[dict], meta: str = "",
-                   marker_label: str = "") -> dict:
-    """The page data; ``series`` are (key index, model index, x index, y array)."""
+                   marker_label: str = "", yq: float = 100.0) -> dict:
+    """The page data; ``series`` are (key index, model index, x index, y array).  The
+    y values are stored as int16 of ``y * yq``: 0.01 steps up to +-327 by default."""
     return {
         "v": 2,
         "title": title,
@@ -123,8 +124,9 @@ def plot_page_data(title: str, *, xlabel: str, ylabel: str, facets: Sequence[str
         "models": list(models),
         "xs": [_b64_f32(x) for x in xs],
         "keys": list(keys),
-        "series": [[k, m, x, _b64_i16(y)] for k, m, x, y in series],
+        "series": [[k, m, x, _b64_i16(y, yq)] for k, m, x, y in series],
         "panes": list(panes),
+        "yq": yq,
     }
 
 

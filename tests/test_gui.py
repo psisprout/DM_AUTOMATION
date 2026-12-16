@@ -712,6 +712,59 @@ class GuiTests(unittest.TestCase):
 
     # -- TDR ---------------------------------------------------------------
 
+    def test_sbr_tab(self):
+        """Tab 7: pick nets, give them a bit, run, save; the choice is kept in the project."""
+        w = self._loaded()
+        w.tabs.setCurrentIndex(6)
+        sp = w.sbr_panel
+        sp.combo_scen.setCurrentText("WRITE")
+        self.assertIn("DQ3", sp.pick.rows)
+        self.assertEqual(self._cell(sp.pick, "DQ3", 1), "DQ3_SoC")
+        self.assertEqual(self._cell(sp.pick, "DQ3", 3), "DQ3_DRAM")
+        self.assertEqual(self._cell(sp.pick, "CA0", 4), "2")  # its own rate, a quarter
+        self._pick(sp.pick, "DQ3")
+        sp._set_bits("010")
+        self._pick(sp.pick, "re:^DQ[45]$")
+        sp._set_bits("101")
+        self.assertEqual(self._cell(sp.pick, "DQ4", 5), "101")
+        sp._cycle(sp.pick.rows.index("DQ5"), 5)  # 101 -> quiet
+        self.assertEqual(w.project.sbr["bits"], {"DQ3": "010", "DQ4": "101"})
+        sp.spin_rise.setValue(0.2)
+        sp.spin_rx.setValue(0.75)
+        sp.f_models.set_checked(["lp5_revA"])
+        sp.run()
+        self.assertEqual(self.warnings, [])
+        self.assertTrue(sp.curves)
+        self.assertEqual({c.model for c in sp.curves}, {"lp5_revA"})
+        self.assertEqual(sp.table.rowCount(), len(sp.curves))
+        roles = {(c.net, c.loc): c.role for c in sp.curves}
+        self.assertEqual(roles[("DQ3", "DRAM")], "thru")
+        self.assertEqual(roles[("DQ4", "SoC")], "driver")
+        self.assertEqual(roles[("DQ2", "SoC")], "NEXT")
+        html = os.path.join(self.tmp.name, "sbr.html")
+        sp.check_open.setChecked(False)
+        sp.save_html(html)
+        sp.save_csv(os.path.join(self.tmp.name, "sbr.csv"))
+        sp.save_table(os.path.join(self.tmp.name, "sbr_table.csv"))
+        for name in ("sbr.html", "sbr.csv", "sbr_table.csv"):
+            self.assertTrue(os.path.getsize(os.path.join(self.tmp.name, name)) > 0, name)
+        # saved and loaded with the project
+        path = os.path.join(self.tmp.name, "p.json")
+        sp.spin_rx.setValue(0.5)  # not stored until the project is saved
+        w._save(path)
+        with open(path) as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["sbr"]["bits"], {"DQ3": "010", "DQ4": "101"})
+        self.assertEqual(saved["sbr"]["rx_bw"], 0.5)
+        sp.spin_rx.setValue(0.0)
+        w.open_project(path)
+        self.assertEqual(w.sbr_panel.spin_rx.value(), 0.5)
+        self.assertEqual(self._cell(w.sbr_panel.pick, "DQ3", 5), "010")
+        sp._all_quiet()
+        self.assertEqual(w.project.sbr["bits"], {})
+        sp.run()
+        self.assertTrue(self.warnings and self.warnings[-1][0] == "SBR")
+
     def test_tdr_builtin_and_spice(self):
         import time
 

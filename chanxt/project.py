@@ -179,6 +179,7 @@ class Project:
     presets: Dict[str, dict] = field(default_factory=dict)
     plot: Dict[str, object] = field(default_factory=dict)
     tdr: Dict[str, object] = field(default_factory=dict)  # TdrSettings.to_dict()
+    sbr: Dict[str, object] = field(default_factory=dict)  # sbr.SbrSettings.to_dict()
     eye: Dict[str, object] = field(default_factory=dict)  # correlate.EyeSettings.to_dict()
     path: str = ""  # where it was loaded from / saved to (not serialized)
 
@@ -618,6 +619,7 @@ class Project:
             "presets": copy.deepcopy(self.presets),
             "plot": copy.deepcopy(self.plot),
             "tdr": copy.deepcopy(self.tdr),
+            "sbr": copy.deepcopy(self.sbr),
             "eye": _eye_dict(self.eye, base, _rel),
         }
 
@@ -665,6 +667,7 @@ class Project:
         p.presets = copy.deepcopy(d.get("presets", {}))
         p.plot = copy.deepcopy(d.get("plot", {}))
         p.tdr = copy.deepcopy(d.get("tdr", {}))
+        p.sbr = copy.deepcopy(d.get("sbr", {}))
         p.eye = _eye_dict(d.get("eye", {}), base, _abs)
         return p
 

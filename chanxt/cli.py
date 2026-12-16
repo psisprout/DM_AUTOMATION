@@ -6,6 +6,7 @@
     python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv
     python -m chanxt.cli project.json --eye-values values.csv --victims "DQ*, DM*" --rise-ui 0.2
     python -m chanxt.cli project.json --vtf-setup vtf_setup.json --html out.html
+    python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE --sbr-html sbr.html
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import sys
 
 from . import correlate, export
@@ -68,6 +70,16 @@ def main(argv=None) -> int:
     eye.add_argument("--rise-def", choices=correlate.RISE_DEFS,
                      help="what the edge measures (%%): 0-100 is a linear ramp's full time")
     eye.add_argument("--rx-bw", type=float, help="receiver bandwidth f_r / f_b (0 = no RX filter, not 0 Hz)")
+    sb = ap.add_argument_group(
+        "single bit response", "the project's tab 7 settings, with these over them")
+    sb.add_argument("--sbr", metavar="NET=BIT,...",
+                    help="the driven nets and their bit, 010 or 101: 'DQ3=010, DQ4=101' "
+                         "(default: the project's)")
+    sb.add_argument("--sbr-scenario", metavar="NAME", help="scenario (default: the project's)")
+    sb.add_argument("--sbr-html", metavar="PATH", help="write the waveform page here")
+    sb.add_argument("--sbr-csv", metavar="PATH", help="write the waveforms here (mV per port)")
+    sb.add_argument("--sbr-table", metavar="PATH",
+                    help="write peak / main cursor / h-1 h+1 h+2 / ISI per port here")
     args = ap.parse_args(argv)
 
     try:
@@ -139,8 +151,53 @@ def main(argv=None) -> int:
                                             include_nyquist=not args.no_nyquist)
         export.write_csv(args.csv, header, rows)
         print(f"wrote {args.csv} ({len(rows)} rows)")
+    if args.sbr or args.sbr_html or args.sbr_csv or args.sbr_table:
+        code = _sbr(args, project, analysis)
+        if code:
+            return code
     if args.eye or args.eye_html or args.eye_csv or args.eye_values:
         return _eye(args, project, analysis)
+    return 0
+
+
+def _sbr(args, project: Project, analysis) -> int:
+    from . import sbr
+
+    st = sbr.SbrSettings.from_dict(project.sbr)
+    if args.sbr_scenario:
+        st.scenario = args.sbr_scenario
+    if not st.scenario and len(project.scenarios) == 1:
+        st.scenario = project.scenarios[0].name
+    if args.sbr:
+        st.bits = {}
+        for item in re.split(r"[,;]", args.sbr):
+            net, _, bit = item.strip().partition("=")
+            if not item.strip():
+                continue
+            if bit.strip() not in sbr.PATTERNS:
+                print(f"error: --sbr wants NET=010 or NET=101, got {item.strip()!r}",
+                      file=sys.stderr)
+                return 2
+            st.bits[net.strip()] = bit.strip()
+    try:
+        curves = sbr.run(analysis, st, log=print)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"SBR: {len(curves)} waveform(s); {st.describe(project)}")
+    for row in sbr.summary_rows(curves):
+        if row[4] == "thru":
+            print(f"  {row[0]} {row[1]}@{row[2]}: h0 {row[10]:.2f} mV at {row[11]:.1f} ps, "
+                  f"h-1 {row[12]:.2f}, h+1 {row[13]:.2f}, h+2 {row[14]:.2f}, ISI {row[15]:.2f} mV")
+    if args.sbr_html:
+        sbr.write_html(curves, args.sbr_html, settings=st, project=project)
+        print(f"wrote {args.sbr_html}")
+    if args.sbr_csv:
+        sbr.write_csv(curves, args.sbr_csv)
+        print(f"wrote {args.sbr_csv}")
+    if args.sbr_table:
+        sbr.write_summary_csv(curves, args.sbr_table)
+        print(f"wrote {args.sbr_table}")
     return 0
 
 

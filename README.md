@@ -450,6 +450,37 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   *Save CSV...*는 model, port, engine, time_ps, v_port, impedance_ohm입니다.
 * `Z = Z0(1+ρ)/(1−ρ)`는 단일 반사 근사입니다. 불연속이 여러 개면 뒤쪽 구간 값에 앞쪽 반사가 섞여 보입니다(일반 TDR과 같음).
 
+---
+
+**7 · SBR** - 고른 net에만 single bit(`010` 또는 `101`)를 넣고, VTF 종단 조건에서 모든 핀의 파형을 봅니다.
+
+* **구동 net 고르기**: 표에서 net을 고르고(검색, Ctrl/Shift) **010** / **101** / **Quiet**를 누릅니다. 행을 더블클릭하면 quiet → 010 → 101 순으로 바뀝니다.
+  여러 net을 같이 구동할 수 있고, net마다 패턴을 다르게 줄 수 있습니다(예: victim 010 + 양옆 101). 나머지 net은 모두 **quiet**입니다(driver가 Ron 뒤에서 레벨 유지).
+* **종단은 VTF와 같습니다**: 시나리오의 IN 포트는 소스 + Ron, OUT 포트는 ODT(3번 탭 VTF 설정, net별 설정 포함), 나머지 포트는 자기 부하입니다.
+  시나리오의 VTF 체크와 상관없이 이 종단을 씁니다. 소스는 0 V ↔ *Source swing*(기본 1 V, Ron 뒤 개방 전압)입니다.
+* **비트**: UI = 1 / rate(기본은 net마다 프로젝트 속도, 예: CA는 1/4). 에지는 **0–100 % 선형 램프**(기본 0.2 UI, 자기 UI 기준).
+  비트 스펙트럼은 `UI·sinc(f·UI)·sinc(f·t_r)·e^(−jπf·UI)`이고, 소스에서 상승 에지 50 % 지점이 **t = 0**, 하강 50 %가 t = UI입니다.
+* **RX filter**(기본 off): 받는 net의 rate × 값에서 4차 Butterworth(`|H|² = 1/(1+(f/f_r)^8)`, eye correlation 가중과 같은 형태). **OUT 포트에만** 적용합니다.
+* **계산**: 선형 회로라 중첩으로 구합니다. 포트 k에서
+  `v_k(t) = Σ_d V·p_kd(t)` (010 driver) `+ Σ_d V·[H_kd(0) − p_kd(t)]` (101 driver).
+  `H_kd(f)`는 VTF(`V_k / Vs_d`)이고, DC부터 균일 격자로 보간(크기·unwrap 위상, DC는 첫 점의 크기에 위상 0/π)해 비트 스펙트럼을 곱합니다.
+  파일 대역 위쪽 10 %는 Hann taper를 걸고 IFFT 합니다. 시간 간격은 가장 빠른 구동 net의 UI / 32(이상)이고, 창 길이는 파일 주파수 간격이 허용하는 만큼입니다.
+  * 이상 선로(Ron = ODT = Z0)에서 수신 파형이 "절반 높이, td만큼 늦은 비트"로 나오는지, 파일 주파수에서 직접 계산한 푸리에 합과 같은지,
+    펄스 면적이 `H(0)·UI·V`인지, 101이 `기준선 − 010`인지, 여러 driver의 합이 각각의 합인지 테스트로 확인했습니다.
+* **보이는 핀**과 역할:
+  * `thru` 구동 net의 수신 핀(OUT), `driver` 구동 net의 자기 driver 핀(IN)
+  * `NEXT` / `FEXT` quiet net의 구동 쪽 / 반대쪽 핀(구동 net들의 IN이 여러 쪽에 있거나 쪽을 모르면 `XT`)
+  * *Ports*로 OUT / IN을 고르고, *Skip quiet ports under*로 거의 안 움직이는 quiet 핀을 뺄 수 있습니다.
+  * *After the edge*는 보여 줄 길이(가장 빠른 구동 net의 UI)입니다. auto는 모든 thru 파형이 main cursor의 1 % 안으로 들어올 때까지 + 4 UI입니다.
+* **결과 표**: Base(비트 전 레벨), Peak(기준선에서 가장 크게 벗어난 값, 부호 포함)와 시각, Max / Min,
+  그리고 thru에만 **h0**(비트 방향으로 가장 큰 값: 010은 위, 101은 아래)와 시각 t0, **h−1 / h+1 / h+2**(t0 ± k·UI, 자기 UI), **ISI Σ|hk|**(창 안의 k ≠ 0).
+  모두 Base 기준입니다. 평평한 top이면 h0는 top의 ripple이 가장 큰 곳에 잡힐 수 있습니다.
+* *Save HTML...*: 1~5번 탭과 같은 플롯 빌더 페이지(mV vs ns, 또는 *HTML time axis*에서 UI)입니다. 처음 창은
+  thru / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고, 나머지는 목록(Role, Side, Net group 필터)에서 바로 추가합니다.
+  모델이 하나면 main cursor 시각에 점선이 그려지고, 커서로 아무 시각의 값을 읽을 수 있습니다.
+* *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이면 `모델|핀 (역할)`). *Save table CSV...*: 결과 표 그대로입니다.
+* 설정과 구동 net은 프로젝트에 저장됩니다.
+
 ### 지표 정의
 
 모든 지표는 시나리오별입니다. `@X`는 victim을 그 OUT 포트(위치 X)에서 본 값, `←`는 aggressor입니다.
@@ -513,6 +544,8 @@ python -m chanxt.cli project.json --vtf-setup vtf_setup.json --html vtf.html   #
 python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv eye_bits.csv \
        --rise-ui 0.2 --rise-def 0-100 --rx-bw 0.75           # eye correlation (에지는 --rise-ps 30처럼 ps로도; 빠진 옵션은 프로젝트 설정)
 python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   # eye 데이터 없이 값 + 크로스톡 기여표(vals_xt.csv) + vals.html
+python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE \
+       --sbr-html sbr.html --sbr-csv sbr.csv --sbr-table sbr_table.csv  # single bit response (빠진 설정은 7번 탭 저장값)
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.
@@ -520,7 +553,7 @@ python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   
 ### 프로젝트 파일 (JSON)
 
 모델 경로(같은 폴더 아래면 상대 경로), 포트 이름과 net/side, 포트별 역할(Signal/Termination)과 부하,
-시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록, TDR 설정과 구동 포트, eye correlation 설정(eye CSV 경로는 같은 폴더 아래면 상대 경로)이 모두 들어갑니다.
+시나리오별 포트 IN/OUT과 multi-drop 부하, 속도, 선택 프리셋, 출력 옵션, 연결 모델의 part와 연결 목록, TDR 설정과 구동 포트, SBR 설정과 구동 net·패턴, eye correlation 설정(eye CSV 경로는 같은 폴더 아래면 상대 경로)이 모두 들어갑니다.
 설정은 포트 이름 기준이라, 이름이 같은 다른 버전 모델을 추가하면 그대로 적용됩니다.
 같은 보드의 다른 버전 파일에는 *Add .sNp*로 모델만 추가하면 같은 설정이 그대로 적용됩니다.
 
@@ -535,6 +568,7 @@ chanxt/
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
   tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
+  sbr.py          single bit response: VTF 종단에서 고른 net에 010/101, 중첩, main cursor / h±k / ISI, HTML/CSV
   correlate.py    eye 데이터 vs 손실·반사·크로스톡: Nyquist / 데이터 스펙트럼 가중(aggressor별 ICN), 상관·회귀, 크로스톡 기여표, 순위 판정, CSV/HTML
   diagram.py      모델 구성 그림(파트, 연결, 포트별 처리) 레이아웃 + SVG
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
@@ -548,6 +582,7 @@ tests/
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
+  test_sbr.py       SBR 테스트 (이상 선로, 직접 푸리에 합, 중첩, 펄스 면적, RX 필터, 출력, CLI)
   test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, 순위 판정, CLI)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사

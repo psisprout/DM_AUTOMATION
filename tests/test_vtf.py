@@ -73,6 +73,17 @@ class VTF(unittest.TestCase):
         vtf0 = self.a.curve("ch", Key("WRITE", "VTF", "DRAM", "DQ3", "", "SoC"))[0]
         self.assertAlmostEqual(10 ** (vtf0 / 20), 60 / 100, delta=0.03)
 
+    def test_port_voltages_of_chosen_drivers(self):
+        """Every port, the driver's own pin included, against the nodal solve."""
+        names = self.net.port_names
+        v, ports = self.a.vtf_voltages("ch", "WRITE", ["DQ3", "DQ4"])
+        self.assertIn(("DQ3", "SoC"), ports)
+        for j, drv in enumerate(["DQ3_SoC", "DQ4_SoC"]):
+            want = self.nodal(drv)
+            for k, (net, loc) in enumerate(ports):
+                np.testing.assert_allclose(v[:, k, j], want[:, names.index(f"{net}_{loc}")],
+                                           atol=1e-6, err_msg=f"{drv} -> {net}_{loc}")
+
     def test_complex_items_carry_the_phase(self):
         """The complex curves behind the items: the nodal voltages themselves, phase and all."""
         names = self.net.port_names

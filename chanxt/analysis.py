@@ -42,7 +42,7 @@ scenario keep their loads as for the S-parameter items.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -128,6 +128,7 @@ class ModelData:
     items: Dict[Key, Item] = field(default_factory=dict)
     slots: Dict[tuple, List[Key]] = field(default_factory=dict)  # (scen,kind,obs,victim)
     roles: Dict[str, Dict[str, tuple]] = field(default_factory=dict)  # scen -> net -> (in, outs)
+    scen_terms: Dict[str, List[TermRule]] = field(default_factory=dict)  # scen -> port loads
 
     @property
     def freq(self) -> np.ndarray:
@@ -179,6 +180,7 @@ class Analysis:
                 load = scen.idle if scen.idle.type != "signal" else TermRule(type="z0")
                 for idx in idle:
                     terms[idx] = load
+                md.scen_terms[scen.name] = terms
                 ds = self._dataset(md, terms)
                 self._scenario_items(md, ds, scen, roles)
                 if scen.vtf and md.roles.get(scen.name):
@@ -273,9 +275,11 @@ class Analysis:
                          cols=np.array(ins + outs_all, dtype=int), src=np.stack(src, axis=1))
 
     @staticmethod
-    def _vtf_chunk(su: _VtfSetup, sl: slice) -> Tuple[np.ndarray, np.ndarray]:
+    def _vtf_chunk(su: _VtfSetup, sl: slice, with_rl: bool = True
+                   ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         """``(v, rl)`` for the frequencies ``sl``: ``v`` (c, K, n_in) the voltage at every
-        port per volt of each driver's source, ``rl`` (c, len(cols)) the VTF-RL reflection."""
+        port per volt of each driver's source, ``rl`` (c, len(cols)) the VTF-RL reflection
+        (None without ``with_rl``)."""
         k_n = len(su.z0)
         eye = np.eye(k_n, dtype=complex)
         ins_a = np.array(su.ins, dtype=int)
@@ -284,8 +288,13 @@ class Analysis:
         # M = (I - S G)^-1 S, the columns of the driven and the receiving ports
         x = np.linalg.solve(eye[None] - sb * gb[:, None, :], sb[:, :, su.cols])
         xi = x[:, :, :n_in]
-        v = (1 + gb)[:, :, None] * xi * ((1 - gb[:, ins_a]) / 2)[:, None, :]
+        a_src = (1 - gb[:, ins_a]) / 2  # the wave each source sends into its port
+        v = (1 + gb)[:, :, None] * xi * a_src[:, None, :]
+        # at a driver's own port the source's wave is there as well: v = a + b, a = a_src + G b
+        v[:, ins_a, np.arange(n_in)] += a_src
         v = v * np.sqrt(su.z0[:, None] / su.z0[ins_a][None, :])[None] * su.src[sl][:, None, :]
+        if not with_rl:
+            return v, None
         # VTF-RL: looking in from port k with every other port on its termination,
         # referred to port k's own Ron / ODT
         rl = np.empty((x.shape[0], len(su.cols)), dtype=complex)
@@ -465,6 +474,35 @@ class Analysis:
     def curve(self, alias: str, key: Key) -> np.ndarray:
         """The item's curve in dB over the model's frequency grid."""
         return _db(self.power(alias, key))
+
+    def vtf_voltages(self, alias: str, scen_name: str, nets: Sequence[str]
+                     ) -> Tuple[np.ndarray, List[Tuple[str, str]]]:
+        """``(v, ports)``: ``v`` (F, K, len(nets)) the complex voltage at every signal port
+        per volt of the source of each net's driver, with the scenario's VTF loads (every
+        IN port behind its Ron, every OUT port on its ODT; the scenario's VTF switch does
+        not matter); ``ports`` the (net, loc) of the K rows.  Each net must have an IN
+        port in the scenario."""
+        md = self.models[alias]
+        scen = self.project.scenario(scen_name)
+        roles = md.roles.get(scen_name)
+        if scen is None or not roles:
+            raise ValueError(f"{alias}: scenario {scen_name!r} has no IN ports")
+        missing = [n for n in nets if n not in roles]
+        if missing:
+            raise ValueError(f"{alias}: {', '.join(missing)} not driven in {scen_name}")
+        terms = md.scen_terms[scen_name]
+        su = self._vtf_setup(md, terms, scen)
+        keep = [p.index for p, t in zip(md.ports, terms) if t.type == "signal" and p.net]
+        ports = [(md.ports[i].net, md.ports[i].loc) for i in keep]
+        in_at = {int(k): j for j, k in enumerate(su.ins)}
+        cols = [in_at[roles[n][1]] for n in nets]
+        n_f = len(md.freq)
+        out = np.empty((n_f, len(keep), len(cols)), dtype=complex)
+        for a in range(0, n_f, 64):
+            sl = slice(a, a + 64)
+            v, _ = self._vtf_chunk(su, sl, with_rl=False)
+            out[sl] = v[:, :, cols]
+        return out, ports
 
     def complex_items(self, alias: str, keys) -> Dict[Key, np.ndarray]:
         """The complex curves behind items, ``(F, len(cols))`` each: ``V / Vs`` of every

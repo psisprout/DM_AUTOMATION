@@ -18,7 +18,7 @@ import os
 import re
 import sys
 import traceback
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -151,8 +151,10 @@ class PortPicker(QtWidgets.QWidget):
 
     selection_changed = Signal()
 
-    def __init__(self, extra: Sequence[str] = (), parent=None) -> None:
+    def __init__(self, extra: Sequence[str] = (), parent=None,
+                 heads: Sequence[str] = ("Port", "Net", "Side"), noun: str = "port") -> None:
         super().__init__(parent)
+        self.noun = noun
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         row = QtWidgets.QHBoxLayout()
@@ -174,7 +176,7 @@ class PortPicker(QtWidgets.QWidget):
         row.addStretch(1)
         lay.addLayout(row)
         self.table = QtWidgets.QTableWidget(0, 3 + len(extra))
-        self.table.setHorizontalHeaderLabels(["Port", "Net", "Side"] + list(extra))
+        self.table.setHorizontalHeaderLabels(list(heads) + list(extra))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
@@ -268,7 +270,7 @@ class PortPicker(QtWidgets.QWidget):
     def _on_selection(self) -> None:
         n = len(self.selected())
         hits = len(self.matches()) if self.edit.text().strip() else 0
-        text = f"{n} of {len(self.rows)} port(s) selected"
+        text = f"{n} of {len(self.rows)} {self.noun}(s) selected"
         if hits:
             text += f"   ·   {hits} match the search"
         self.lbl.setText(text)
@@ -360,6 +362,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._build_output_tab(), "5 · Output")
         self.tdr_panel = TdrPanel(self)
         self.tabs.addTab(self.tdr_panel, "6 · TDR")
+        self.sbr_panel = SbrPanel(self)
+        self.tabs.addTab(self.sbr_panel, "7 · SBR")
         self.tabs.currentChanged.connect(self._on_tab)
         self._build_menu()
         self._sel_timer = QtCore.QTimer(self)
@@ -1568,6 +1572,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.compute()
         elif index == 5:
             self.tdr_panel.refresh()
+        elif index == 6:
+            self.sbr_panel.refresh()
 
     # ==================================================================
     # tab 4: select
@@ -2294,6 +2300,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _store_output_options(self) -> None:
         self.tdr_panel.store()
+        self.sbr_panel.store()
         self.project.eye = self._eye_settings().to_dict()
         self.project.plot = {"split_by": self._split(), "freqs": self.edit_freqs.text().strip(),
                              "title": self.edit_title.text().strip(),
@@ -2301,6 +2308,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _restore_output_options(self) -> None:
         self.tdr_panel.restore()
+        self.sbr_panel.restore()
         self._restore_eye()
         plot = self.project.plot or {}
         for d, cb in self.split_checks.items():
@@ -2815,6 +2823,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_dir_tab()
         self._fill_term_tab()
         self.tdr_panel.refresh()
+        self.sbr_panel.refresh()
 
 
 # ======================================================================
@@ -4175,6 +4184,408 @@ class TdrPanel(QtWidgets.QWidget):
             return
         self.tdr.write_csv(list(self.curves.values()), path)
         self.main._status(f"saved {path}")
+
+
+class SbrPanel(QtWidgets.QWidget):
+    """Tab 7: single bit response under the VTF terminations.
+
+    The nets you pick each send one bit, 010 or 101, the others stay quiet; the
+    waveforms are read at every IN / OUT port of the scenario (the driven nets'
+    own receivers and drivers, and the crosstalk at the quiet nets' both ends).
+    """
+
+    BIT_TINT = {"010": QtGui.QColor("#dcefdc"), "101": QtGui.QColor("#e3e6fa")}
+    COLS = ["Model", "Net", "Side", "IN/OUT", "Role", "Base (mV)", "Peak (mV)", "t peak (ps)",
+            "Max (mV)", "Min (mV)", "h0 (mV)", "t0 (ps)", "h-1 (mV)", "h+1 (mV)", "h+2 (mV)",
+            "ISI Σ|hk| (mV)"]
+
+    def __init__(self, main: "MainWindow") -> None:
+        super().__init__(main)
+        from .. import sbr as sbr_mod
+
+        self.sbr = sbr_mod
+        self.main = main
+        self.curves: List[object] = []
+        self._ran_with = None  # the settings of the run on show
+
+        lay = QtWidgets.QHBoxLayout(self)
+        left = QtWidgets.QVBoxLayout()
+        self.f_models = CheckList("Models", height=90)
+        left.addWidget(self.f_models)
+
+        box = QtWidgets.QGroupBox("Bit")
+        g = QtWidgets.QFormLayout(box)
+        self.combo_scen = QtWidgets.QComboBox()
+        self.combo_scen.setToolTip("The scenario's IN / OUT ports and its VTF driver (Ron) and "
+                                   "receiver (ODT), tab 3")
+        g.addRow("Scenario", self.combo_scen)
+        self.spin_rate = QtWidgets.QDoubleSpinBox()
+        self.spin_rate.setRange(0, 1000)
+        self.spin_rate.setDecimals(3)
+        self.spin_rate.setSuffix(" Gb/s")
+        self.spin_rate.setSpecialValueText("each net's own")
+        self.spin_rate.setToolTip("0 = each net at its own rate (the project's speed settings)")
+        g.addRow("Rate", self.spin_rate)
+        self.spin_rise = QtWidgets.QDoubleSpinBox()
+        self.spin_rise.setRange(0, 1)
+        self.spin_rise.setDecimals(3)
+        self.spin_rise.setSingleStep(0.05)
+        self.spin_rise.setSuffix(" UI")
+        self.spin_rise.setToolTip("0-100 % time of the linear-ramp edges, in the net's own UI")
+        g.addRow("Edge 0-100 % (linear)", self.spin_rise)
+        self.spin_swing = QtWidgets.QDoubleSpinBox()
+        self.spin_swing.setRange(0.001, 100)
+        self.spin_swing.setDecimals(3)
+        self.spin_swing.setSuffix(" V")
+        self.spin_swing.setToolTip("The source's step, open circuit behind Ron (the VTF's source is 1 V)")
+        g.addRow("Source swing", self.spin_swing)
+        self.spin_rx = QtWidgets.QDoubleSpinBox()
+        self.spin_rx.setRange(0, 10)
+        self.spin_rx.setDecimals(2)
+        self.spin_rx.setSingleStep(0.05)
+        self.spin_rx.setSuffix(" x rate")
+        self.spin_rx.setSpecialValueText("off")
+        self.spin_rx.setToolTip("4th-order Butterworth at this many times the receiving net's "
+                                "rate, at OUT ports only (0 = off)")
+        g.addRow("RX filter", self.spin_rx)
+        self.lbl_term = hint("")
+        g.addRow(self.lbl_term)
+        left.addWidget(box)
+
+        box = QtWidgets.QGroupBox("Show")
+        g = QtWidgets.QFormLayout(box)
+        self.check_out = QtWidgets.QCheckBox("Receivers (OUT)")
+        self.check_in = QtWidgets.QCheckBox("Drivers (IN)")
+        g.addRow("Ports", self.check_out)
+        g.addRow("", self.check_in)
+        self.spin_window = QtWidgets.QDoubleSpinBox()
+        self.spin_window.setRange(0, 100000)
+        self.spin_window.setDecimals(1)
+        self.spin_window.setSuffix(" UI")
+        self.spin_window.setSpecialValueText("auto")
+        self.spin_window.setToolTip("How long after the edge, in UI of the fastest driven net.\n"
+                                    "auto: until every driven net's receiver has settled")
+        g.addRow("After the edge", self.spin_window)
+        self.spin_min = QtWidgets.QDoubleSpinBox()
+        self.spin_min.setRange(0, 100000)
+        self.spin_min.setDecimals(2)
+        self.spin_min.setSuffix(" mV")
+        self.spin_min.setSpecialValueText("keep all")
+        self.spin_min.setToolTip("Quiet ports whose waveform never moves this far are left out")
+        g.addRow("Skip quiet ports under", self.spin_min)
+        self.combo_x = combo(["Time (ns)", "Time (UI)"], "ns", data=list(sbr_mod.X_UNITS))
+        g.addRow("HTML time axis", self.combo_x)
+        left.addWidget(box)
+
+        self.btn_run = QtWidgets.QPushButton("Run SBR")
+        self.btn_run.setMinimumHeight(30)
+        left.addWidget(self.btn_run)
+        left.addWidget(hint("t = 0 is the 50 % point of the bit's rising edge at the source. "
+                            "The quiet nets' drivers hold their level behind Ron."))
+        left.addStretch(1)
+        lw = QtWidgets.QWidget()
+        lw.setLayout(left)
+        lw.setMaximumWidth(400)
+        lay.addWidget(lw)
+
+        right = QtWidgets.QVBoxLayout()
+        right.addWidget(QtWidgets.QLabel("<b>Pick the nets to drive and their bit</b> - "
+                                         "every other net stays quiet."))
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Selected nets ->"))
+        self.btn_010 = small_button("010", "A single 1 among 0s")
+        self.btn_101 = small_button("101", "A single 0 among 1s")
+        self.btn_quiet = small_button("Quiet")
+        self.btn_all_quiet = small_button("All quiet")
+        for b in (self.btn_010, self.btn_101, self.btn_quiet):
+            row.addWidget(b)
+        row.addSpacing(16)
+        row.addWidget(self.btn_all_quiet)
+        row.addStretch(1)
+        right.addLayout(row)
+        self.pick = PortPicker(["Receiver (OUT)", "Rate (Gb/s)", "Bit"],
+                               heads=("Net", "Driver (IN)", "Side"), noun="net")
+        self.pick.edit.setPlaceholderText("DQ3     DQ*     re:^DQ[0-7]$")
+        self.pick.edit.setToolTip("Part of a net name, a glob (DQ*) or re:regex.\n"
+                                  "Enter selects every match.")
+        for c, wd in ((0, 140), (1, 170), (3, 220), (4, 90)):
+            self.pick.table.setColumnWidth(c, wd)
+        right.addWidget(self.pick, 3)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("<b>Results</b>"))
+        self.lbl_run = QtWidgets.QLabel("")
+        self.lbl_run.setStyleSheet(HINT_STYLE)
+        row.addWidget(self.lbl_run, 1)
+        right.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.check_open = QtWidgets.QCheckBox("Open the HTML after saving")
+        self.check_open.setChecked(True)
+        self.btn_html = small_button("Save HTML...")
+        self.btn_csv = small_button("Save waveforms CSV...")
+        self.btn_table = small_button("Save table CSV...")
+        self.btn_clear = small_button("Clear results")
+        for b in (self.btn_html, self.btn_csv, self.btn_table, self.btn_clear):
+            row.addWidget(b)
+        row.addWidget(self.check_open)
+        row.addStretch(1)
+        right.addLayout(row)
+        self.table = QtWidgets.QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        right.addWidget(self.table, 2)
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+        self.log.setMaximumHeight(80)
+        right.addWidget(self.log)
+        lay.addLayout(right, 1)
+
+        self.combo_scen.currentIndexChanged.connect(lambda *_: self._scen_changed())
+        self.btn_010.clicked.connect(lambda: self._set_bits("010"))
+        self.btn_101.clicked.connect(lambda: self._set_bits("101"))
+        self.btn_quiet.clicked.connect(lambda: self._set_bits(""))
+        self.btn_all_quiet.clicked.connect(self._all_quiet)
+        self.pick.table.cellDoubleClicked.connect(self._cycle)
+        self.btn_run.clicked.connect(self.run)
+        self.btn_html.clicked.connect(lambda: self.save_html())
+        self.btn_csv.clicked.connect(lambda: self.save_csv())
+        self.btn_table.clicked.connect(lambda: self.save_table())
+        self.btn_clear.clicked.connect(self.clear_results)
+        self.restore()
+
+    # -- settings <-> project -------------------------------------------
+
+    @property
+    def project(self):
+        return self.main.project
+
+    def settings(self):
+        st = self.sbr.SbrSettings.from_dict(self.project.sbr)
+        st.scenario = self.combo_scen.currentText()
+        st.gbps = self.spin_rate.value()
+        st.rise_ui = self.spin_rise.value()
+        st.swing = self.spin_swing.value()
+        st.rx_bw = self.spin_rx.value()
+        st.show_out = self.check_out.isChecked()
+        st.show_in = self.check_in.isChecked()
+        st.window_ui = self.spin_window.value()
+        st.min_mv = self.spin_min.value()
+        st.x_unit = combo_value(self.combo_x)
+        if self.f_models.values():
+            st.models = self.f_models.checked()
+        return st
+
+    def store(self) -> None:
+        self.project.sbr = self.settings().to_dict()
+
+    def restore(self) -> None:
+        st = self.sbr.SbrSettings.from_dict(self.project.sbr)
+        self.spin_rate.setValue(st.gbps)
+        self.spin_rise.setValue(st.rise_ui)
+        self.spin_swing.setValue(st.swing)
+        self.spin_rx.setValue(st.rx_bw)
+        self.check_out.setChecked(st.show_out)
+        self.check_in.setChecked(st.show_in)
+        self.spin_window.setValue(st.window_ui)
+        self.spin_min.setValue(st.min_mv)
+        set_combo(self.combo_x, st.x_unit)
+        self.refresh()
+
+    # -- nets -------------------------------------------------------------
+
+    def _scenario(self):
+        return self.project.scenario(self.combo_scen.currentText())
+
+    def _nets(self) -> Dict[str, Tuple[List[str], List[str]]]:
+        """net -> (driver ports, receiver ports) in the scenario, over the ticked models."""
+        proj, scen = self.project, self._scenario()
+        out: Dict[str, Tuple[List[str], List[str]]] = {}
+        if scen is None:
+            return out
+        models = set(self.f_models.checked()) if self.f_models.values() else None
+        for m, _, name, net, _loc in proj.ports():
+            if not net or (models is not None and m.alias not in models):
+                continue
+            if proj.role_of_port(name, m.alias) != ROLE_SIGNAL:
+                continue
+            d = proj.dir_of(scen, name, m.alias)
+            if d not in (DIR_IN, DIR_OUT):
+                continue
+            ins, outs = out.setdefault(net, ([], []))
+            lst = ins if d == DIR_IN else outs
+            if name not in lst:
+                lst.append(name)
+        return {n: v for n, v in out.items() if v[0]}
+
+    def refresh(self) -> None:
+        proj = self.project
+        st = self.sbr.SbrSettings.from_dict(proj.sbr)
+        models = [m.alias for m in proj.models if m.analyse and m.alias in self.main.networks]
+        keep = [m for m in st.models if m in models] if st.models else models
+        self.f_models.set_items(models, keep or models)
+        names = [s.name for s in proj.scenarios]
+        cur = st.scenario if st.scenario in names else self.combo_scen.currentText()
+        self.combo_scen.blockSignals(True)
+        self.combo_scen.clear()
+        self.combo_scen.addItems(names)
+        if cur in names:
+            self.combo_scen.setCurrentText(cur)
+        self.combo_scen.blockSignals(False)
+        self._fill_nets()
+
+    def _scen_changed(self) -> None:
+        st = self.settings()
+        self.project.sbr = st.to_dict()
+        self._fill_nets()
+
+    def _fill_nets(self) -> str:
+        from ..units import natural_key
+
+        proj = self.project
+        st = self.sbr.SbrSettings.from_dict(proj.sbr)
+        scen = self._scenario()
+        if scen is not None:
+            tx, rx = scen.vtf_tx.describe(), scen.vtf_rx.describe()
+            own = f"; {len(scen.vtf_nets)} net(s) with their own" if scen.vtf_nets else ""
+            self.lbl_term.setText(f"Driver {tx}, receiver {rx}{own} (the scenario's VTF setup, tab 3)")
+        else:
+            self.lbl_term.setText("No scenario yet (tab 2)")
+        nets = self._nets()
+        rows = []
+        for net in sorted(nets, key=natural_key):
+            ins, outs = nets[net]
+            bit = st.bits.get(net, "")
+            rate = st.gbps if st.gbps > 0 else proj.gbps_of(net)
+            rows.append((net, ", ".join(ins), "", [", ".join(outs), f"{rate:g}", bit or "quiet"],
+                         [None, None, self.BIT_TINT.get(bit)]))
+        self.pick.set_rows(rows)
+        driven = [n for n in nets if st.bits.get(n)]
+        others = [n for n in st.bits if n not in nets]
+        text = f"{len(driven)} net(s) driven"
+        if others:
+            text += f" ({len(others)} more not in this scenario: {', '.join(sorted(others)[:4])}...)"
+        if not self.curves:
+            self.lbl_run.setText(text)
+        return text
+
+    def _set_bits(self, bit: str, nets: Optional[Sequence[str]] = None) -> None:
+        nets = list(nets) if nets is not None else self.pick.selected()
+        if not nets:
+            self.main._status("select some nets first (search + Enter, or Ctrl/Shift-click)")
+            return
+        st = self.settings()
+        for n in nets:
+            if bit:
+                st.bits[n] = bit
+            else:
+                st.bits.pop(n, None)
+        self.project.sbr = st.to_dict()
+        self.main._status(self._fill_nets())
+
+    def _all_quiet(self) -> None:
+        st = self.settings()
+        st.bits = {}
+        self.project.sbr = st.to_dict()
+        self._fill_nets()
+
+    def _cycle(self, row: int, _col: int) -> None:
+        """Double-click: quiet -> 010 -> 101 -> quiet."""
+        if row >= len(self.pick.rows):
+            return
+        net = self.pick.rows[row]
+        cur = self.sbr.SbrSettings.from_dict(self.project.sbr).bits.get(net, "")
+        nxt = {"": "010", "010": "101", "101": ""}[cur]
+        self._set_bits(nxt, [net])
+
+    # -- run ----------------------------------------------------------------
+
+    def _log(self, text: str) -> None:
+        self.log.appendPlainText(text)
+
+    def run(self) -> None:
+        st = self.settings()
+        self.project.sbr = st.to_dict()
+        nets = self._nets()
+        st.bits = {n: b for n, b in st.bits.items() if n in nets}
+        if not st.bits:
+            self.main._warn("SBR", "Give some nets a bit first: select them, press 010 or 101.")
+            return
+        if self.f_models.values() and not st.models:
+            self.main._warn("SBR", "Tick at least one model.")
+            return
+        if not self.main._ensure_computed():
+            return
+        self.main._busy(True)
+        try:
+            curves = self.sbr.run(self.main.analysis, st, st.models or None, log=self._log)
+        except (ValueError, KeyError) as exc:
+            self.main._busy(False)
+            self.main._warn("SBR", str(exc))
+            return
+        self.main._busy(False)
+        self.curves = curves
+        self._ran_with = st
+        self._fill_table()
+        n_drv = len(st.bits)
+        self.lbl_run.setText(f"{len(curves)} waveform(s) - {n_drv} net(s) driven in {st.scenario}")
+        self.main._status(f"SBR: {len(curves)} waveform(s)")
+
+    def _fill_table(self) -> None:
+        t = self.table
+        t.setSortingEnabled(False)
+        rows = self.sbr.summary_rows(self.curves)
+        t.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, v in enumerate(row):
+                if isinstance(v, float):
+                    ps = self.COLS[c].endswith("(ps)")
+                    t.setItem(r, c, NumItem(v, "" if math.isnan(v) else
+                                            f"{v:.1f}" if ps else f"{v:.2f}"))
+                else:
+                    t.setItem(r, c, ro_item(str(v)))
+        t.setSortingEnabled(True)
+        t.resizeColumnsToContents()
+
+    def clear_results(self) -> None:
+        self.curves = []
+        self._ran_with = None
+        self.table.setRowCount(0)
+        self.lbl_run.setText("")
+
+    def _path(self, title: str, name: str, filt: str, path: Optional[str]) -> str:
+        if not self.curves:
+            self.main._warn("SBR", "Run SBR first.")
+            return ""
+        if path:
+            return path
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, os.path.join(os.getcwd(), name),
+                                                        filt)
+        return path or ""
+
+    def save_html(self, path: Optional[str] = None) -> None:
+        path = self._path("Save SBR report", "sbr.html", "HTML (*.html)", path)
+        if not path:
+            return
+        st = self._ran_with or self.settings()
+        st.x_unit = combo_value(self.combo_x)
+        self.sbr.write_html(self.curves, path, settings=st, project=self.project)
+        self.main._status(f"saved {path}")
+        if self.check_open.isChecked():
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.abspath(path)))
+
+    def save_csv(self, path: Optional[str] = None) -> None:
+        path = self._path("Save SBR waveforms", "sbr.csv", "CSV (*.csv)", path)
+        if path:
+            self.sbr.write_csv(self.curves, path)
+            self.main._status(f"saved {path}")
+
+    def save_table(self, path: Optional[str] = None) -> None:
+        path = self._path("Save SBR table", "sbr_table.csv", "CSV (*.csv)", path)
+        if path:
+            self.sbr.write_summary_csv(self.curves, path)
+            self.main._status(f"saved {path}")
 
 
 class ZoomView(QtWidgets.QGraphicsView):

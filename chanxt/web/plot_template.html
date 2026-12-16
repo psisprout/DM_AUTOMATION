@@ -288,7 +288,7 @@
     var id = D.models[s[1]].alias + "|" + D.keys[s[0]].id;
     SID.push(id); BYID[id] = i; KEYSER[s[0]].push(i);
   });
-  var xcache = {}, ycache = {};
+  var xcache = {}, ycache = {}, YQ = D.yq || 100;  // y is stored as int16 of y * YQ
   function bytes(b64) {
     var bin = atob(b64), u = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
@@ -298,7 +298,7 @@
   function ys(si) {
     if (ycache[si]) return ycache[si];
     var q = new Int16Array(bytes(D.series[si][3])), out = new Array(q.length);
-    for (var i = 0; i < q.length; i++) out[i] = q[i] === -32768 ? null : q[i] / 100;
+    for (var i = 0; i < q.length; i++) out[i] = q[i] === -32768 ? null : q[i] / YQ;
     return (ycache[si] = out);
   }
   function shortNames(names) {
