@@ -1425,7 +1425,7 @@
     cols.push({ h: "top aggressor", v: function (b) { return b.xt.length ? b.xt[0][0] + " " + Math.round(100 * (b.xt[0][6] || 0)) + " %" : ""; },
                 l: true, sep: true });
     cols.push({ h: "Gb/s", v: function (b) { return b.gbps; }, d: 2 });
-    cols.push({ h: "edge 20-80 (ps)", v: function (b) { return b.edge === undefined ? null : b.edge; }, d: 1 });
+    cols.push({ h: "edge " + (D.edgeDef || "20-80") + " (ps)", v: function (b) { return b.edge === undefined ? null : b.edge; }, d: 1 });
     cols.push({ h: "weight in range", v: function (b) { return b.cov === null ? null : 100 * b.cov; }, d: 0 });
     var sc = state.sortCol === null ? (NOEYE ? 1 : 3) : Math.min(state.sortCol, cols.length - 1);
     list.sort(function (a, b) {
@@ -1497,10 +1497,12 @@
   $("xtn").onchange = function () { state.xtn = Math.max(1, parseInt(this.value, 10) || 8); save(); drawXt(); };
 
   function sinc2(x) { if (x === 0) return 1; var y = Math.PI * x; return Math.pow(Math.sin(y) / y, 2); }
-  // (2/fb) W(f) in 1/GHz: the aggressor's data spectrum and edge, the victim's receiver
-  function wFactor(f, fbG, ftG, frG) {
+  // (2/fb) W(f) in 1/GHz: the aggressor's data spectrum and edge (IEEE corner ftG in GHz,
+  // or a 0-100 % linear ramp trN in ns), the victim's receiver
+  function wFactor(f, fbG, ftG, frG, trN) {
     var w = sinc2(f / fbG);
     if (ftG > 0) w /= 1 + Math.pow(f / ftG, 4);
+    if (trN > 0) w *= sinc2(f * trN);
     if (frG > 0) w /= 1 + Math.pow(f / frG, 8);
     return 2 / fbG * w;
   }
@@ -1520,7 +1522,7 @@
     // linear power of each aggressor's |XT|^2 and its ICN density on the plot's grid
     var lin = b.sx.map(function (c) { return c.map(function (v) { return v === null ? 0 : Math.pow(10, v / 10); }); });
     var den = lin.map(function (c, i) {
-      var x = b.xt[i]; return c.map(function (p, j) { return p * wFactor(f[j], x[2], x[7] || 0, frG); }); });
+      var x = b.xt[i]; return c.map(function (p, j) { return p * wFactor(f[j], x[2], x[7] || 0, frG, x[8] || 0); }); });
     var cum = den.map(function (d) {
       var out = [], acc = d[0] * f[0];
       out.push(acc);

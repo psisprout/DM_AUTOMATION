@@ -316,7 +316,11 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * **두 가지로 읽습니다** (표에서 `@Nyq`, `@wtd`)
     * *at Nyquist*: 각 net 속도의 Nyquist에서 dB 값.
     * *data-spectrum weighted*: 전체 주파수를 데이터 스펙트럼으로 가중합니다(IEEE 802.3 ICN 가중치).
-      `W(f) = sinc²(f/f_b) · 1/(1+(f/f_t)⁴) · 1/(1+(f/f_r)⁸)`, `f_t = 0.2365 / t_r(20–80 %)`, `f_r = (RX bandwidth) × f_b`.
+      `W(f) = sinc²(f/f_b) · H_TX(f) · 1/(1+(f/f_r)⁸)`, `f_r = (RX bandwidth) × f_b`.
+      * `H_TX`(driver edge)는 에지 정의에 따라 다릅니다.
+        * **0–100 %**: 선형 램프를 **입력값 그대로** 씁니다. `H_TX = sinc²(f·t_r)`, 0.2 UI면 `sinc²(0.2·f/f_b)`(20–80 % 환산 없음).
+          RX off면 `W_k(f) = sinc²(f/f_b,k)·sinc²(0.2 f/f_b,k)`입니다.
+        * **20–80 %**(10–90 %는 Gaussian으로 20–80 % 환산): IEEE 802.3의 `H_TX = 1/(1+(f/f_t)⁴)`, `f_t = 0.2365 / t_r(20–80 %)`.
       * IL, RL: `10·log10(Σ W|M|²Δf / Σ W Δf)`(가중 전력 평균).
       * **PSXT @wtd = ICN**: `10·log10(Σ_a (2/f_b,a) Σ W_a |XT_a|² Δf)`. aggressor마다 **자기 속도의 sinc²와 자기 에지**로
         가중하고(CA/CS처럼 느린 aggressor는 느린 스펙트럼), 리시버 필터는 victim의 것(`f_r = RX bandwidth × victim f_b`)입니다.
@@ -326,8 +330,8 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
       * *driver edge*: 채널 없이 본 드라이버 자체의 에지(데이터가 얼마나 빨리 바뀌는지). 10–90 %, 0–100 %(선형 램프)로 줘도 됩니다. 0(화면에 *off*)이면 TX 필터를 뺍니다.
         단위는 **ps**(모든 net에 같은 시간) 또는 **UI**(net마다 자기 속도의 UI 배수: 1번 탭에서 net별 속도를 넣었으면
         CA/CS/CK처럼 느린 net은 느린 에지, DQ/DM/DQS/WCK처럼 빠른 net은 빠른 에지)로 줍니다. 단위마다 값을 따로 기억합니다.
-        예: SPICE 소스가 tr = 0.2 UI 선형 램프면 *0.2 UI*, *0-100 %* - 7 Gb/s net은 28.6 ps(20–80 % 17.1 ps), 3.5 Gb/s net은 57.1 ps.
-        리포트 머리와 비트 표(`driver_edge_2080_ps`)에 net별로 쓴 에지가 나옵니다.
+        예: SPICE 소스가 tr = 0.2 UI 선형 램프면 *0.2 UI*, *0-100 %* - 7 Gb/s net은 28.6 ps, 3.5 Gb/s net은 57.1 ps의 램프 그대로 들어갑니다.
+        리포트 머리와 비트 표(`driver_edge_0-100_ps`, 20–80 %/10–90 %로 주면 `driver_edge_20-80_ps`)에 net별로 쓴 에지가 나옵니다.
         VTF에서 Driver를 R‖C로 주면 Ron·C_io 롤오프가 이미 VTF에 있으므로 **패드 C를 뺀 에지**를 줍니다(패드에서 잰 에지는 그 RC를 두 번 셉니다).
         S-parameter 기준이면 패드에서 잰 에지가 맞습니다.
       * *RX bandwidth f_r*: 리시버 입력의 대역폭(f_b의 배수). 802.3은 0.75(Nyquist는 0.5). 0(화면에 *off*)이면 RX 필터를 빼고 파일 최고 주파수까지만 봅니다. 가중치의 5 % 넘게 파일 최고 주파수 밖에 있으면 경고합니다.

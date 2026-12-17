@@ -2473,8 +2473,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.combo_eye_rise = combo([f"{r} %" for r in correlate.RISE_DEFS], f"{d.rise_def} %",
                                     data=list(correlate.RISE_DEFS))
         self.combo_eye_rise.setToolTip(
-            "What the edge time measures: 20-80 % or 10-90 % (converted as a Gaussian edge), or "
-            "0-100 % of a linear ramp\n(20-80 % = 0.6 x the full ramp).")
+            "What the edge time measures.\n"
+            "0-100 %: a linear ramp, used as entered - H_TX = sinc²(f·t_r), so 0.2 UI is "
+            "sinc²(0.2 f/f_b).\n"
+            "20-80 % or 10-90 % (converted as a Gaussian edge): IEEE 802.3's "
+            "1/(1+(f/f_t)⁴), f_t = 0.2365 / t_r(20-80 %).")
         row.addWidget(self.combo_eye_rise)
         row.addWidget(QtWidgets.QLabel("   RX bandwidth f_r ="))
         self.spin_eye_rx = QtWidgets.QDoubleSpinBox()
@@ -2490,8 +2493,10 @@ class MainWindow(QtWidgets.QMainWindow):
             "off (0) = no receiver filter: the data spectrum alone, up to the file's top "
             "frequency - not 0 Hz")
         row.addWidget(self.spin_eye_rx)
-        row.addWidget(hint("   W(f) = sinc²(f/f_b) / (1+(f/f_t)⁴) / (1+(f/f_r)⁸),  "
-                           "f_t = 0.2365 / t_r(20-80 %)   (IEEE 802.3 ICN weighting)"), 1)
+        self.lbl_eye_w = hint("")
+        row.addWidget(self.lbl_eye_w, 1)
+        self.combo_eye_rise.currentIndexChanged.connect(lambda _i: self._eye_w_hint())
+        self._eye_w_hint()
         g.addLayout(row, 2, 1, 1, 6)
 
         g.addWidget(QtWidgets.QLabel("Victims"), 3, 0)
@@ -2550,6 +2555,14 @@ class MainWindow(QtWidgets.QMainWindow):
         idx = cb.findData(keep)
         cb.setCurrentIndex(idx if idx >= 0 else 0)
         cb.blockSignals(False)
+
+    def _eye_w_hint(self) -> None:
+        """The weighting's formula for the edge definition picked."""
+        if combo_value(self.combo_eye_rise) == "0-100":
+            tx = "sinc²(f·t_r)   (t_r: the 0-100 % linear ramp, as entered)"
+        else:
+            tx = "1/(1+(f/f_t)⁴),  f_t = 0.2365 / t_r(20-80 %)   (IEEE 802.3)"
+        self.lbl_eye_w.setText(f"   W(f) = sinc²(f/f_b) · H_TX · 1/(1+(f/f_r)⁸),  H_TX = {tx}")
 
     def _set_eye_rise_unit(self, unit: str) -> None:
         """Show the edge in ``unit``: the spin box keeps one value per unit."""

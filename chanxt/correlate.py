@@ -13,10 +13,12 @@ measured) follow?  Three metrics, read two ways:
 * ``wtd``  over every frequency, weighted by the spectrum of the data - the
            weighting IEEE 802.3 uses for integrated crosstalk noise (ICN)::
 
-               W(f) = sinc^2(f / fb) / (1 + (f / ft)^4) / (1 + (f / fr)^8)
+               W(f) = sinc^2(f / fb) H_TX(f) / (1 + (f / fr)^8)
 
-           fb the bit rate, ft = 0.2365 / t_r (20-80 % edge of the driver), fr
-           the receiver bandwidth.  IL and RL: ``10 log10(sum W |M|^2 df / sum W df)``.
+           fb the bit rate, fr the receiver bandwidth, H_TX the driver's edge: a
+           0-100 % edge is a linear ramp taken as entered, ``H_TX = sinc^2(f t_r)``
+           (0.2 UI is 0.2 / fb); a 20-80 % (or 10-90 %) one is IEEE 802.3's
+           ``1 / (1 + (f / ft)^4)``, ft = 0.2365 / t_r(20-80 %).  IL and RL: ``10 log10(sum W |M|^2 df / sum W df)``.
            PSXT is the ICN itself, relative to the aggressors' amplitude: every
            aggressor weighted by its own data spectrum (its own bit rate and
            edge) and the victim's receiver,
@@ -82,7 +84,8 @@ RISE_DEFS = ("20-80", "10-90", "0-100")
 RISE_UNITS = ("ps", "UI")
 #: a Gaussian edge's 20-80 % time over its 10-90 % time
 G2080_PER_1090 = 1.6832424 / 2.5631031
-#: a linear ramp's 20-80 % time over its full (0-100 %) time
+#: a linear ramp's 20-80 % time over its full (0-100 %) time (only to tell the 20-80 % value;
+#: the weighting takes a 0-100 % edge as the ramp itself)
 RAMP_2080 = 0.6
 #: f_t = FT_FACTOR / t_r(20-80 %)  (IEEE 802.3 ICN)
 FT_FACTOR = 0.2365
@@ -188,6 +191,29 @@ class EyeSettings:
             return self.rise / (gbps * 1e9) if gbps > 0 else 0.0
         return self.rise * 1e-12
 
+    @property
+    def ramp(self) -> bool:
+        """A 0-100 % edge is a linear ramp, weighted as entered: ``sinc^2(f t_r)``."""
+        return self.rise_def == "0-100"
+
+    @property
+    def edge_def(self) -> str:
+        """What the edge the weighting uses measures: "0-100" (the ramp) or "20-80" (IEEE)."""
+        return "0-100" if self.ramp else "20-80"
+
+    def edge_s(self, gbps: float = 0.0) -> float:
+        """The edge the weighting uses for a net at ``gbps``, in s: a 0-100 % ramp as
+        entered, otherwise the 20-80 % time."""
+        return self.rise_s(gbps) if self.ramp else self.rise_2080_s(gbps)
+
+    def tx_filter(self, gbps: float = 0.0) -> Tuple[float, float]:
+        """``(ft, tr)`` of a net at ``gbps``: the IEEE corner ``0.2365 / t_r(20-80 %)`` in Hz,
+        or the 0-100 % ramp in s (``sinc^2(f tr)``); the other one 0, both 0 without an edge."""
+        t = self.edge_s(gbps)
+        if not t > 0:
+            return 0.0, 0.0
+        return (0.0, t) if self.ramp else (FT_FACTOR / t, 0.0)
+
     def rise_2080_s(self, gbps: float = 0.0) -> float:
         """The driver's 20-80 % edge in seconds for a net at ``gbps`` (a 10-90 % value converted
         as a Gaussian edge, a 0-100 % one as a linear ramp)."""
@@ -213,6 +239,14 @@ class EyeSettings:
 
     def describe_weight(self, rates: Sequence[float] = ()) -> str:
         fr = f"f_r = {self.rx_bw:g} f_b" if self.rx_bw > 0 else "no RX filter"
+        if self.ramp and self.has_rise():
+            if self.rise_unit == "UI":
+                each = self._per_rate(rates, self.rise_s)
+                tr = (f"t_r = {self.rise:g} / f_b (0-100 % linear ramp, each net's own rate)"
+                      + (f": {each}" if each else ""))
+            else:
+                tr = f"t_r = {self.rise:g} ps (0-100 % linear ramp)"
+            return f"W(f) = sinc²(f/f_b) · sinc²(f·t_r) · 1/(1+(f/f_r)⁸);  {tr};  {fr}"
         if not self.has_rise():
             ft = "no TX filter"
         elif self.rise_unit == "UI":
@@ -229,12 +263,15 @@ class EyeSettings:
 # ----------------------------------------------------------------------
 
 
-def weight(f, fb: float, ft: float = 0.0, fr: float = 0.0) -> np.ndarray:
-    """Data-spectrum weight ``sinc^2(f/fb) / (1+(f/ft)^4) / (1+(f/fr)^8)``."""
+def weight(f, fb: float, ft: float = 0.0, fr: float = 0.0, tr: float = 0.0) -> np.ndarray:
+    """Data-spectrum weight ``sinc^2(f/fb) H_TX / (1+(f/fr)^8)``: the driver's edge
+    ``H_TX = 1/(1+(f/ft)^4)`` (IEEE, ``ft``) or ``sinc^2(f tr)`` (a 0-100 % linear ramp ``tr``)."""
     f = np.asarray(f, dtype=float)
     w = np.sinc(f / fb) ** 2
     if ft > 0:
         w = w / (1.0 + (f / ft) ** 4)
+    if tr > 0:
+        w = w * np.sinc(f * tr) ** 2
     if fr > 0:
         w = w / (1.0 + (f / fr) ** 8)
     return w
@@ -252,10 +289,12 @@ def bin_widths(f) -> np.ndarray:
     return d
 
 
-def weight_total(fb: float, ft: float = 0.0, fr: float = 0.0, span: float = 40.0) -> float:
-    """``∫_0^∞ W df``, numerically to ``span·fb`` plus the 1/f² tail beyond."""
+def weight_total(fb: float, ft: float = 0.0, fr: float = 0.0, span: float = 40.0,
+                 tr: float = 0.0) -> float:
+    """``∫_0^∞ W df``, numerically to ``span·fb`` plus the tail beyond (sinc² falls as
+    1/f², a ramp's sinc² as another 1/f² on top)."""
     f = np.linspace(0.0, span * fb, 200001)
-    w = weight(f, fb, ft, fr)
+    w = weight(f, fb, ft, fr, tr)
     body = float(np.sum((w[1:] + w[:-1]) * np.diff(f)) / 2.0)
     fend = f[-1]
     filt = 1.0
@@ -263,16 +302,19 @@ def weight_total(fb: float, ft: float = 0.0, fr: float = 0.0, span: float = 40.0
         filt /= 1.0 + (fend / ft) ** 4
     if fr > 0:
         filt /= 1.0 + (fend / fr) ** 8
+    if tr > 0:
+        # average of sin^2 sin^2 is 1/4, and the 1/f^4 envelope integrates to 1/(3 fend^3)
+        return body + fb ** 2 / (4.0 * math.pi ** 4 * tr ** 2 * 3.0 * fend ** 3) * filt
     return body + fb / (2.0 * math.pi ** 2 * span) * filt
 
 
-def icn_power(f, p, fb: float, ft: float = 0.0, fr: float = 0.0) -> float:
+def icn_power(f, p, fb: float, ft: float = 0.0, fr: float = 0.0, tr: float = 0.0) -> float:
     """One aggressor's integrated crosstalk noise power over its amplitude squared:
-    ``(2 / fb) sum W |XT|^2 df`` with the aggressor's own bit rate ``fb`` and edge ``ft``
-    and the victim's receiver ``fr``.  A flat |XT| of 1 and no filters give 1."""
+    ``(2 / fb) sum W |XT|^2 df`` with the aggressor's own bit rate ``fb`` and edge (``ft``
+    or ``tr``) and the victim's receiver ``fr``.  A flat |XT| of 1 and no filters give 1."""
     if not fb > 0:
         return float("nan")
-    w = weight(f, fb, ft, fr)
+    w = weight(f, fb, ft, fr, tr)
     return 2.0 / fb * float(np.sum(w * np.asarray(p, dtype=float) * bin_widths(f)))
 
 
@@ -438,7 +480,8 @@ class XtPart:
     icn_db: float  # its part of the ICN, dB re its amplitude
     share_nyq: float = float("nan")  # of the power sum at Nyquist
     share_icn: float = float("nan")  # of the ICN power
-    ft: float = 0.0  # its transmitter edge corner (Hz), 0 = none
+    ft: float = 0.0  # its transmitter edge corner (Hz, IEEE), 0 = none
+    tr: float = 0.0  # or its 0-100 % linear ramp (s), 0 = none
     curve: Optional[np.ndarray] = field(default=None, repr=False, compare=False)  # dB, report grid
 
 
@@ -456,7 +499,7 @@ class Bit:
     wtd: Dict[str, float] = field(default_factory=dict)  # metric -> weighted dB (PSXT: ICN)
     xt: List[XtPart] = field(default_factory=list)  # every aggressor, largest ICN part first
     coverage: float = float("nan")  # share of the weight inside the file's range
-    edge_ps: float = float("nan")  # the driver's 20-80 % edge used for this bit
+    edge_ps: float = float("nan")  # the driver edge used: the 0-100 % ramp, or 20-80 % (IEEE)
     pred: Dict[str, float] = field(default_factory=dict)  # "method|target" -> fitted value
     group: str = ""  # its set ("pkg", "board", "full") when the eye rows are compared across sets
     unit: str = ""  # with sets: what the eye row names ("ch0"), the same in every set
@@ -982,10 +1025,10 @@ class _Reader:
             self.picks[alias], self.freqs[alias] = idx, f[idx]
         return self.picks[alias]
 
-    def edge(self, gbps: float) -> Tuple[float, float]:
-        """(20-80 % edge in s, f_t) for a net at ``gbps``."""
-        t = self.st.rise_2080_s(gbps)
-        return t, (FT_FACTOR / t if t > 0 else 0.0)
+    def edge(self, gbps: float) -> Tuple[float, float, float]:
+        """(the edge used in s, f_t, t_r) for a net at ``gbps``: see :meth:`EyeSettings.tx_filter`."""
+        ft, tr = self.st.tx_filter(gbps)
+        return self.st.edge_s(gbps), ft, tr
 
     def bit(self, alias: str, scen: str, net: str, tx: str, rx: str, byte: str = "",
             eye: Optional[Dict[str, float]] = None) -> Bit:
@@ -993,15 +1036,15 @@ class _Reader:
         gbps = proj.gbps_of(net)
         fb = gbps * 1e9
         fr = st.rx_bw * fb if st.rx_bw > 0 else 0.0
-        t_edge, ft = self.edge(gbps)
+        t_edge, ft, tr = self.edge(gbps)
         b = Bit(model=alias, scenario=scen, net=net, tx=tx, rx=rx, byte=byte, gbps=gbps,
                 eye=dict(eye or {}), edge_ps=t_edge * 1e12 if t_edge > 0 else float("nan"))
         nyq = proj.nyquist_hz(net)
         f = a.models[alias].freq
-        w = weight(f, fb, ft, fr)
-        tkey = (fb, ft, fr)
+        w = weight(f, fb, ft, fr, tr)
+        tkey = (fb, ft, fr, tr)
         if tkey not in self.totals:
-            self.totals[tkey] = weight_total(fb, ft, fr)
+            self.totals[tkey] = weight_total(fb, ft, fr, tr=tr)
         if self.totals[tkey] > 0:
             b.coverage = min(1.0, float(np.sum(w * bin_widths(f)) / self.totals[tkey]))
         keys = metric_keys(st.basis, scen, net, tx, rx)
@@ -1014,10 +1057,10 @@ class _Reader:
         idx = self.pick(alias, f)
         for k in a.slot(alias, scen, _KINDS[st.basis]["XT"], rx, net):
             g = proj.gbps_of(k.aggr)
-            _, ft_a = self.edge(g)
+            _, ft_a, tr_a = self.edge(g)
             p = a.power(alias, k)
             parts.append(XtPart(k.aggr, a.item(alias, k).xtype, g, a.value_at(alias, k, nyq),
-                                _db10(icn_power(f, p, g * 1e9, ft_a, fr)), ft=ft_a,
+                                _db10(icn_power(f, p, g * 1e9, ft_a, fr, tr_a)), ft=ft_a, tr=tr_a,
                                 curve=10.0 * np.log10(np.maximum(np.asarray(p, float)[idx], 1e-30))))
         tot_n = sum(10 ** (x.nyq_db / 10) for x in parts if math.isfinite(x.nyq_db))
         tot_i = sum(10 ** (x.icn_db / 10) for x in parts if math.isfinite(x.icn_db))
@@ -1531,7 +1574,8 @@ def bit_table(res: EyeResult) -> Tuple[List[str], List[list]]:
     header += targets
     for method in METHODS:
         header += [f"{metric_label(basis, m)} {method} dB" for m in METRICS]
-    header += ["aggressors", "top aggressor (ICN share)", "driver_edge_2080_ps", "weight_coverage"]
+    header += ["aggressors", "top aggressor (ICN share)", f"driver_edge_{res.settings.edge_def}_ps",
+               "weight_coverage"]
     for t in targets:
         for method in METHODS:
             header += [f"fit {t} ({method})", f"residual {t} ({method})"]
@@ -1779,13 +1823,14 @@ def report_data(res: EyeResult, title: str = "Eye vs channel metrics",
                       "notes": c.notes, "text": compare_lines(res, c)} for c in res.compares],
         "worst": int(st.worst),
         "rxBw": st.rx_bw,
+        "edgeDef": st.edge_def,
         "freq": {m: [round(float(x) / 1e9, 5) for x in f] for m, f in res.freqs.items()},
         "bits": [{"model": b.model, "scen": b.view, "grp": b.group, "unit": b.unit, "row": b.row,
                   "net": b.net, "byte": b.byte,
                   "tx": b.tx, "rx": b.rx, "gbps": b.gbps, "eye": b.eye, "nyq": b.nyq,
                   "wtd": b.wtd, "pred": b.pred, "cov": b.coverage, "edge": b.edge_ps,
                   "xt": [[x.aggr, x.xtype, x.gbps, x.nyq_db, x.share_nyq, x.icn_db, x.share_icn,
-                          x.ft / 1e9] for x in b.xt],
+                          x.ft / 1e9, x.tr * 1e9] for x in b.xt],
                   "sx": [_curve(x.curve) for x in b.xt]} for b in res.bits],
         "stats": [{"scen": s.scenario, "target": s.target, "method": s.method,
                    "metric": s.metric, "n": s.n, "r": s.r, "lo": s.r_lo, "hi": s.r_hi,

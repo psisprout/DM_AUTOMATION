@@ -68,7 +68,8 @@ def main(argv=None) -> int:
     edge.add_argument("--rise-ui", type=float,
                       help="driver edge in UI of each net's own bit rate, e.g. 0.2 (0 = ideal edge)")
     eye.add_argument("--rise-def", choices=correlate.RISE_DEFS,
-                     help="what the edge measures (%%): 0-100 is a linear ramp's full time")
+                     help="what the edge measures (%%): 0-100 is a linear ramp, weighted as "
+                          "entered (sinc^2(f t_r)); 20-80 / 10-90 use IEEE 802.3's f_t = 0.2365 / t_r(20-80)")
     eye.add_argument("--rx-bw", type=float, help="receiver bandwidth f_r / f_b (0 = no RX filter, not 0 Hz)")
     sb = ap.add_argument_group(
         "single bit response", "the project's tab 7 settings, with these over them")
