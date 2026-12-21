@@ -765,6 +765,82 @@ class GuiTests(unittest.TestCase):
         sp.run()
         self.assertTrue(self.warnings and self.warnings[-1][0] == "SBR")
 
+    def test_sbr_spice(self):
+        """Tab 7 with the SPICE engine: decks run by a stand-in simulator, read back while
+        the window waits, shown next to the built-in waveforms."""
+        import time
+
+        from chanxt.touchstone import write_touchstone
+        from tests.test_sbr import resistive_net, resistive_scenario
+
+        path = os.path.join(self.tmp.name, "rn.s7p")
+        write_touchstone(resistive_net(), path)
+        w = self.w
+        w.add_model_files([path])
+        w.project.scenarios = [resistive_scenario()]
+        w.project.default_gbps = 8.0
+        w.stale = True
+        w.tabs.setCurrentIndex(6)
+        sp = w.sbr_panel
+        sp.refresh()
+        sp.combo_scen.setCurrentText("W")
+        self.assertIn("every net but the 1 with their own driver / receiver", sp.lbl_term.text())
+        sp._set_bits("010", ["A"])
+        sp._set_bits("101", ["B"])
+        self.assertFalse(sp.spice_fields.isVisibleTo(sp))
+        sp.run()
+        self.assertEqual(self.warnings, [])
+        n = len(sp.curves)
+        self.assertEqual(n, 6)
+        set_combo(sp.combo_engine, "spice")
+        self.assertTrue(sp.spice_fields.isVisibleTo(sp))
+        sp.edit_dir.setText(os.path.join(self.tmp.name, "run"))
+        sim = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spice_lite.py")
+        sp.edit_cmd.setText(f"{sys.executable} {sim} {{deck}}")
+        sp.run()
+        self.assertEqual(self.warnings, [])
+        self.assertTrue(sp._timer.isActive())
+        self.assertFalse(sp.btn_run.isEnabled())
+        t0 = time.time()
+        while sp._timer.isActive() and time.time() - t0 < 30:
+            self.app.processEvents()
+            time.sleep(0.05)
+        self.assertFalse(sp._timer.isActive(), sp.log.toPlainText())
+        self.assertTrue(sp.btn_run.isEnabled())
+        self.assertEqual(sorted({c.source for c in sp.curves}), ["builtin", "spice"])
+        self.assertEqual(len(sp.curves), 2 * n)
+        self.assertEqual(sp.table.rowCount(), 2 * n)
+        self.assertIn("6 from SPICE", sp.lbl_run.text())
+        cs = {(c.net, c.loc, c.source): c for c in sp.curves}
+        a, b = cs[("A", "DRAM", "spice")], cs[("A", "DRAM", "builtin")]
+        np.testing.assert_allclose(a.volt, b.volt[:len(a.volt)], atol=0.012)
+        out = os.path.join(self.tmp.name, "sbr.html")
+        sp.check_open.setChecked(False)
+        sp.save_html(out)
+        with open(out, encoding="utf-8") as fh:
+            self.assertIn("rn (SPICE)", fh.read())
+        # saved with the project
+        pj = os.path.join(self.tmp.name, "p.json")
+        w._save(pj)
+        with open(pj) as fh:
+            d = json.load(fh)
+        self.assertEqual((d["sbr"]["engine"], d["sbr"]["work_dir"]),
+                         ("spice", os.path.join(self.tmp.name, "run")))
+        # an earlier run read back from the work dir
+        sp.clear_results()
+        self.assertEqual(sp.table.rowCount(), 0)
+        sp.load_results()
+        self.assertEqual(len(sp.curves), n)
+        # other bits: the built-in run drops the SPICE waveforms of the old setup (read
+        # back from the work dir their bits are not known, so a SPICE run's are used)
+        set_combo(sp.combo_engine, "builtin")
+        st = sp.settings()
+        st.bits = {"A": "010", "B": "101"}
+        sp._ran_with["spice"] = st
+        sp._set_bits("010", ["C"])
+        sp.run()
+        self.assertEqual({c.source for c in sp.curves}, {"builtin"})
+
     def test_tdr_builtin_and_spice(self):
         import time
 

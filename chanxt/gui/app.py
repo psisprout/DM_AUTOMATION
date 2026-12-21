@@ -3638,7 +3638,198 @@ class ConnectDialog(QtWidgets.QDialog):
         self.accept()
 
 
-class TdrPanel(QtWidgets.QWidget):
+class SpiceWait:
+    """A panel's SPICE run: each deck's command started in turn (a queue submit
+    returns long before the simulation ends), the decks' outputs read every 2 s in
+    the background until each one finishes, fails, or the wait is given up.
+
+    The panel gives ``settings()`` (``command``, ``cpu``, ``timeout_min``),
+    ``_log``, ``_add(curves)``, ``btn_run`` / ``btn_stop``, and calls
+    :meth:`_init_spice` with its engine module (``read_deck_status``,
+    ``LAUNCHER_LOG``)."""
+
+    def _init_spice(self, mod) -> None:
+        self._spice_mod = mod
+        self._procs: List[object] = []
+        self._exited: set = set()  # decks whose launcher has exited
+        self._cache: dict = {}  # output file -> parsed (only re-read when it changes)
+        self._changed: Dict[str, tuple] = {}  # deck -> (output signature, when it last changed)
+        self._quiet_noted: set = set()  # decks that already got the "still waiting" note
+        self._job = None  # the background read in flight
+        self._pool = None
+        self._out_shown = 0.0
+        self._queue: List[object] = []
+        self._pending: List[tuple] = []  # (deck, launched at)
+        self._started = 0.0
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._poll)
+
+    def _start_decks(self, decks) -> None:
+        import time
+
+        if not decks:
+            return
+        self._queue = list(decks)
+        self._pending = []
+        self._exited, self._changed, self._job = set(), {}, None
+        self._quiet_noted = set()
+        self._started = time.time()
+        self.btn_run.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self._launch_next()
+        self._timer.start()
+
+    def _launch_next(self) -> None:
+        import shlex
+        import time
+
+        if not self._queue:
+            return
+        deck = self._queue.pop(0)
+        st = self.settings()
+        folder = os.path.dirname(deck.path)
+        text = st.command.format(deck=os.path.basename(deck.path), deck_abs=deck.path,
+                                 cpu=st.cpu, dir=folder)
+        argv = shlex.split(text)
+        self._pending.append((deck, time.time()))
+        if not argv:
+            self._log("the run command is empty")
+            return
+        proc = QtCore.QProcess(self)
+        proc.setWorkingDirectory(folder)
+        proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        out_path = os.path.join(folder, self._spice_mod.LAUNCHER_LOG)
+        proc.readyReadStandardOutput.connect(lambda p=proc, o=out_path: self._launcher_output(p, o))
+        proc.finished.connect(lambda *_a, d=deck: self._launcher_done(d, "exited"))
+        proc.errorOccurred.connect(
+            lambda err, d=deck: self._launcher_done(d, f"could not run {argv[0]!r}")
+            if err == QtCore.QProcess.FailedToStart else None)
+        self._procs.append(proc)
+        self._log(f"$ {text}   (in {folder})")
+        proc.start(argv[0], argv[1:])
+
+    def _launcher_output(self, proc, out_path: str) -> None:
+        """Keep the launcher's whole output in a file; show only its latest line."""
+        import time
+
+        data = bytes(proc.readAllStandardOutput())
+        try:
+            with open(out_path, "ab") as fh:
+                fh.write(data)
+        except OSError:
+            pass
+        now = time.time()
+        if now - self._out_shown > 0.5:
+            last = data.decode(errors="replace").strip().splitlines()
+            if last:
+                self._log("launcher: " + last[-1][:200])
+            self._out_shown = now
+
+    def _launcher_done(self, deck, how: str) -> None:
+        if deck.path in self._exited:
+            return
+        self._exited.add(deck.path)
+        self._log(f"launcher {how}: {deck.path}")
+        self._launch_next()
+
+    #: a deck whose outputs do not change this long gets one "still waiting" note
+    #: in the log - the wait itself only ends on a finish line, complete curves,
+    #: a failure line, the time limit or Stop waiting (a quiet run is not a finished one)
+    QUIET_S = 600.0
+
+    def _poll(self) -> None:
+        """Every 2 s: read the decks' outputs in the background, never in the window's thread."""
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self._job is not None:
+            if not self._job.done():
+                return  # still reading: do not stack reads up
+            try:
+                results = self._job.result()
+            except Exception as exc:  # report and keep waiting
+                self._log(f"reading the results failed: {exc}")
+                results = []
+            self._job = None
+            self._take(results)
+        st = self.settings()
+        if not self._pending and not self._queue:
+            self._finish("all decks done")
+            return
+        if st.timeout_min and time.time() - self._started > st.timeout_min * 60:
+            self._finish("gave up waiting")
+            return
+        if self._pending:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=1)
+            jobs = list(self._pending)
+            cache = self._cache
+            mod = self._spice_mod
+            self._job = self._pool.submit(
+                lambda: [(d, since, mod.read_deck_status(d, st, since, cache)) for d, since in jobs])
+
+    def _take(self, results) -> None:
+        import time
+
+        now = time.time()
+        done_paths = set()
+        noted = self._quiet_noted
+        for deck, since, status in results:
+            if status.failed:
+                self._add(status.curves)
+                self._log(f"{deck.path}: the simulator reports the run FAILED "
+                          f"(aborted / terminated) - see its log. {len(status.curves)} of "
+                          f"{len(deck.probes)} curve(s) read. {self._seen_text(status)}")
+                done_paths.add(deck.path)
+                continue
+            # finished only once its files held still for one poll (a .pt0 still
+            # being written must not be read half-way)
+            prev = self._changed.get(deck.path, (None, now))[0]
+            if status.done and status.signature != prev:
+                self._changed[deck.path] = (status.signature, now)
+                continue
+            if status.done:
+                self._add(status.curves)
+                missing = len(deck.probes) - len(status.curves)
+                self._log(f"{deck.path}: {len(status.curves)} curve(s) from "
+                          f"{', '.join(os.path.basename(f) for f in status.files) or 'no listing'}"
+                          + (f" - {missing} probe(s) missing: {self._seen_text(status)}" if missing else ""))
+                done_paths.add(deck.path)
+                continue
+            sig, when = self._changed.get(deck.path, (None, now))
+            if status.signature != sig:
+                self._changed[deck.path] = (status.signature, now)
+                continue
+            if now - when > self.QUIET_S and deck.path not in noted:
+                noted.add(deck.path)
+                self._log(f"{deck.path}: still waiting - nothing changed for {int(now - when) // 60} "
+                          f"min and no finish line yet ({len(status.curves)} of "
+                          f"{len(deck.probes)} curve(s) so far). {self._seen_text(status)}. "
+                          f"If the run really ended, 'Stop waiting' and then "
+                          f"'Read results in work dir' reads what is there.")
+        self._pending = [(d, s) for d, s in self._pending if d.path not in done_paths]
+
+    @staticmethod
+    def _seen_text(status) -> str:
+        if not status.seen:
+            return "no output file yet"
+        return "outputs: " + ", ".join(
+            f"{name} ({size / 1e6:.1f} MB, {tables} table(s), {'finish line' if done else 'no finish line'})"
+            for name, size, tables, done in status.seen)
+
+    def _finish(self, why: str) -> None:
+        self._timer.stop()
+        self._job = None  # a read still in flight is dropped
+        for deck, _ in self._pending:
+            self._log(f"no result yet for {deck.path} - 'Read results in work dir' reads it later")
+        self._pending, self._queue = [], []
+        self.btn_run.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self._log(why)
+
+
+class TdrPanel(SpiceWait, QtWidgets.QWidget):
     """Tab 6: TDR of chosen ports, one driven port at a time.
 
     Built-in: an FFT of each port's reflection (no simulator).  SPICE: decks
@@ -3654,20 +3845,7 @@ class TdrPanel(QtWidgets.QWidget):
         self.tdr = tdr_mod
         self.main = main
         self.curves: Dict[tuple, object] = {}  # (model, port, engine) -> TdrCurve
-        self._procs: List[object] = []
-        self._exited: set = set()  # decks whose launcher has exited
-        self._cache: dict = {}  # output file -> parsed (only re-read when it changes)
-        self._changed: Dict[str, tuple] = {}  # deck -> (output signature, when it last changed)
-        self._quiet_noted: set = set()  # decks that already got the "still waiting" note
-        self._job = None  # the background read in flight
-        self._pool = None
-        self._out_shown = 0.0
-        self._queue: List[object] = []
-        self._pending: List[tuple] = []  # (deck, launched at)
-        self._started = 0.0
-        self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(2000)
-        self._timer.timeout.connect(self._poll)
+        self._init_spice(tdr_mod)
 
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
@@ -3956,18 +4134,7 @@ class TdrPanel(QtWidgets.QWidget):
             self._add(curves)
             self._log(f"done: {len(curves)} curve(s)")
             return
-        decks = self.write_decks()
-        if not decks:
-            return
-        self._queue = list(decks)
-        self._pending = []
-        self._exited, self._changed, self._job = set(), {}, None
-        self._quiet_noted = set()
-        self._started = __import__("time").time()
-        self.btn_run.setEnabled(False)
-        self.btn_stop.setEnabled(True)
-        self._launch_next()
-        self._timer.start()
+        self._start_decks(self.write_decks())
 
     def write_decks(self):
         st = self._ready()
@@ -3982,154 +4149,6 @@ class TdrPanel(QtWidgets.QWidget):
         if not decks:
             self.main._warn("TDR decks", "None of the driven ports is in the ticked models.")
         return decks
-
-    def _launch_next(self) -> None:
-        import shlex
-        import time
-
-        if not self._queue:
-            return
-        deck = self._queue.pop(0)
-        st = self.settings()
-        folder = os.path.dirname(deck.path)
-        text = st.command.format(deck=os.path.basename(deck.path), deck_abs=deck.path,
-                                 cpu=st.cpu, dir=folder)
-        argv = shlex.split(text)
-        self._pending.append((deck, time.time()))
-        if not argv:
-            self._log("the run command is empty")
-            return
-        proc = QtCore.QProcess(self)
-        proc.setWorkingDirectory(folder)
-        proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
-        out_path = os.path.join(folder, self.tdr.LAUNCHER_LOG)
-        proc.readyReadStandardOutput.connect(lambda p=proc, o=out_path: self._launcher_output(p, o))
-        proc.finished.connect(lambda *_a, d=deck: self._launcher_done(d, "exited"))
-        proc.errorOccurred.connect(
-            lambda err, d=deck: self._launcher_done(d, f"could not run {argv[0]!r}")
-            if err == QtCore.QProcess.FailedToStart else None)
-        self._procs.append(proc)
-        self._log(f"$ {text}   (in {folder})")
-        proc.start(argv[0], argv[1:])
-
-    def _launcher_output(self, proc, out_path: str) -> None:
-        """Keep the launcher's whole output in a file; show only its latest line."""
-        import time
-
-        data = bytes(proc.readAllStandardOutput())
-        try:
-            with open(out_path, "ab") as fh:
-                fh.write(data)
-        except OSError:
-            pass
-        now = time.time()
-        if now - self._out_shown > 0.5:
-            last = data.decode(errors="replace").strip().splitlines()
-            if last:
-                self._log("launcher: " + last[-1][:200])
-            self._out_shown = now
-
-    def _launcher_done(self, deck, how: str) -> None:
-        if deck.path in self._exited:
-            return
-        self._exited.add(deck.path)
-        self._log(f"launcher {how}: {deck.path}")
-        self._launch_next()
-
-    #: a deck whose outputs do not change this long gets one "still waiting" note
-    #: in the log - the wait itself only ends on a finish line, complete curves,
-    #: a failure line, the time limit or Stop waiting (a quiet run is not a finished one)
-    QUIET_S = 600.0
-
-    def _poll(self) -> None:
-        """Every 2 s: read the decks' outputs in the background, never in the window's thread."""
-        import time
-        from concurrent.futures import ThreadPoolExecutor
-
-        if self._job is not None:
-            if not self._job.done():
-                return  # still reading: do not stack reads up
-            try:
-                results = self._job.result()
-            except Exception as exc:  # report and keep waiting
-                self._log(f"reading the results failed: {exc}")
-                results = []
-            self._job = None
-            self._take(results)
-        st = self.settings()
-        if not self._pending and not self._queue:
-            self._finish("all decks done")
-            return
-        if st.timeout_min and time.time() - self._started > st.timeout_min * 60:
-            self._finish("gave up waiting")
-            return
-        if self._pending:
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(max_workers=1)
-            jobs = list(self._pending)
-            cache = self._cache
-            tdr = self.tdr
-            self._job = self._pool.submit(
-                lambda: [(d, since, tdr.read_deck_status(d, st, since, cache)) for d, since in jobs])
-
-    def _take(self, results) -> None:
-        import time
-
-        now = time.time()
-        done_paths = set()
-        noted = self._quiet_noted
-        for deck, since, status in results:
-            if status.failed:
-                self._add(status.curves)
-                self._log(f"{deck.path}: the simulator reports the run FAILED "
-                          f"(aborted / terminated) - see its log. {len(status.curves)} of "
-                          f"{len(deck.probes)} curve(s) read. {self._seen_text(status)}")
-                done_paths.add(deck.path)
-                continue
-            # finished only once its files held still for one poll (a .pt0 still
-            # being written must not be read half-way)
-            prev = self._changed.get(deck.path, (None, now))[0]
-            if status.done and status.signature != prev:
-                self._changed[deck.path] = (status.signature, now)
-                continue
-            if status.done:
-                self._add(status.curves)
-                missing = len(deck.probes) - len(status.curves)
-                self._log(f"{deck.path}: {len(status.curves)} curve(s) from "
-                          f"{', '.join(os.path.basename(f) for f in status.files) or 'no listing'}"
-                          + (f" - {missing} probe(s) missing: {self._seen_text(status)}" if missing else ""))
-                done_paths.add(deck.path)
-                continue
-            sig, when = self._changed.get(deck.path, (None, now))
-            if status.signature != sig:
-                self._changed[deck.path] = (status.signature, now)
-                continue
-            if now - when > self.QUIET_S and deck.path not in noted:
-                noted.add(deck.path)
-                self._log(f"{deck.path}: still waiting - nothing changed for {int(now - when) // 60} "
-                          f"min and no finish line yet ({len(status.curves)} of "
-                          f"{len(deck.probes)} curve(s) so far). {self._seen_text(status)}. "
-                          f"If the run really ended, 'Stop waiting' and then "
-                          f"'Read results in work dir' reads what is there.")
-        self._pending = [(d, s) for d, s in self._pending if d.path not in done_paths]
-
-    @staticmethod
-    def _seen_text(status) -> str:
-        if not status.seen:
-            return "no output file yet"
-        return "outputs: " + ", ".join(
-            f"{name} ({size / 1e6:.1f} MB, {tables} table(s), {'finish line' if done else 'no finish line'})"
-            for name, size, tables, done in status.seen)
-
-    def _finish(self, why: str) -> None:
-        self._timer.stop()
-        self._job = None  # a read still in flight is dropped
-        for deck, _ in self._pending:
-            self._log(f"no result yet for {deck.path} - 'Read results in work dir' reads it later")
-        self._pending, self._queue = [], []
-        self.btn_run.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self._log(why)
 
     def load_results(self) -> None:
         st = self.settings()
@@ -4199,18 +4218,20 @@ class TdrPanel(QtWidgets.QWidget):
         self.main._status(f"saved {path}")
 
 
-class SbrPanel(QtWidgets.QWidget):
+class SbrPanel(SpiceWait, QtWidgets.QWidget):
     """Tab 7: single bit response under the VTF terminations.
 
     The nets you pick each send one bit, 010 or 101, the others stay quiet; the
     waveforms are read at every IN / OUT port of the scenario (the driven nets'
     own receivers and drivers, and the crosstalk at the quiet nets' both ends).
+    Built-in: an FFT of the VTF.  SPICE: one PrimeSim deck per model, watched as
+    the TDR tab watches its decks; both engines' waveforms can be on show together.
     """
 
     BIT_TINT = {"010": QtGui.QColor("#dcefdc"), "101": QtGui.QColor("#e3e6fa")}
     COLS = ["Model", "Net", "Side", "IN/OUT", "Role", "Base (mV)", "Peak (mV)", "t peak (ps)",
             "Max (mV)", "Min (mV)", "h0 (mV)", "t0 (ps)", "h-1 (mV)", "h+1 (mV)", "h+2 (mV)",
-            "ISI Σ|hk| (mV)"]
+            "ISI Σ|hk| (mV)", "Engine"]
 
     def __init__(self, main: "MainWindow") -> None:
         super().__init__(main)
@@ -4218,8 +4239,10 @@ class SbrPanel(QtWidgets.QWidget):
 
         self.sbr = sbr_mod
         self.main = main
-        self.curves: List[object] = []
-        self._ran_with = None  # the settings of the run on show
+        self.curves: List[object] = []  # what is on show, both engines
+        self._store: Dict[tuple, object] = {}  # (model, net, loc, engine) -> SbrCurve
+        self._ran_with: Dict[str, object] = {}  # engine -> the settings of its waveforms
+        self._init_spice(sbr_mod)
 
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
@@ -4290,16 +4313,81 @@ class SbrPanel(QtWidgets.QWidget):
         g.addRow("HTML time axis", self.combo_x)
         left.addWidget(box)
 
+        box = QtWidgets.QGroupBox("Engine")
+        bl = QtWidgets.QVBoxLayout(box)
+        self.combo_engine = combo([sbr_mod.ENGINE_LABELS[e] for e in sbr_mod.ENGINES], "builtin",
+                                  data=list(sbr_mod.ENGINES))
+        self.combo_engine.setToolTip(
+            "Built-in: an FFT of the VTF, no simulator.\n"
+            "SPICE: one deck per model, every driven net at once, under\n"
+            "<work dir>/<model>/sbr/sbr.sp, run with the command below and read back\n"
+            "as it finishes. The RX filter is applied to the waveforms read back.\n"
+            "Both engines' waveforms stay on show together (Model: <model> (SPICE)).")
+        bl.addWidget(self.combo_engine)
+        self.spice_fields = QtWidgets.QWidget()
+        g = QtWidgets.QFormLayout(self.spice_fields)
+        g.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.edit_dir = QtWidgets.QLineEdit()
+        self.edit_dir.setPlaceholderText("working directory for decks and results")
+        self.btn_dir = small_button("...")
+        row.addWidget(self.edit_dir)
+        row.addWidget(self.btn_dir)
+        g.addRow("Work dir", row)
+        self.edit_cmd = QtWidgets.QLineEdit()
+        self.edit_cmd.setToolTip("{deck}, {deck_abs}, {cpu} and {dir} are substituted")
+        g.addRow("Command", self.edit_cmd)
+        self.spin_cpu = QtWidgets.QSpinBox()
+        self.spin_cpu.setRange(1, 256)
+        g.addRow("CPU", self.spin_cpu)
+        self.spin_step = QtWidgets.QDoubleSpinBox()
+        self.spin_step.setRange(0, 100)
+        self.spin_step.setDecimals(3)
+        self.spin_step.setSuffix(" ps")
+        self.spin_step.setSpecialValueText("as built-in")
+        self.spin_step.setToolTip("SPICE .tran step - also the waveforms' time step.\n"
+                                  "as built-in: the built-in engine's step (UI / 32 or finer), "
+                                  "so the two engines' waveforms share their time points")
+        g.addRow(".tran step", self.spin_step)
+        self.edit_opts = QtWidgets.QPlainTextEdit()
+        self.edit_opts.setFixedHeight(46)
+        g.addRow("Options", self.edit_opts)
+        self.spin_wait = QtWidgets.QDoubleSpinBox()
+        self.spin_wait.setRange(0, 100000)
+        self.spin_wait.setSuffix(" min")
+        self.spin_wait.setSpecialValueText("no limit")
+        g.addRow("Wait for result", self.spin_wait)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_decks = small_button("Write decks only")
+        self.btn_load = small_button("Read results in work dir",
+                                     "Read the listings of an earlier run (decks under the work dir)")
+        row.addWidget(self.btn_decks)
+        row.addWidget(self.btn_load)
+        g.addRow(row)
+        bl.addWidget(self.spice_fields)
+        left.addWidget(box)
+
+        row = QtWidgets.QHBoxLayout()
         self.btn_run = QtWidgets.QPushButton("Run SBR")
         self.btn_run.setMinimumHeight(30)
-        left.addWidget(self.btn_run)
-        left.addWidget(hint("t = 0 is the 50 % point of the bit's rising edge at the source. "
+        self.btn_stop = QtWidgets.QPushButton("Stop waiting")
+        self.btn_stop.setEnabled(False)
+        row.addWidget(self.btn_run)
+        row.addWidget(self.btn_stop)
+        left.addLayout(row)
+        left.addWidget(hint("t = 0 is the 50 % point of the bit's first edge at the source. "
                             "The quiet nets' drivers hold their level behind Ron."))
         left.addStretch(1)
         lw = QtWidgets.QWidget()
         lw.setLayout(left)
-        lw.setMaximumWidth(400)
-        lay.addWidget(lw)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidget(lw)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(lw.sizeHint().width() + 16)
+        scroll.setMaximumWidth(420)
+        lay.addWidget(scroll)
 
         right = QtWidgets.QVBoxLayout()
         right.addWidget(QtWidgets.QLabel("<b>Pick the nets to drive and their bit</b> - "
@@ -4362,6 +4450,11 @@ class SbrPanel(QtWidgets.QWidget):
         self.btn_all_quiet.clicked.connect(self._all_quiet)
         self.pick.table.cellDoubleClicked.connect(self._cycle)
         self.btn_run.clicked.connect(self.run)
+        self.btn_stop.clicked.connect(lambda: self._finish("stopped waiting"))
+        self.combo_engine.currentIndexChanged.connect(lambda *_: self._engine_changed())
+        self.btn_dir.clicked.connect(self._browse)
+        self.btn_decks.clicked.connect(lambda: self._write(self._ready()))
+        self.btn_load.clicked.connect(self.load_results)
         self.btn_html.clicked.connect(lambda: self.save_html())
         self.btn_csv.clicked.connect(lambda: self.save_csv())
         self.btn_table.clicked.connect(lambda: self.save_table())
@@ -4386,6 +4479,13 @@ class SbrPanel(QtWidgets.QWidget):
         st.window_ui = self.spin_window.value()
         st.min_mv = self.spin_min.value()
         st.x_unit = combo_value(self.combo_x)
+        st.engine = combo_value(self.combo_engine)
+        st.work_dir = self.edit_dir.text().strip()
+        st.command = self.edit_cmd.text().strip()
+        st.cpu = self.spin_cpu.value()
+        st.step_ps = self.spin_step.value()
+        st.options = self.edit_opts.toPlainText()
+        st.timeout_min = self.spin_wait.value()
         if self.f_models.values():
             st.models = self.f_models.checked()
         return st
@@ -4404,7 +4504,24 @@ class SbrPanel(QtWidgets.QWidget):
         self.spin_window.setValue(st.window_ui)
         self.spin_min.setValue(st.min_mv)
         set_combo(self.combo_x, st.x_unit)
+        set_combo(self.combo_engine, st.engine)
+        self.edit_dir.setText(st.work_dir)
+        self.edit_cmd.setText(st.command)
+        self.spin_cpu.setValue(st.cpu)
+        self.spin_step.setValue(st.step_ps)
+        self.edit_opts.setPlainText(st.options)
+        self.spin_wait.setValue(st.timeout_min)
+        self._engine_changed()
         self.refresh()
+
+    def _engine_changed(self) -> None:
+        self.spice_fields.setVisible(combo_value(self.combo_engine) == "spice")
+
+    def _browse(self) -> None:
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "SBR working directory",
+                                                       self.edit_dir.text() or os.getcwd())
+        if d:
+            self.edit_dir.setText(d)
 
     # -- nets -------------------------------------------------------------
 
@@ -4461,8 +4578,10 @@ class SbrPanel(QtWidgets.QWidget):
         scen = self._scenario()
         if scen is not None:
             tx, rx = scen.vtf_tx.describe(), scen.vtf_rx.describe()
-            own = f"; {len(scen.vtf_nets)} net(s) with their own" if scen.vtf_nets else ""
-            self.lbl_term.setText(f"Driver {tx}, receiver {rx}{own} (the scenario's VTF setup, tab 3)")
+            who = (f"every net but the {len(scen.vtf_nets)} with their own driver / receiver"
+                   if scen.vtf_nets else "every net")
+            self.lbl_term.setText(f"Driver {tx}, receiver {rx} for {who} "
+                                  "(the scenario's VTF setup, tab 3)")
         else:
             self.lbl_term.setText("No scenario yet (tab 2)")
         nets = self._nets()
@@ -4517,18 +4636,31 @@ class SbrPanel(QtWidgets.QWidget):
     def _log(self, text: str) -> None:
         self.log.appendPlainText(text)
 
-    def run(self) -> None:
+    def _ready(self):
+        """The settings of a run (bits only for the nets in the scenario), or None."""
         st = self.settings()
         self.project.sbr = st.to_dict()
         nets = self._nets()
         st.bits = {n: b for n, b in st.bits.items() if n in nets}
         if not st.bits:
             self.main._warn("SBR", "Give some nets a bit first: select them, press 010 or 101.")
-            return
+            return None
         if self.f_models.values() and not st.models:
             self.main._warn("SBR", "Tick at least one model.")
-            return
+            return None
         if not self.main._ensure_computed():
+            return None
+        return st
+
+    def run(self) -> None:
+        st = self._ready()
+        if st is None:
+            return
+        if st.engine == "spice":
+            decks = self._write(st)
+            if decks:
+                self._begin(st, "spice")
+                self._start_decks(decks)
             return
         self.main._busy(True)
         try:
@@ -4538,12 +4670,69 @@ class SbrPanel(QtWidgets.QWidget):
             self.main._warn("SBR", str(exc))
             return
         self.main._busy(False)
-        self.curves = curves
-        self._ran_with = st
-        self._fill_table()
-        n_drv = len(st.bits)
-        self.lbl_run.setText(f"{len(curves)} waveform(s) - {n_drv} net(s) driven in {st.scenario}")
+        self._begin(st, "builtin")
+        self._add(curves)
         self.main._status(f"SBR: {len(curves)} waveform(s)")
+
+    def _write(self, st):
+        """The SPICE decks of ``st`` (written now), or []."""
+        if st is None:
+            return []
+        try:
+            return self.sbr.write_decks(self.main.analysis, st, st.models or None, log=self._log)
+        except (OSError, ValueError, KeyError) as exc:
+            self.main._warn("SBR decks", str(exc))
+            return []
+
+    @staticmethod
+    def _setup_key(st) -> tuple:
+        return (st.scenario, tuple(sorted(st.bits.items())), st.gbps, st.rise_ui, st.swing)
+
+    def _begin(self, st, engine: str) -> None:
+        """A new run of ``engine``: its old waveforms go, and the other engine's too
+        unless they came from the same bits, rate, edge and swing."""
+        other = "spice" if engine == "builtin" else "builtin"
+        prev = self._ran_with.get(other)
+        drop = prev is not None and self._setup_key(prev) != self._setup_key(st)
+        if drop and any(c.source == other for c in self._store.values()):
+            self._log(f"the {other} waveforms of another bit setup are cleared")
+        self._store = {k: c for k, c in self._store.items()
+                       if c.source != engine and not (drop and c.source == other)}
+        if drop:
+            self._ran_with.pop(other, None)
+        self._ran_with[engine] = st
+        self._show()
+
+    def _add(self, curves) -> None:
+        for c in self.sbr.loud(curves, self.settings()):
+            self._store[(c.model, c.net, c.loc, c.source)] = c
+        self._show()
+
+    def _show(self) -> None:
+        self.curves = list(self._store.values())
+        self._fill_table()
+        if not self.curves:
+            self.lbl_run.setText("")
+            return
+        n_sp = sum(c.source == "spice" for c in self.curves)
+        st = self._ran_with.get("builtin") or self._ran_with.get("spice")
+        text = f"{len(self.curves)} waveform(s)"
+        if n_sp:
+            text += f" ({n_sp} from SPICE)" if n_sp < len(self.curves) else " from SPICE"
+        if st is not None:
+            text += f" - {len(st.bits)} net(s) driven in {st.scenario}"
+        self.lbl_run.setText(text)
+
+    def load_results(self) -> None:
+        st = self.settings()
+        if not st.work_dir:
+            self.main._warn("SBR", "Set the work dir first.")
+            return
+        curves = self.sbr.read_dir(st.work_dir, st, log=self._log)
+        self._store = {k: c for k, c in self._store.items() if c.source != "spice"}
+        self._ran_with.pop("spice", None)  # their bits are the decks', not known here
+        self._add(curves)
+        self._log(f"read {len(curves)} waveform(s)")
 
     def _fill_table(self) -> None:
         t = self.table
@@ -4551,6 +4740,7 @@ class SbrPanel(QtWidgets.QWidget):
         rows = self.sbr.summary_rows(self.curves)
         t.setRowCount(len(rows))
         for r, row in enumerate(rows):
+            row[0] = self.curves[r].tag  # "<model> (SPICE)" for the SPICE waveforms
             for c, v in enumerate(row):
                 if isinstance(v, float):
                     ps = self.COLS[c].endswith("(ps)")
@@ -4562,10 +4752,9 @@ class SbrPanel(QtWidgets.QWidget):
         t.resizeColumnsToContents()
 
     def clear_results(self) -> None:
-        self.curves = []
-        self._ran_with = None
-        self.table.setRowCount(0)
-        self.lbl_run.setText("")
+        self._store = {}
+        self._ran_with = {}
+        self._show()
 
     def _path(self, title: str, name: str, filt: str, path: Optional[str]) -> str:
         if not self.curves:
@@ -4581,8 +4770,12 @@ class SbrPanel(QtWidgets.QWidget):
         path = self._path("Save SBR report", "sbr.html", "HTML (*.html)", path)
         if not path:
             return
-        st = self._ran_with or self.settings()
+        import dataclasses
+
+        st = dataclasses.replace(self._ran_with.get("builtin") or self._ran_with.get("spice")
+                                 or self.settings())
         st.x_unit = combo_value(self.combo_x)
+        st.engine = "spice" if {c.source for c in self.curves} == {"spice"} else "builtin"
         self.sbr.write_html(self.curves, path, settings=st, project=self.project)
         self.main._status(f"saved {path}")
         if self.check_open.isChecked():

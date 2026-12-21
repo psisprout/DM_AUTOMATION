@@ -616,13 +616,15 @@ def read_deck_results(deck: Deck, settings: TdrSettings, since: float = 0.0,
     return st.curves, st.files, st.done
 
 
-def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
-                     cache: Optional[dict] = None) -> DeckStatus:
-    folder = os.path.dirname(deck.path)
-    curves: Dict[str, TdrCurve] = {}
-    files, seen, sig = [], [], []
+def scan_folder(folder: str, since: float = 0.0, cache: Optional[dict] = None):
+    """Every simulator output in ``folder`` (written since ``since``), parsed.
+
+    Returns ``(scans, seen, signature, done, failed)``: ``scans`` the ``(path, Scan)``
+    of each file, ``seen`` its (name, bytes, tables, finished line), ``signature``
+    changes whenever a file changes; with ``cache`` (a dict kept between calls) a file
+    is parsed again only when its size or time changed."""
+    scans, seen, sig = [], [], []
     done = failed = False
-    shift = deck.shift if deck.shift >= 0 else edge_time(settings)
     cache = {} if cache is None else cache
     for path in candidate_outputs(folder, since):
         try:
@@ -643,6 +645,17 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
         seen.append((os.path.basename(path), stt.st_size, scan.tables, scan.done))
         done = done or scan.done
         failed = failed or scan.failed
+        scans.append((path, scan))
+    return scans, seen, tuple(sig), done, failed
+
+
+def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
+                     cache: Optional[dict] = None) -> DeckStatus:
+    curves: Dict[str, TdrCurve] = {}
+    files = []
+    shift = deck.shift if deck.shift >= 0 else edge_time(settings)
+    scans, seen, sig, done, failed = scan_folder(os.path.dirname(deck.path), since, cache)
+    for path, scan in scans:
         hit = False
         for probe, port in deck.probes.items():
             if probe in scan.cols and port not in curves:
@@ -659,7 +672,7 @@ def read_deck_status(deck: Deck, settings: TdrSettings, since: float = 0.0,
         len(c.time) and c.time[-1] >= t_end - 2 * step - 1e-15 for c in curves.values())
     order = list(deck.probes.values())
     return DeckStatus(sorted(curves.values(), key=lambda c: order.index(c.port)), files,
-                      done or complete, seen, tuple(sig), failed, complete)
+                      done or complete, seen, sig, failed, complete)
 
 
 def load_deck_dir(work_dir: str) -> List[str]:

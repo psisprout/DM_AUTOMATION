@@ -7,6 +7,8 @@
     python -m chanxt.cli project.json --eye-values values.csv --victims "DQ*, DM*" --rise-ui 0.2
     python -m chanxt.cli project.json --vtf-setup vtf_setup.json --html out.html
     python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE --sbr-html sbr.html
+    python -m chanxt.cli project.json --sbr "DQ3=010" --sbr-decks run/     (then run the decks)
+    python -m chanxt.cli project.json --sbr-read run/ --sbr-html sbr_spice.html
 """
 
 from __future__ import annotations
@@ -81,6 +83,12 @@ def main(argv=None) -> int:
     sb.add_argument("--sbr-csv", metavar="PATH", help="write the waveforms here (mV per port)")
     sb.add_argument("--sbr-table", metavar="PATH",
                     help="write peak / main cursor / h-1 h+1 h+2 / ISI per port here")
+    sb.add_argument("--sbr-decks", metavar="DIR",
+                    help="write the SPICE (PrimeSim) decks under DIR/<model>/sbr/ instead of "
+                         "running the built-in engine; run them with your simulator")
+    sb.add_argument("--sbr-read", metavar="DIR",
+                    help="the waveforms of the SPICE runs under DIR (decks written by "
+                         "--sbr-decks or the GUI) instead of the built-in engine")
     args = ap.parse_args(argv)
 
     try:
@@ -152,7 +160,8 @@ def main(argv=None) -> int:
                                             include_nyquist=not args.no_nyquist)
         export.write_csv(args.csv, header, rows)
         print(f"wrote {args.csv} ({len(rows)} rows)")
-    if args.sbr or args.sbr_html or args.sbr_csv or args.sbr_table:
+    if args.sbr or args.sbr_html or args.sbr_csv or args.sbr_table or args.sbr_decks \
+            or args.sbr_read:
         code = _sbr(args, project, analysis)
         if code:
             return code
@@ -180,11 +189,29 @@ def _sbr(args, project: Project, analysis) -> int:
                       file=sys.stderr)
                 return 2
             st.bits[net.strip()] = bit.strip()
-    try:
-        curves = sbr.run(analysis, st, log=print)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+    if args.sbr_decks:
+        st.engine, st.work_dir = "spice", args.sbr_decks
+        try:
+            decks = sbr.write_decks(analysis, st, log=print)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        cmd = st.command.split()[0] if st.command.split() else "your simulator"
+        print(f"wrote {len(decks)} deck(s); run each one in its folder ({cmd} ...), "
+              f"then read them with --sbr-read {args.sbr_decks}")
+        return 0
+    if args.sbr_read:
+        st.engine = "spice"
+        curves = sbr.loud(sbr.read_dir(args.sbr_read, st, log=print), st)
+        if not curves:
+            print(f"error: no SPICE waveforms under {args.sbr_read}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            curves = sbr.run(analysis, st, log=print)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     print(f"SBR: {len(curves)} waveform(s); {st.describe(project)}")
     for row in sbr.summary_rows(curves):
         if row[4] == "thru":

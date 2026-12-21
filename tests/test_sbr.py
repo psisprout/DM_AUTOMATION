@@ -39,6 +39,44 @@ def by_port(curves):
     return {(c.model, c.net, c.loc): c for c in curves}
 
 
+RN_PORTS = ["A_SoC", "A_DRAM", "B_SoC", "B_DRAM", "C_SoC", "C_DRAM", "VSS_X"]
+
+
+def resistive_net():
+    """Three nets of 8 ohm with 300 ohm coupling at both ends and a VSS port (shorted
+    by default): S-parameters that do not change with frequency, which the stand-in
+    simulator of tests/spice_lite.py can solve."""
+    ix = {n: i for i, n in enumerate(RN_PORTS)}
+    y = np.eye(7) / 5000.0
+
+    def r(a, b, ohm):
+        i, j = ix[a], ix[b]
+        y[i, i] += 1 / ohm
+        y[j, j] += 1 / ohm
+        y[i, j] -= 1 / ohm
+        y[j, i] -= 1 / ohm
+
+    for n in "ABC":
+        r(f"{n}_SoC", f"{n}_DRAM", 8.0)
+        r(f"{n}_DRAM", "VSS_X", 3000.0)
+    for a, b in (("A", "B"), ("B", "C")):
+        r(f"{a}_SoC", f"{b}_SoC", 300.0)
+        r(f"{a}_DRAM", f"{b}_DRAM", 300.0)
+    s = np.linalg.solve((np.eye(7) + 50.0 * y).T, (np.eye(7) - 50.0 * y).T).T
+    f = np.linspace(10e6, 40e9, 400)
+    return Network(freq=f, s=np.tile(s, (len(f), 1, 1)).astype(complex), z0=np.full(7, 50.0),
+                   port_names=list(RN_PORTS))
+
+
+def resistive_scenario():
+    """SoC drives, DRAM receives on 60 ohm || 0.5 pF; B has its own driver, R || C."""
+    sc = Scenario("W", ports={n: (DIR_IN if n.endswith("SoC") else DIR_OUT) for n in RN_PORTS[:6]})
+    sc.vtf_tx = TermRule(type="r", r=40.0)
+    sc.vtf_rx = TermRule(type="rc_parallel", r=60.0, c=0.5e-12)
+    sc.set_vtf_net("B", "tx", TermRule(type="rc_parallel", r=34.0, c=0.4e-12))
+    return sc
+
+
 class IdealLine(unittest.TestCase):
     """Ron = ODT = Z0: the receiver sees half the source's bit, ``td`` later."""
 
@@ -307,6 +345,178 @@ class Channel(unittest.TestCase):
         self.assertIn("101: DQ4", data["meta"])
 
 
+class Spice(unittest.TestCase):
+    """The PrimeSim deck: its netlist, run by a stand-in simulator, against the built-in engine."""
+
+    @classmethod
+    def setUpClass(cls):
+        from chanxt.touchstone import write_touchstone
+
+        cls.tmp = tempfile.TemporaryDirectory()
+        net = resistive_net()
+        snp = os.path.join(cls.tmp.name, "rn.s7p")
+        write_touchstone(net, snp)
+        p = cls.p = Project()
+        add_model(p, net, "rn").path = snp
+        p.scenarios = [resistive_scenario()]
+        p.default_gbps = 8.0
+        cls.a = Analysis(p, {"rn": net}).build()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def settings(self, sub, **kw):
+        kw.setdefault("bits", {"A": "010", "B": "101"})
+        kw.setdefault("work_dir", os.path.join(self.tmp.name, sub))
+        return sbr.SbrSettings(scenario="W", swing=0.5, rise_ui=0.25, engine="spice", **kw)
+
+    def simulate(self, st):
+        from tests import spice_lite
+
+        decks = sbr.write_decks(self.a, st, **QUIET)
+        for d in decks:
+            spice_lite.run_deck(d.path)
+        return decks
+
+    def test_bit_pwl(self):
+        pts = sbr.bit_pwl(1, 0.5, 100e-12, 20e-12, 300e-12)
+        np.testing.assert_allclose(pts, [(0, 0), (290e-12, 0), (310e-12, 0.5), (390e-12, 0.5),
+                                         (410e-12, 0)], atol=1e-18)
+        self.assertEqual([v for _, v in sbr.bit_pwl(-1, 0.5, 100e-12, 20e-12, 300e-12)],
+                         [0.5, 0.5, 0.0, 0.0, 0.5])
+        # an edge longer than the UI never reaches the full swing
+        pts = sbr.bit_pwl(1, 1.0, 100e-12, 200e-12, 300e-12)
+        self.assertAlmostEqual(max(v for _, v in pts), 0.5)
+        self.assertAlmostEqual(pts[1][0], 200e-12)
+        # as long as the UI: a triangle
+        self.assertEqual(len(sbr.bit_pwl(1, 1.0, 100e-12, 100e-12, 300e-12)), 4)
+
+    def test_deck(self):
+        st = self.settings("deck", window_ui=16)
+        decks = sbr.write_decks(self.a, st, **QUIET)
+        self.assertEqual(len(decks), 1)
+        d = decks[0]
+        self.assertEqual(d.path, os.path.join(st.work_dir, "rn", "sbr", "sbr.sp"))
+        text = d.text
+        self.assertIn("S1 n1 n2 n3 n4 n5 n6 0 mname=chan", text)  # VSS shorted
+        self.assertIn("rn.s7p'", text)
+        self.assertIn("V1 src1 0 PWL(0 0 ", text)
+        self.assertIn("Rd1 src1 n1 40", text)
+        # B's own driver: Ron from the source, C from the pad (the VTF's R || C)
+        self.assertIn("Rd2 src2 n3 34\nCd2 n3 0 4e-13", text)
+        self.assertIn("Rq5 n5 0 40", text)  # C is quiet: its Ron to ground
+        self.assertIn("Ro6 n6 0 60\nCo6 n6 0 5e-13", text)
+        self.assertEqual(len(d.probes), 6)
+        self.assertEqual(re.findall(r"^\.print tran (.*)$", text, re.M)[0].split(),
+                         [f"v(sbr{k})" for k in range(1, 7)])
+        self.assertAlmostEqual(d.stop - d.shift, 16 * 125e-12, delta=1e-15)
+        back = sbr.deck_from_file(d.path)
+        self.assertEqual(back.model, "rn")
+        self.assertEqual(back.probes, d.probes)
+        self.assertEqual(back.bits, "A=010 B=101")
+        for k in ("shift", "stop", "step", "pre"):
+            self.assertAlmostEqual(getattr(back, k), getattr(d, k), delta=1e-21, msg=k)
+        self.assertEqual(sbr.load_deck_dir(st.work_dir), [d.path])
+        # only the receivers
+        d = sbr.write_decks(self.a, self.settings("deck2", show_in=False), **QUIET)[0]
+        self.assertEqual({p.side for p in d.probes.values()}, {"OUT"})
+
+    def test_against_the_builtin_engine(self):
+        st = self.settings("run")
+        self.simulate(st)
+        notes = []
+        sp = by_port(sbr.read_dir(st.work_dir, st, log=notes.append))
+        self.assertTrue(notes and "6 of 6" in notes[0], notes)
+        bi = by_port(sbr.run(self.a, st, **QUIET))
+        self.assertEqual(set(sp), set(bi))
+        for k, c in sp.items():
+            b = bi[k]
+            self.assertEqual((c.role, c.side, c.sign, c.source, b.source),
+                             (b.role, b.side, b.sign, "spice", "builtin"))
+            # the operating point is the built-in's level before the bit
+            self.assertAlmostEqual(c.base, b.base, delta=1e-6, msg=str(k))
+            # the same time points (the built-in's step), the same waveform but for
+            # the built-in's band limit at the sharp corners of the bit
+            np.testing.assert_allclose(c.time, b.time[:len(c.time)], atol=1e-18)
+            np.testing.assert_allclose(c.volt, b.volt[:len(c.volt)], atol=0.012 * st.swing,
+                                       err_msg=str(k))
+        self.assertGreater(abs(sp[("rn", "C", "DRAM")].peak()[0]), 0.02)  # real crosstalk
+        h0s, h0b = sp[("rn", "B", "DRAM")].main_cursor()[0], bi[("rn", "B", "DRAM")].main_cursor()[0]
+        self.assertAlmostEqual(h0s, h0b, delta=0.003)
+        # with the RX filter (applied to the listing) the band limit is gone: a close match
+        st.rx_bw = 0.75
+        sp = by_port(sbr.read_dir(st.work_dir, st, **QUIET))
+        bi = by_port(sbr.run(self.a, st, **QUIET))
+        for k in (("rn", "A", "DRAM"), ("rn", "B", "DRAM"), ("rn", "C", "DRAM")):
+            n = len(sp[k].volt)
+            np.testing.assert_allclose(sp[k].volt, bi[k].volt[:n], atol=2e-4, err_msg=str(k))
+        # the driver pins are not filtered
+        np.testing.assert_allclose(sp[("rn", "A", "SoC")].volt,
+                                   by_port(sbr.read_dir(st.work_dir, self.settings("run"),
+                                                        **QUIET))[("rn", "A", "SoC")].volt)
+
+    def test_a_run_still_going_and_the_outputs(self):
+        st = self.settings("part", window_ui=12)
+        d = self.simulate(st)[0]
+        pt0 = os.path.splitext(d.path)[0] + ".pt0"
+        log = os.path.splitext(d.path)[0] + ".log"
+        with open(pt0) as fh:
+            rows = fh.read().splitlines()
+        with open(pt0, "w") as fh:
+            fh.write("\n".join(rows[:len(rows) // 2]) + "\n")
+        os.remove(log)
+        status = sbr.read_deck_status(d, st)
+        self.assertEqual(len(status.curves), 6)
+        self.assertFalse(status.done or status.complete or status.failed)
+        with open(pt0, "w") as fh:
+            fh.write("\n".join(rows) + "\n")
+        status = sbr.read_deck_status(d, st)
+        self.assertTrue(status.complete and status.done)
+        # both engines in the outputs
+        curves = status.curves + sbr.run(self.a, st, **QUIET)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "sbr.csv")
+            sbr.write_csv(curves, path)
+            with open(path, encoding="utf-8-sig") as fh:
+                rows = list(csv.reader(fh))
+            self.assertIn("rn|A@DRAM (thru)", rows[0])
+            self.assertIn("rn (SPICE)|A@DRAM (thru)", rows[0])
+            a, b = rows[0].index("rn|A@DRAM (thru)"), rows[0].index("rn (SPICE)|A@DRAM (thru)")
+            mid = len(rows) // 3
+            self.assertAlmostEqual(float(rows[mid][a]), float(rows[mid][b]), delta=6.0)
+            path = os.path.join(tmp, "t.csv")
+            sbr.write_summary_csv(curves, path)
+            with open(path, encoding="utf-8-sig") as fh:
+                table = list(csv.DictReader(fh))
+            self.assertEqual(sorted({r["engine"] for r in table}), ["builtin", "spice"])
+            path = os.path.join(tmp, "sbr.html")
+            sbr.write_html(curves, path, settings=st, project=self.p)
+            with open(path, encoding="utf-8") as fh:
+                page = fh.read()
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                    page, re.S).group(1).replace("<\\/", "</"))
+        self.assertEqual([m["alias"] for m in data["models"]], ["rn (SPICE)", "rn"])
+        self.assertIn("SPICE", data["meta"])
+
+    def test_settings_and_errors(self):
+        st = self.settings("x", cpu=8, step_ps=2.5, timeout_min=30.0, command="sim {deck}")
+        d = sbr.SbrSettings.from_dict(json.loads(json.dumps(st.to_dict())))
+        self.assertEqual((d.engine, d.cpu, d.step_ps, d.timeout_min, d.command, d.work_dir),
+                         ("spice", 8, 2.5, 30.0, "sim {deck}", st.work_dir))
+        self.assertEqual(sbr.SbrSettings.from_dict({"engine": "hspice", "cpu": "x"}).engine,
+                         "builtin")
+        dk = sbr.write_decks(self.a, self.settings("step", step_ps=2.5, window_ui=4), **QUIET)[0]
+        self.assertIn(".tran 2.5e-12 ", dk.text)
+        with self.assertRaises(ValueError):
+            sbr.write_decks(self.a, self.settings("", work_dir=""), **QUIET)
+        with self.assertRaises(ValueError):
+            sbr.write_decks(self.a, self.settings("y", show_in=False, show_out=False), **QUIET)
+        with self.assertRaises(ValueError):
+            sbr.write_decks(self.a, self.settings("z", bits={"Q": "010"}), **QUIET)
+        self.assertIsNone(sbr.deck_from_file(os.path.join(self.tmp.name, "none.sp")))
+
+
 class Cli(unittest.TestCase):
     def test_sbr_options(self):
         import contextlib
@@ -343,6 +553,43 @@ class Cli(unittest.TestCase):
                 self.assertEqual(cli.main([path, "--sbr", "DQ3=011"]), 2)
                 self.assertEqual(cli.main([path, "--sbr", "NOPE=010", "--sbr-scenario", "WRITE"]),
                                  2)
+
+    def test_spice_decks_and_read(self):
+        import contextlib
+        import io
+
+        from chanxt import cli
+        from chanxt.touchstone import write_touchstone
+        from tests import spice_lite
+
+        with tempfile.TemporaryDirectory() as tmp:
+            net = resistive_net()
+            snp = os.path.join(tmp, "rn.s7p")
+            write_touchstone(net, snp)
+            p = Project()
+            add_model(p, net, "rn").path = snp
+            p.scenarios = [resistive_scenario()]
+            p.default_gbps = 8.0
+            path = os.path.join(tmp, "proj.json")
+            p.save(path)
+            run = os.path.join(tmp, "run")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = cli.main([path, "--sbr", "A=010", "--sbr-decks", run])
+            self.assertEqual(code, 0, buf.getvalue())
+            self.assertIn("wrote 1 deck(s)", buf.getvalue())
+            deck = os.path.join(run, "rn", "sbr", "sbr.sp")
+            spice_lite.run_deck(deck)
+            html = os.path.join(tmp, "spice.html")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = cli.main([path, "--sbr-read", run, "--sbr-html", html])
+            self.assertEqual(code, 0, buf.getvalue())
+            self.assertIn("rn A@DRAM: h0", buf.getvalue())
+            self.assertIn("6 of 6 waveform(s) (A=010)", buf.getvalue())
+            self.assertTrue(os.path.getsize(html) > 1000)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main([path, "--sbr-read", os.path.join(tmp, "none")]), 2)
 
 
 if __name__ == "__main__":

@@ -34,18 +34,31 @@ transformed.  The time step is the fastest driven net's UI / ``os`` exactly.
 The main cursor of a ``thru`` waveform is its largest swing away from the level it
 starts from (up for 010, down for 101), ``h_k`` its value ``k`` UI later (the net's
 own UI), all measured from that level.
+
+SPICE engine (PrimeSim): one deck per model with the channel as an S element and the
+same terminations - each driven net's bit is a PWL source behind its Ron (the same
+trapezoid the built-in engine uses), the quiet nets' drivers are their Ron to ground,
+every OUT port its ODT, every other port its load - and a probe on every shown port.
+Its waveforms are put on the built-in engine's time grid (the .tran step is that grid's
+step unless chosen) and the RX filter, which the deck leaves out, is applied to them
+after the run; the level before the bit is the simulator's operating point.
 """
 
 from __future__ import annotations
 
 import csv
 import math
+import os
+import re
 from dataclasses import asdict, dataclass, field, fields
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from .analysis import Analysis
+from .project import TERM_LABELS, TermRule
+from .tdr import DEFAULT_COMMAND, DEFAULT_OPTIONS, ENGINE_LABELS, ENGINES, LAUNCHER_LOG, \
+    DeckStatus, _load_lines, _q, _wrap, scan_folder
 
 PATTERNS = ("010", "101")
 X_UNITS = ("ns", "ui")
@@ -116,6 +129,13 @@ class SbrSettings:
     window_ui: float = 0.0  # shown after the edge, UI of the fastest driven net; 0: auto
     x_unit: str = "ns"  # the HTML's time axis: "ns" or "ui" (fastest driven net)
     min_mv: float = 0.0  # quiet ports whose largest swing is under this are left out
+    engine: str = "builtin"  # "builtin" (FFT of the VTF) or "spice" (a PrimeSim deck per model)
+    work_dir: str = ""  # SPICE: decks under work_dir/<model>/sbr/
+    command: str = DEFAULT_COMMAND
+    cpu: int = 4
+    options: str = DEFAULT_OPTIONS
+    step_ps: float = 0.0  # SPICE .tran step; 0: the built-in engine's time step
+    timeout_min: float = 0.0  # SPICE: stop waiting after this long; 0: as long as it takes
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -135,6 +155,8 @@ class SbrSettings:
                     v = {str(k): str(b) for k, b in dict(v).items() if str(b) in PATTERNS}
                 elif isinstance(getattr(st, f.name), bool):
                     v = bool(v)
+                elif isinstance(getattr(st, f.name), int):
+                    v = int(v)
                 elif isinstance(getattr(st, f.name), float):
                     v = float(v)
                 else:
@@ -144,6 +166,8 @@ class SbrSettings:
             setattr(st, f.name, v)
         if st.x_unit not in X_UNITS:
             st.x_unit = "ns"
+        if st.engine not in ENGINES:
+            st.engine = "builtin"
         return st
 
     def rate_of(self, project, net: str) -> float:
@@ -164,10 +188,12 @@ class SbrSettings:
             rate = "each net's own rate"
         rx = (f"RX 4th-order Butterworth at {self.rx_bw:g} x rate (OUT ports)"
               if self.rx_bw > 0 else "RX filter off")
+        how = ("SPICE (PrimeSim deck per model; the RX filter applied to its waveforms)"
+               if self.engine == "spice" else "built-in (FFT of the VTF)")
         return (f"{self.scenario}: {pats} (others quiet); {rate}; edges 0-100 % "
                 f"{self.rise_ui:g} UI linear; source {self.swing:g} V behind each driver's Ron, "
                 f"receivers on ODT (VTF); {rx}; t = 0 at the 50 % point of the bit's "
-                "rising edge at the source")
+                f"first edge at the source; {how}")
 
 
 @dataclass
@@ -182,10 +208,16 @@ class SbrCurve:
     base: float  # the level before the bit (and long after it)
     ui: float  # s, the net's own UI
     sign: int = 0  # thru / driver: +1 for 010, -1 for 101
+    source: str = "builtin"  # the engine: "builtin" / "spice"
 
     @property
     def port(self) -> str:
         return f"{self.net}@{self.loc}"
+
+    @property
+    def tag(self) -> str:
+        """The model, and the engine when it is SPICE (how the outputs tell them apart)."""
+        return self.model if self.source == "builtin" else f"{self.model} (SPICE)"
 
     @property
     def label(self) -> str:
@@ -268,9 +300,15 @@ def _grid(freq: np.ndarray, ui_min: float, os: int) -> Tuple[int, float, int]:
     return n, df, n_data
 
 
-def run(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str]] = None,
-        log=print) -> List[SbrCurve]:
-    """The waveforms of every shown port of every model."""
+def _oversample(fmax: float, ui_min: float) -> int:
+    """Samples per UI of the fastest driven net: at least :data:`OS_MIN`, enough for the
+    file's band, even."""
+    n = max(OS_MIN, int(math.ceil(2.0 * fmax * ui_min)))
+    return n + n % 2
+
+
+def _setup(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str]]):
+    """``(scen, bits, ui_of, aliases)`` of a run, or ValueError."""
     proj = analysis.project
     scen = proj.scenario(settings.scenario)
     if scen is None:
@@ -282,14 +320,22 @@ def run(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str
     if min(rates.values()) <= 0:
         raise ValueError("every driven net needs a rate above 0")
     ui_of = {n: 1e-9 / r for n, r in rates.items()}
-    ui_min, ui_max = min(ui_of.values()), max(ui_of.values())
     aliases = [a for a in (models or settings.models or list(analysis.models))
                if a in analysis.models]
     if not aliases:
         raise ValueError("none of the models is analysed")
+    return scen, bits, ui_of, aliases
+
+
+def run(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str]] = None,
+        log=print, thru_only: bool = False) -> List[SbrCurve]:
+    """The waveforms of every shown port of every model (with ``thru_only``, only the
+    driven nets' own receivers)."""
+    proj = analysis.project
+    scen, bits, ui_of, aliases = _setup(analysis, settings, models)
+    ui_min, ui_max = min(ui_of.values()), max(ui_of.values())
     fmax = max(float(analysis.models[a].freq[-1]) for a in aliases)
-    os = max(OS_MIN, int(math.ceil(2.0 * fmax * ui_min)))
-    os += os % 2
+    os = _oversample(fmax, ui_min)
     dt = ui_min / os
     n_pre = int(round(PRE_UI * os))
     out: List[SbrCurve] = []
@@ -307,7 +353,7 @@ def run(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str
         v, ports = analysis.vtf_voltages(alias, scen.name, nets)
         out.extend(_model_curves(analysis, alias, md, scen.name, settings, proj, nets,
                                  {n: bits[n] for n in nets}, ui_of, ui_max, v, ports, os, dt,
-                                 n_pre, log))
+                                 n_pre, log, thru_only))
     if not ran:
         raise ValueError(f"none of {', '.join(bits)} has an IN port in {scen.name} "
                          f"({', '.join(aliases)})")
@@ -315,7 +361,7 @@ def run(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str
 
 
 def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui_of, ui_max, v,
-                  ports, os, dt, n_pre, log) -> List[SbrCurve]:
+                  ports, os, dt, n_pre, log, thru_only=False) -> List[SbrCurve]:
     freq = np.asarray(md.freq, dtype=float)
     ui_min = min(ui_of[n] for n in nets)
     n, df, n_data = _grid(freq, ui_min, os)
@@ -341,6 +387,8 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
     rows = [k for k, p in enumerate(ports) if p in sides
             and (settings.show_out if sides[p][0] == "OUT" else settings.show_in)]
     thru = [k for k, p in enumerate(ports) if p in sides and sides[p][1] == "thru"]
+    if thru_only:
+        rows = thru
 
     def wave(ks: List[int], n_keep: Optional[int]) -> np.ndarray:
         """(len, len(ks)) waveforms from -PRE_UI on: ``n_keep`` samples after t = 0
@@ -398,12 +446,376 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
 
 
 # ----------------------------------------------------------------------
+# SPICE
+# ----------------------------------------------------------------------
+
+DECK_NAME = "sbr.sp"
+
+
+@dataclass
+class SbrProbe:
+    """What one probe of a deck reads."""
+
+    net: str
+    loc: str
+    side: str
+    role: str
+    sign: int
+    ui: float  # s, the net's own UI
+
+
+@dataclass
+class SbrDeck:
+    path: str
+    model: str
+    probes: Dict[str, SbrProbe]  # probe name (lower case) -> the port it reads
+    shift: float  # simulator time of t = 0 (the first edge's 50 % point at the source)
+    stop: float  # .tran stop
+    step: float  # .tran step: the waveforms' time step
+    pre: float  # shown before t = 0
+    bits: str = ""  # what it drives: "NET=010 NET=101"
+    text: str = ""
+
+
+def bit_pwl(sign: int, swing: float, ui: float, tr: float, t0: float) -> List[Tuple[float, float]]:
+    """The source of one bit as PWL corners: 50 % points at ``t0`` and ``t0 + ui``,
+    linear edges ``tr`` long (0-100 %) - a UI-long pulse smoothed by a ``tr``-long box,
+    the built-in engine's ``UI sinc(f UI) sinc(f t_r)`` (an edge longer than the UI
+    never reaches the full swing).  101 (``sign`` < 0) is ``swing`` minus that."""
+    mid = t0 + ui / 2
+    w1, w2 = (ui + tr) / 2, abs(ui - tr) / 2
+    peak = swing * (min(ui, tr) / tr if tr > 0 else 1.0)
+    out: List[Tuple[float, float]] = []
+    for t, v in ((0.0, 0.0), (mid - w1, 0.0), (mid - w2, peak), (mid + w2, peak), (mid + w1, 0.0)):
+        if out and t <= out[-1][0]:  # corners that meet (an edge as long as the UI)
+            continue
+        out.append((t, v if sign > 0 else swing - v))
+    return out
+
+
+def _pwl(points: Sequence[Tuple[float, float]]) -> str:
+    return "PWL(" + " ".join(f"{t:.9g} {v:.9g}" for t, v in points) + ")"
+
+
+def _driver_lines(k: int, node: str, rule: TermRule, z0: float, pwl: str) -> List[str]:
+    """A driven net's driver: the bit's source behind its Ron, as the VTF has it (an
+    R || C driver is Ron from the source and C from the pad to ground)."""
+    t = rule.type
+    src = f"src{k}"
+    vsrc = f"V{k} {src} 0 {pwl}"
+    if t == "short" or (t == "r" and rule.r <= 0):
+        return [f"V{k} {node} 0 {pwl}"]
+    if t in ("z0", "r"):
+        return [vsrc, f"Rd{k} {src} {node} {(z0 if t == 'z0' else rule.r):g}"]
+    if t == "rc_parallel":
+        return [vsrc, f"Rd{k} {src} {node} {rule.r:g}", f"Cd{k} {node} 0 {rule.c:g}"]
+    if t == "rc_series":
+        return [vsrc, f"Rd{k} {src} {src}_m {rule.r:g}", f"Cd{k} {src}_m {node} {rule.c:g}"]
+    if t == "l":
+        return [vsrc, f"Ld{k} {src} {node} {rule.l:g}"]
+    # "c" / "open": the VTF's source drives nothing through these either
+    return ([f"* the driver is {TERM_LABELS.get(t, t)}: its source drives nothing (as in the VTF)"]
+            + _load_lines(f"d{k}", node, rule, z0))
+
+
+def _end_load(name: str, node: str, rule: TermRule, z0: float) -> List[str]:
+    if rule.type == "short" or (rule.type == "r" and rule.r <= 0):
+        return []  # the port's node is 0 in the S element
+    return _load_lines(name, node, rule, z0)
+
+
+def _shorted(rule: TermRule) -> bool:
+    return rule.type == "short" or (rule.type == "r" and rule.r <= 0)
+
+
+def time_step(settings: SbrSettings, ui_min: float, fmax: float) -> float:
+    """The .tran step: as chosen, else the built-in engine's time step."""
+    if settings.step_ps > 0:
+        return settings.step_ps * 1e-12
+    return ui_min / _oversample(fmax, ui_min)
+
+
+def write_deck(analysis: Analysis, alias: str, settings: SbrSettings, snp_path: str,
+               deck_path: str, window: float, step: float, ui_min: float) -> SbrDeck:
+    """One deck for ``alias``: every driven net's bit at once, a probe on every shown
+    IN / OUT port.  ``window``: how long after t = 0 to run."""
+    proj = analysis.project
+    scen = proj.scenario(settings.scenario)
+    md = analysis.models[alias]
+    net = md.network
+    roles = md.roles.get(scen.name) or {}
+    bits = {n: b for n, b in settings.bits.items() if b in PATTERNS and n in roles}
+    if not bits:
+        raise ValueError(f"{alias}: none of the nets is driven in {scen.name}")
+    terms = md.scen_terms[scen.name]
+    sides = _roles_of(analysis, md, scen.name, bits)
+    idx_of = {(p.net, p.loc): p.index for p in md.ports if p.net}
+    ui_of = {n: 1e-9 / settings.rate_of(proj, n) for n in bits}
+    edge = {n: max(settings.rise_ui * ui_of[n], step) for n in bits}
+    pre = int(round(PRE_UI * ui_min / step)) * step
+    shift = pre + max(edge.values()) / 2
+    stop = shift + window
+    z0 = [float(x) for x in net.z0]
+
+    # what each port is: a driven net's driver, a quiet driver, a receiver, or else
+    drv: Dict[int, str] = {}
+    quiet: Dict[int, str] = {}
+    recv: Dict[int, str] = {}
+    for n, (inp, _, outs) in roles.items():
+        (drv if n in bits else quiet)[idx_of[(n, inp)]] = n
+        for o, _ in outs:
+            recv[idx_of[(n, o)]] = n
+    nodes = []
+    for p in md.ports:
+        i = p.index
+        if i in drv:
+            nodes.append(f"n{i + 1}")
+        elif i in quiet:
+            nodes.append("0" if _shorted(scen.vtf_tx_of(quiet[i])) else f"n{i + 1}")
+        elif i in recv:
+            nodes.append("0" if _shorted(scen.vtf_rx_of(recv[i])) else f"n{i + 1}")
+        elif terms[i].type != "signal" and _shorted(terms[i]):
+            nodes.append("0")
+        else:
+            nodes.append(f"n{i + 1}")
+    probes: Dict[str, SbrProbe] = {}
+    for (n, loc), (side, role) in sides.items():
+        if not (settings.show_out if side == "OUT" else settings.show_in):
+            continue
+        probes[f"sbr{len(probes) + 1}"] = SbrProbe(
+            n, loc, side, role, (1 if bits[n] == "010" else -1) if n in bits else 0,
+            1e-9 / settings.rate_of(proj, n))
+    if not probes:
+        raise ValueError("nothing to show: tick Receivers (OUT) or Drivers (IN)")
+
+    bit_text = " ".join(f"{n}={b}" for n, b in bits.items())
+    lines = [
+        f"* chanxt SBR: {alias}, scenario {scen.name}, {len(bits)} driven net(s), "
+        f"{len(probes)} probe(s)",
+        f"* bits: {bit_text} (every other net quiet)",
+        f"* source {settings.swing:g} V behind each driven net's Ron (the scenario's VTF setup), "
+        f"edges 0-100 % {settings.rise_ui:g} UI linear (at least one .tran step)",
+        "* quiet nets: their driver's Ron to ground; receivers (OUT): their ODT; "
+        "other ports: their load (tab 3 / the scenario's idle load) or Z0",
+        "* no RX filter here: chanxt applies it to the waveforms it reads",
+    ]
+    lines += [x for x in settings.options.splitlines() if x.strip()]
+    lines.append(f".model chan S tstonefile={_q(os.path.abspath(snp_path))}")
+    lines.append("")
+    lines += _wrap("S1", nodes, "mname=chan")
+    lines += ["", "* driven nets: the bit behind the driver's Ron"]
+    for k, (n, b) in enumerate(bits.items(), 1):
+        i = idx_of[(n, roles[n][0])]
+        tx = scen.vtf_tx_of(n)
+        sign = 1 if b == "010" else -1
+        pts = bit_pwl(sign, settings.swing, ui_of[n], edge[n], shift)
+        lines.append(f"* {n} (IN at {roles[n][0]}, port {i + 1}): {b} at "
+                     f"{settings.rate_of(proj, n):g} Gb/s, driver {tx.describe()}")
+        lines += _driver_lines(k, nodes[i], tx, z0[i], _pwl(pts))
+    if quiet:
+        lines += ["", "* quiet nets: the driver's Ron to ground"]
+        for i, n in sorted(quiet.items()):
+            lines += _end_load(f"q{i + 1}", nodes[i], scen.vtf_tx_of(n), z0[i])
+    if recv:
+        lines += ["", "* receivers (OUT): ODT"]
+        for i, n in sorted(recv.items()):
+            lines += _end_load(f"o{i + 1}", nodes[i], scen.vtf_rx_of(n), z0[i])
+    other = [p.index for p in md.ports if p.index not in drv and p.index not in quiet
+             and p.index not in recv]
+    loads = []
+    for i in other:
+        rule = TermRule(type="z0") if terms[i].type == "signal" else terms[i]
+        loads += _end_load(f"t{i + 1}", nodes[i], rule, z0[i])
+    if loads:
+        lines += ["", "* other ports: their load"] + loads
+    lines += ["", "* probes: net | loc | side | role | bit sign | the net's UI (s)"]
+    for name, pr in probes.items():
+        i = idx_of[(pr.net, pr.loc)]
+        lines.append(f"* probe {name}: {pr.net} | {pr.loc} | {pr.side} | {pr.role} | "
+                     f"{pr.sign} | {pr.ui:.9g}")
+        lines.append(f"E{name} {name} 0 {nodes[i]} 0 1")
+    lines.append("")
+    lines.append(f".tran {step:.9g} {stop:.9g}")
+    lines += _wrap(".print tran", [f"v({name})" for name in probes], "")
+    lines[-1] = lines[-1].rstrip()
+    lines.append(f"* time shift: t = 0 (the first edge's 50 % point at the source) is at "
+                 f"{shift:.9g} s; shown from {pre:.9g} s before")
+    lines.append(".end")
+    text = "\n".join(lines) + "\n"
+    os.makedirs(os.path.dirname(os.path.abspath(deck_path)), exist_ok=True)
+    with open(deck_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return SbrDeck(deck_path, alias, probes, shift, stop, step, pre, bit_text, text)
+
+
+def write_decks(analysis: Analysis, settings: SbrSettings, models: Optional[Sequence[str]] = None,
+                log=print) -> List[SbrDeck]:
+    """One deck per model under ``work_dir/<model>/sbr/``; a model with no .sNp on disk
+    (a connected one) is written as one first.  The run is as long as the built-in
+    engine's window (``window_ui``, or until the driven nets' receivers settle)."""
+    from .touchstone import write_touchstone
+
+    if not settings.work_dir:
+        raise ValueError("choose a working directory for the SPICE run")
+    proj = analysis.project
+    scen, bits, ui_of, aliases = _setup(analysis, settings, models)
+    ui_min, ui_max = min(ui_of.values()), max(ui_of.values())
+    fmax = max(float(analysis.models[a].freq[-1]) for a in aliases)
+    step = time_step(settings, ui_min, fmax)
+    decks = []
+    for alias in aliases:
+        md = analysis.models[alias]
+        roles = md.roles.get(scen.name) or {}
+        nets = [n for n in bits if n in roles]
+        if not nets:
+            log(f"{alias}: none of {', '.join(bits)} is driven in {scen.name} - no deck")
+            continue
+        if settings.window_ui > 0:
+            window = settings.window_ui * ui_min
+        else:
+            thru = run(analysis, settings, [alias], log=lambda *_: None, thru_only=True)
+            window = float(thru[0].time[-1]) if thru else 16 * ui_max
+        spec = next((m for m in proj.models if m.alias == alias), None)
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", alias)
+        folder = os.path.join(settings.work_dir, safe)
+        os.makedirs(folder, exist_ok=True)
+        snp = spec.path if (spec is not None and spec.path and os.path.exists(spec.path)) else ""
+        if not snp:
+            snp = os.path.join(folder, f"{safe}.s{md.network.nports}p")
+            write_touchstone(md.network, snp)
+            log(f"{alias}: written as {snp} for the S element")
+        deck = write_deck(analysis, alias, settings, snp, os.path.join(folder, "sbr", DECK_NAME),
+                          window, step, ui_min)
+        decks.append(deck)
+        log(f"{alias}: deck {deck.path} ({len(deck.probes)} probe(s), "
+            f"{window * 1e9:.3g} ns after the edge, step {step * 1e12:.4g} ps)")
+    if not decks:
+        raise ValueError(f"none of {', '.join(bits)} has an IN port in {scen.name}")
+    return decks
+
+
+def rx_filtered(volt: np.ndarray, base: float, dt: float, fr: float) -> np.ndarray:
+    """``volt`` through the receiver filter (4th-order Butterworth at ``fr``): the swing
+    from ``base``, zero-padded, filtered in frequency."""
+    y = np.asarray(volt, dtype=float) - base
+    n = len(y)
+    m = 2 * n
+    f = np.fft.rfftfreq(m, dt)
+    out = np.fft.irfft(np.fft.rfft(y, m) * butterworth4(f, fr), m)[:n]
+    return out + base
+
+
+def spice_curve(deck: SbrDeck, probe: str, t_sim: np.ndarray, v: np.ndarray,
+                settings: SbrSettings) -> Optional[SbrCurve]:
+    """A probe's listing as a waveform on the deck's time grid (t = 0 at the first
+    edge's 50 % point), with the RX filter at OUT ports."""
+    pr = deck.probes[probe]
+    t = np.asarray(t_sim, dtype=float) - deck.shift
+    v = np.asarray(v, dtype=float)
+    if len(t) < 2:
+        return None
+    n_pre = int(round(deck.pre / deck.step))
+    n_end = int(math.floor(min(t[-1], deck.stop - deck.shift) / deck.step + 1e-6))
+    if n_end <= 0:
+        return None
+    tu = np.arange(-n_pre, n_end + 1) * deck.step
+    vu = np.interp(tu, t, v)
+    base = float(v[0])  # the operating point, before any edge
+    if settings.rx_bw > 0 and pr.side == "OUT":
+        vu = rx_filtered(vu, base, deck.step, settings.rx_bw / pr.ui)
+    return SbrCurve(model=deck.model, net=pr.net, loc=pr.loc, side=pr.side, role=pr.role,
+                    time=tu, volt=vu, base=base, ui=pr.ui, sign=pr.sign, source="spice")
+
+
+def read_deck_status(deck: SbrDeck, settings: SbrSettings, since: float = 0.0,
+                     cache: Optional[dict] = None) -> DeckStatus:
+    """What the simulator left next to ``deck`` so far (as :func:`tdr.read_deck_status`);
+    every probe's waveform, quiet ones included (:func:`loud` drops those)."""
+    raw: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    files = []
+    scans, seen, sig, done, failed = scan_folder(os.path.dirname(deck.path), since, cache)
+    for path, scan in scans:
+        hit = False
+        for probe in deck.probes:
+            if probe in scan.cols and probe not in raw:
+                raw[probe] = scan.cols[probe]
+                hit = True
+        if hit:
+            files.append(path)
+    complete = len(raw) == len(deck.probes) and all(
+        len(t) and t[-1] >= deck.stop - 2 * deck.step - 1e-15 for t, _ in raw.values())
+    curves = [spice_curve(deck, p, *raw[p], settings) for p in deck.probes if p in raw]
+    return DeckStatus([c for c in curves if c is not None], files, done or complete, seen, sig,
+                      failed, complete)
+
+
+def loud(curves: Sequence[SbrCurve], settings: SbrSettings) -> List[SbrCurve]:
+    """Without the quiet ports whose swing stays under ``min_mv`` (driven nets stay)."""
+    min_v = settings.min_mv * 1e-3
+    if min_v <= 0:
+        return list(curves)
+    return [c for c in curves if c.sign or float(np.max(np.abs(c.volt - c.base))) >= min_v]
+
+
+def load_deck_dir(work_dir: str) -> List[str]:
+    """Every sbr.sp under ``work_dir`` (to read the results of an earlier run)."""
+    out = []
+    for root, _dirs, names in os.walk(work_dir):
+        if DECK_NAME in names:
+            out.append(os.path.join(root, DECK_NAME))
+    return sorted(out)
+
+
+def deck_from_file(path: str) -> Optional[SbrDeck]:
+    """Rebuild an :class:`SbrDeck` from the comments of a written deck."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    m = re.search(r"^\* chanxt SBR: (.*), scenario .*, \d+ driven net", text, re.M)
+    sh = re.search(r"^\* time shift: .* is at (\S+) s; shown from (\S+) s before", text, re.M)
+    tr = re.search(r"^\.tran\s+(\S+)\s+(\S+)", text, re.M | re.I)
+    if not (m and sh and tr):
+        return None
+    probes = {}
+    for name, rest in re.findall(r"^\* probe (\w+): (.*)$", text, re.M):
+        f = rest.split(" | ")
+        if len(f) != 6:
+            continue
+        try:
+            probes[name.lower()] = SbrProbe(f[0], f[1], f[2], f[3], int(f[4]), float(f[5]))
+        except ValueError:
+            continue
+    b = re.search(r"^\* bits: (.*) \(every other net quiet\)$", text, re.M)
+    try:
+        return SbrDeck(path, m.group(1), probes, float(sh.group(1)), float(tr.group(2)),
+                       float(tr.group(1)), float(sh.group(2)), b.group(1) if b else "", text)
+    except ValueError:
+        return None
+
+
+def read_dir(work_dir: str, settings: SbrSettings, log=print) -> List[SbrCurve]:
+    """The waveforms of every deck under ``work_dir`` (an earlier run's)."""
+    out: List[SbrCurve] = []
+    for path in load_deck_dir(work_dir):
+        deck = deck_from_file(path)
+        if deck is None:
+            continue
+        st = read_deck_status(deck, settings)
+        out.extend(st.curves)
+        log(f"{path}: {len(st.curves)} of {len(deck.probes)} waveform(s) ({deck.bits})"
+            + ("" if st.done else " - no finish line yet"))
+    return out
+
+
+# ----------------------------------------------------------------------
 # output
 # ----------------------------------------------------------------------
 
 SUMMARY_HEAD = ["model", "net", "loc", "side", "role", "base_mV", "peak_mV", "t_peak_ps",
                 "max_mV", "min_mV", "h0_mV", "t0_ps"] + [
-    f"h{k:+d}_mV" for k in CURSORS] + ["isi_mV"]
+    f"h{k:+d}_mV" for k in CURSORS] + ["isi_mV", "engine"]
 
 
 def summary_rows(curves: Sequence[SbrCurve]) -> List[list]:
@@ -418,7 +830,8 @@ def summary_rows(curves: Sequence[SbrCurve]) -> List[list]:
         cur = c.cursors() if thru else {k: nan for k in CURSORS}
         rows.append([c.model, c.net, c.loc, c.side, c.role, c.base * 1e3, pk * 1e3, tpk * 1e12,
                      float(c.volt.max()) * 1e3, float(c.volt.min()) * 1e3, h0 * 1e3, t0 * 1e12]
-                    + [cur[k] * 1e3 for k in CURSORS] + [c.isi() * 1e3 if thru else nan])
+                    + [cur[k] * 1e3 for k in CURSORS] + [c.isi() * 1e3 if thru else nan,
+                                                         c.source])
     return rows
 
 
@@ -436,19 +849,34 @@ def write_summary_csv(curves: Sequence[SbrCurve], path: str) -> None:
             w.writerow([_cell(v) for v in row])
 
 
+def _common_time(curves: Sequence[SbrCurve]) -> np.ndarray:
+    """One time axis for every waveform: the finest step, from the earliest start to
+    the latest end (the waveforms' own points when they share a step)."""
+    dt = min(float(c.time[1] - c.time[0]) for c in curves if len(c.time) > 1)
+    a = min(int(round(float(c.time[0]) / dt)) for c in curves)
+    b = max(int(round(float(c.time[-1]) / dt)) for c in curves)
+    return np.arange(a, b + 1) * dt
+
+
 def write_csv(curves: Sequence[SbrCurve], path: str) -> None:
-    """Wide: ``time_ps`` and one column of mV per waveform (a shorter one ends blank)."""
-    models = {c.model for c in curves}
-    longest = max(curves, key=lambda c: len(c.time)) if curves else None
+    """Wide: ``time_ps`` and one column of mV per waveform, on one time axis (blank
+    where a waveform has no value)."""
+    tags = {c.tag for c in curves}
+    curves = [c for c in curves if len(c.time) > 1]
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
-        w.writerow(["time_ps"] + [(f"{c.model}|" if len(models) > 1 else "") + c.label
+        w.writerow(["time_ps"] + [(f"{c.tag}|" if len(tags) > 1 else "") + c.label
                                   for c in curves])
-        if longest is None:
+        if not curves:
             return
-        for i, t in enumerate(longest.time):
-            w.writerow([f"{t * 1e12:.4f}"] + [f"{c.volt[i] * 1e3:.6g}" if i < len(c.volt) else ""
-                                              for c in curves])
+        t = _common_time(curves)
+        cols = []
+        for c in curves:
+            y = np.interp(t, c.time, c.volt) * 1e3
+            inside = (t >= c.time[0] - 1e-18) & (t <= c.time[-1] + 1e-18)
+            cols.append([f"{v:.6g}" if ok else "" for v, ok in zip(y, inside)])
+        for i, ti in enumerate(t):
+            w.writerow([f"{ti * 1e12:.4f}"] + [col[i] for col in cols])
 
 
 def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSettings] = None,
@@ -472,10 +900,10 @@ def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSett
     xs: List[np.ndarray] = []
     x_at: Dict[Tuple[int, int], int] = {}
     series = []
-    one_model = len({c.model for c in curves}) == 1
+    one_model = len({c.tag for c in curves}) == 1
     for c in curves:
-        if c.model not in models:
-            models.append(c.model)
+        if c.tag not in models:
+            models.append(c.tag)
         if c.port not in kidx:
             kidx[c.port] = len(keys)
             grp, chan = groups.get(c.net, ("", ""))
@@ -483,16 +911,16 @@ def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSett
             keys.append({"id": c.port, "l": c.label, "s": f"{c.net} {c.loc} {c.side} {c.role}",
                          "g": [c.role, c.loc, grp, chan], "n": mark})
         step = max(1, int(math.ceil(len(c.time) / max_points)))
-        xk = (len(c.time), step)
+        xk = (len(c.time), step, float(c.time[0]), float(c.time[-1]))
         if xk not in x_at:
             x_at[xk] = len(xs)
             xs.append(c.time[::step] * scale)
-        series.append((kidx[c.port], models.index(c.model), x_at[xk], c.volt[::step] * 1e3))
+        series.append((kidx[c.port], models.index(c.tag), x_at[xk], c.volt[::step] * 1e3))
     top = max(float(np.max(np.abs(s[3]))) for s in series) or 1.0
     yq = min(10000.0, 32000.0 / top)
 
     def ids(sel) -> List[str]:
-        return [series_id(c.model, c.port) for c in curves if sel(c)]
+        return [series_id(c.tag, c.port) for c in curves if sel(c)]
 
     def largest(side: str) -> List[str]:
         best: Dict[str, float] = {}

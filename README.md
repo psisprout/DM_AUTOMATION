@@ -460,10 +460,15 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 
 * **구동 net 고르기**: 표에서 net을 고르고(검색, Ctrl/Shift) **010** / **101** / **Quiet**를 누릅니다. 행을 더블클릭하면 quiet → 010 → 101 순으로 바뀝니다.
   여러 net을 같이 구동할 수 있고, net마다 패턴을 다르게 줄 수 있습니다(예: victim 010 + 양옆 101). 나머지 net은 모두 **quiet**입니다(driver가 Ron 뒤에서 레벨 유지).
-* **종단은 VTF와 같습니다**: 시나리오의 IN 포트는 소스 + Ron, OUT 포트는 ODT(3번 탭 VTF 설정, net별 설정 포함), 나머지 포트는 자기 부하입니다.
-  시나리오의 VTF 체크와 상관없이 이 종단을 씁니다. 소스는 0 V ↔ *Source swing*(기본 1 V, Ron 뒤 개방 전압)입니다.
+* **종단은 VTF와 같습니다**: 시나리오의 IN 포트는 소스 + Ron, OUT 포트는 ODT(3번 탭 VTF 설정), 나머지 포트는 자기 부하입니다.
+  * 3번 탭에서 net별 driver / receiver를 따로 준 net은 그 값을, 나머지 net은 기본 driver / receiver를 씁니다(쪽마다 따로: driver만 준 net의 receiver는 기본값).
+    탭의 안내 문구가 "Driver …, receiver … for every net but the N with their own driver / receiver"로 보여 줍니다.
+  * 같은 net에서 IN도 OUT도 아닌 포트(multi-drop idle drop)는 시나리오의 idle 부하, 시나리오에 IN이 없는 net의 포트는 Z0입니다.
+  * 시나리오의 VTF 체크와 상관없이 이 종단을 씁니다. 소스는 0 V ↔ *Source swing*(기본 1 V, Ron 뒤 개방 전압)입니다.
 * **비트**: UI = 1 / rate(기본은 net마다 프로젝트 속도, 예: CA는 1/4). 에지는 **0–100 % 선형 램프**(기본 0.2 UI, 자기 UI 기준).
-  비트 스펙트럼은 `UI·sinc(f·UI)·sinc(f·t_r)·e^(−jπf·UI)`이고, 소스에서 상승 에지 50 % 지점이 **t = 0**, 하강 50 %가 t = UI입니다.
+  비트 스펙트럼은 `UI·sinc(f·UI)·sinc(f·t_r)·e^(−jπf·UI)`이고, 소스에서 첫 에지의 50 % 지점이 **t = 0**, 두 번째 에지의 50 %가 t = UI입니다.
+  예: 7 Gb/s → UI = 142.86 ps. 에지 0.2 UI(28.57 ps)면 소스 파형은 −14.29 ps에서 올라가기 시작해 +14.29 ps에 top,
+  128.57 ps부터 내려가 157.14 ps에 끝납니다(50 % 폭 = 1 UI, top 폭 = UI − t_r, 바닥 폭 = UI + t_r).
 * **RX filter**(기본 off): 받는 net의 rate × 값에서 4차 Butterworth(`|H|² = 1/(1+(f/f_r)^8)`, eye correlation 가중과 같은 형태). **OUT 포트에만** 적용합니다.
 * **계산**: 선형 회로라 중첩으로 구합니다. 포트 k에서
   `v_k(t) = Σ_d V·p_kd(t)` (010 driver) `+ Σ_d V·[H_kd(0) − p_kd(t)]` (101 driver).
@@ -482,8 +487,25 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 * *Save HTML...*: 1~5번 탭과 같은 플롯 빌더 페이지(mV vs ns, 또는 *HTML time axis*에서 UI)입니다. 처음 창은
   thru / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고, 나머지는 목록(Role, Side, Net group 필터)에서 바로 추가합니다.
   모델이 하나면 main cursor 시각에 점선이 그려지고, 커서로 아무 시각의 값을 읽을 수 있습니다.
-* *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이면 `모델|핀 (역할)`). *Save table CSV...*: 결과 표 그대로입니다.
-* 설정과 구동 net은 프로젝트에 저장됩니다.
+* *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이거나 두 엔진이 섞이면 `모델|핀 (역할)`, SPICE는 `모델 (SPICE)|…`).
+  시간축은 하나로 맞춥니다(가장 촘촘한 간격, 값이 없는 곳은 빈칸). *Save table CSV...*: 결과 표 그대로(마지막 열 `engine`)입니다.
+* **Engine**: *Built-in (FFT, no simulator)* 또는 *SPICE (PrimeSim)*.
+  * SPICE는 모델마다 덱 하나(`<work dir>/<model>/sbr/sbr.sp`)에 **구동 net을 모두 한 번에** 넣습니다(SBR은 중첩이 목적이라 TDR처럼 채널을 복사하지 않음).
+    * 채널은 S element(`.model chan S tstonefile=…`, 연결 모델처럼 파일이 없으면 .sNp로 먼저 씀). Short 부하 포트는 노드 0입니다.
+    * 구동 net: 비트 PWL 소스 + 그 net의 Ron. R‖C driver는 VTF와 같이 소스–R–패드, 패드–C–GND입니다(R+C 직렬, L도 그대로; C만 / open driver는 VTF처럼 구동 없음).
+    * PWL은 내장 엔진과 같은 사다리꼴입니다(50 % 지점 t = 0, UI; 에지 0–100 % t_r, 최소 `.tran` 한 스텝. 에지가 UI보다 길면 full swing에 못 감). 101은 swing에서 빼서 만듭니다.
+    * quiet net의 driver는 Ron을 GND로, OUT은 ODT, 나머지 포트는 자기 부하(idle 부하, Z0)입니다.
+    * 보이는 핀(*Ports*)마다 `E` probe(`v(sbr1)`…)를 걸고 `.print tran`으로 받습니다. 덱 주석에 net / 위치 / 역할 / UI / 시간 이동이 있어 나중에 덱만으로 다시 읽습니다.
+  * `.tran` 간격은 기본 **내장 엔진과 같은 간격**(가장 빠른 UI / 32 이상)이라 두 엔진 파형이 같은 시각에 놓입니다. 길이는 *After the edge*, auto면 내장 엔진의 auto 창과 같습니다.
+  * 실행·대기는 6번 탭 TDR과 같습니다: *Command*(기본 `primesim_sub -spice -cpu {cpu} -i {deck}`), 출력 파일을 백그라운드에서 읽고
+    끝 문구 또는 모든 probe가 `.tran` 끝까지 와야 완료, 실패 문구, 10분 무변화 안내, *Wait for result*, *Stop waiting*, *Write decks only*, *Read results in work dir*.
+  * 읽은 파형은 `.tran` 간격의 균일 격자로 옮기고, 비트 전 레벨(Base)은 시뮬레이터의 operating point(t = 0 값)입니다.
+    **RX filter는 덱에 넣지 않고 읽은 파형에 적용**합니다(OUT만, 같은 4차 Butterworth). 그래서 RX filter만 바꿔 *Read results in work dir*로 다시 읽어도 됩니다.
+  * 두 엔진 결과가 같이 남아 표에서 Model이 `모델 (SPICE)`, HTML에서는 모델 겹침으로 비교됩니다.
+    한 엔진을 다시 돌리면 그 엔진 결과는 새로 바뀌고, 다른 엔진 결과는 비트·속도·에지·swing 설정이 같을 때만 남습니다.
+  * 테스트: 주파수에 따라 안 변하는 저항 네트워크 + R‖C driver/ODT를 작은 과도 해석기(`tests/spice_lite.py`, PrimeSim 대신)로 돌려
+    내장 엔진과 비교합니다. Base는 같고, 파형 차이는 swing의 1.2 % 이내(내장 엔진의 대역 제한 ripple), RX filter를 켜면 0.2 mV 이내입니다.
+* 설정과 구동 net은 프로젝트에 저장됩니다(엔진과 SPICE 설정 포함).
 
 ### 지표 정의
 
@@ -550,6 +572,8 @@ python -m chanxt.cli project.json --eye eye.csv --eye-html eye.html --eye-csv ey
 python -m chanxt.cli project.json --eye-values vals.csv --victims "DQ*, DMI*"   # eye 데이터 없이 값 + 크로스톡 기여표(vals_xt.csv) + vals.html
 python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE \
        --sbr-html sbr.html --sbr-csv sbr.csv --sbr-table sbr_table.csv  # single bit response (빠진 설정은 7번 탭 저장값)
+python -m chanxt.cli project.json --sbr "DQ3=010" --sbr-decks run/      # SBR SPICE 덱만 씀 (run/<model>/sbr/sbr.sp, 직접 실행)
+python -m chanxt.cli project.json --sbr-read run/ --sbr-html sbr_spice.html   # 그 실행 결과를 읽어 같은 출력
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.
@@ -572,7 +596,7 @@ chanxt/
   select.py       필터, 최악 K / 임계값, 매트릭스, 성분 분해
   export.py       HTML 리포트, CSV
   tdr.py          TDR: 내장 FFT 엔진, PrimeSim 덱(포트별 채널 복사), listing/CSV 읽기, HTML/CSV
-  sbr.py          single bit response: VTF 종단에서 고른 net에 010/101, 중첩, main cursor / h±k / ISI, HTML/CSV
+  sbr.py          single bit response: VTF 종단에서 고른 net에 010/101, 중첩, main cursor / h±k / ISI, PrimeSim 덱/읽기, HTML/CSV
   correlate.py    eye 데이터 vs 손실·반사·크로스톡: Nyquist / 데이터 스펙트럼 가중(aggressor별 ICN), 상관·회귀, 크로스톡 기여표, 순위 판정, CSV/HTML
   diagram.py      모델 구성 그림(파트, 연결, 포트별 처리) 레이아웃 + SVG
   connect.py      모델 연결(PKG + 보드): 주파수 맞춤, Z0 재정규화, 포트 연결, net 이름 자동 매칭
@@ -586,7 +610,8 @@ tests/
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
-  test_sbr.py       SBR 테스트 (이상 선로, 직접 푸리에 합, 중첩, 펄스 면적, RX 필터, 출력, CLI)
+  test_sbr.py       SBR 테스트 (이상 선로, 직접 푸리에 합, 중첩, 펄스 면적, RX 필터, 출력, SPICE 덱 vs 내장 엔진, CLI)
+  spice_lite.py     테스트용 작은 과도 해석기 (R, C, PWL V, E, 주파수 무관 S element; PrimeSim처럼 .pt0/.log 출력)
   test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, 순위 판정, CLI)
   test_gui.py       offscreen Qt로 GUI 전체 흐름
   test_compat.py    Python 3.8에서 안 되는 문법/API 검사
