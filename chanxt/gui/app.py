@@ -4229,6 +4229,9 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
     """
 
     BIT_TINT = {"010": QtGui.QColor("#dcefdc"), "101": QtGui.QColor("#e3e6fa")}
+    SPLIT_TINT = QtGui.QColor("#fbeed5")
+    BCOLS = ["Model", "Net", "Side", "IN/OUT", "Role", "Part", "Driver", "Bit", "Base (mV)",
+             "Peak (mV)", "t peak (ps)", "At t_ref (mV)", "t_ref (ps)"]
     COLS = ["Model", "Net", "Side", "IN/OUT", "Role", "Base (mV)", "Peak (mV)", "t peak (ps)",
             "Max (mV)", "Min (mV)", "h0 (mV)", "t0 (ps)", "h-1 (mV)", "h+1 (mV)", "h+2 (mV)",
             "ISI Σ|hk| (mV)", "Engine"]
@@ -4402,14 +4405,22 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
             row.addWidget(b)
         row.addSpacing(16)
         row.addWidget(self.btn_all_quiet)
+        row.addSpacing(24)
+        self.btn_split = small_button(
+            "Break down", "Split the selected nets' waveforms into their own net's part and each\n"
+                          "driven aggressor's part (what each would give alone); they add up to\n"
+                          "the waveform. Built-in engine only.")
+        self.btn_nosplit = small_button("No breakdown")
+        row.addWidget(self.btn_split)
+        row.addWidget(self.btn_nosplit)
         row.addStretch(1)
         right.addLayout(row)
-        self.pick = PortPicker(["Receiver (OUT)", "Rate (Gb/s)", "Bit"],
+        self.pick = PortPicker(["Receiver (OUT)", "Rate (Gb/s)", "Bit", "Break down"],
                                heads=("Net", "Driver (IN)", "Side"), noun="net")
         self.pick.edit.setPlaceholderText("DQ3     DQ*     re:^DQ[0-7]$")
         self.pick.edit.setToolTip("Part of a net name, a glob (DQ*) or re:regex.\n"
                                   "Enter selects every match.")
-        for c, wd in ((0, 140), (1, 170), (3, 220), (4, 90)):
+        for c, wd in ((0, 140), (1, 170), (3, 220), (4, 90), (5, 90)):
             self.pick.table.setColumnWidth(c, wd)
         right.addWidget(self.pick, 3)
         row = QtWidgets.QHBoxLayout()
@@ -4424,8 +4435,9 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         self.btn_html = small_button("Save HTML...")
         self.btn_csv = small_button("Save waveforms CSV...")
         self.btn_table = small_button("Save table CSV...")
+        self.btn_btable = small_button("Save breakdown CSV...")
         self.btn_clear = small_button("Clear results")
-        for b in (self.btn_html, self.btn_csv, self.btn_table, self.btn_clear):
+        for b in (self.btn_html, self.btn_csv, self.btn_table, self.btn_btable, self.btn_clear):
             row.addWidget(b)
         row.addWidget(self.check_open)
         row.addStretch(1)
@@ -4435,7 +4447,18 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSortingEnabled(True)
-        right.addWidget(self.table, 2)
+        self.btable = QtWidgets.QTableWidget(0, len(self.BCOLS))
+        self.btable.setHorizontalHeaderLabels(self.BCOLS)
+        self.btable.verticalHeader().setVisible(False)
+        self.btable.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.btable.setToolTip(
+            "Each broken-down waveform: total = own + every aggressor (each read from its own\n"
+            "base). Part 'own': only its net sends its bit; 'aggressor': only that net sends\n"
+            "its bit. t_ref: the main cursor at a driven net's receiver, else the largest swing.")
+        self.res_tabs = QtWidgets.QTabWidget()
+        self.res_tabs.addTab(self.table, "Waveforms")
+        self.res_tabs.addTab(self.btable, "Breakdown")
+        right.addWidget(self.res_tabs, 2)
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -4447,6 +4470,8 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         self.btn_010.clicked.connect(lambda: self._set_bits("010"))
         self.btn_101.clicked.connect(lambda: self._set_bits("101"))
         self.btn_quiet.clicked.connect(lambda: self._set_bits(""))
+        self.btn_split.clicked.connect(lambda: self._set_split(True))
+        self.btn_nosplit.clicked.connect(lambda: self._set_split(False))
         self.btn_all_quiet.clicked.connect(self._all_quiet)
         self.pick.table.cellDoubleClicked.connect(self._cycle)
         self.btn_run.clicked.connect(self.run)
@@ -4458,6 +4483,7 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         self.btn_html.clicked.connect(lambda: self.save_html())
         self.btn_csv.clicked.connect(lambda: self.save_csv())
         self.btn_table.clicked.connect(lambda: self.save_table())
+        self.btn_btable.clicked.connect(lambda: self.save_breakdown())
         self.btn_clear.clicked.connect(self.clear_results)
         self.restore()
 
@@ -4590,12 +4616,17 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
             ins, outs = nets[net]
             bit = st.bits.get(net, "")
             rate = st.gbps if st.gbps > 0 else proj.gbps_of(net)
-            rows.append((net, ", ".join(ins), "", [", ".join(outs), f"{rate:g}", bit or "quiet"],
-                         [None, None, self.BIT_TINT.get(bit)]))
+            split = net in st.split
+            rows.append((net, ", ".join(ins), "", [", ".join(outs), f"{rate:g}", bit or "quiet",
+                                                   "yes" if split else ""],
+                         [None, None, self.BIT_TINT.get(bit), self.SPLIT_TINT if split else None]))
         self.pick.set_rows(rows)
         driven = [n for n in nets if st.bits.get(n)]
         others = [n for n in st.bits if n not in nets]
         text = f"{len(driven)} net(s) driven"
+        n_split = len([n for n in st.split if n in nets])
+        if n_split:
+            text += f", {n_split} broken down"
         if others:
             text += f" ({len(others)} more not in this scenario: {', '.join(sorted(others)[:4])}...)"
         if not self.curves:
@@ -4616,17 +4647,32 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         self.project.sbr = st.to_dict()
         self.main._status(self._fill_nets())
 
+    def _set_split(self, on: bool, nets: Optional[Sequence[str]] = None) -> None:
+        nets = list(nets) if nets is not None else self.pick.selected()
+        if not nets:
+            self.main._status("select some nets first (search + Enter, or Ctrl/Shift-click)")
+            return
+        st = self.settings()
+        keep = [n for n in st.split if n not in nets]
+        st.split = keep + (list(nets) if on else [])
+        self.project.sbr = st.to_dict()
+        self.main._status(self._fill_nets())
+
     def _all_quiet(self) -> None:
         st = self.settings()
         st.bits = {}
         self.project.sbr = st.to_dict()
         self._fill_nets()
 
-    def _cycle(self, row: int, _col: int) -> None:
-        """Double-click: quiet -> 010 -> 101 -> quiet."""
+    def _cycle(self, row: int, col: int) -> None:
+        """Double-click: quiet -> 010 -> 101 -> quiet (on Break down: on / off)."""
         if row >= len(self.pick.rows):
             return
         net = self.pick.rows[row]
+        if col == 6:
+            st = self.sbr.SbrSettings.from_dict(self.project.sbr)
+            self._set_split(net not in st.split, [net])
+            return
         cur = self.sbr.SbrSettings.from_dict(self.project.sbr).bits.get(net, "")
         nxt = {"": "010", "010": "101", "101": ""}[cur]
         self._set_bits(nxt, [net])
@@ -4657,6 +4703,8 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         if st is None:
             return
         if st.engine == "spice":
+            if [n for n in st.split if n in self._nets()]:
+                self._log("the breakdown is the built-in engine's: the SPICE waveforms come whole")
             decks = self._write(st)
             if decks:
                 self._begin(st, "spice")
@@ -4711,6 +4759,7 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
     def _show(self) -> None:
         self.curves = list(self._store.values())
         self._fill_table()
+        self._fill_breakdown()
         if not self.curves:
             self.lbl_run.setText("")
             return
@@ -4750,6 +4799,32 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
                     t.setItem(r, c, ro_item(str(v)))
         t.setSortingEnabled(True)
         t.resizeColumnsToContents()
+
+    def _fill_breakdown(self) -> None:
+        t = self.btable
+        tags = {(c.model, c.net, c.loc): c.tag for c in self.curves}
+        rows = self.sbr.breakdown_rows(self.curves)
+        t.setRowCount(len(rows))
+        bold = QtGui.QFont()
+        bold.setBold(True)
+        for r, row in enumerate(rows):
+            row = list(row)
+            row[0] = tags.get((row[0], row[1], row[2]), row[0])
+            for c, v in enumerate(row):
+                if isinstance(v, float):
+                    ps = self.BCOLS[c].endswith("(ps)")
+                    text = "" if math.isnan(v) else f"{v:.1f}" if ps else f"{v:.2f}"
+                    it = NumItem(v, "0.00" if text == "-0.00" else text)
+                else:
+                    it = ro_item(str(v))
+                if row[5] == "total":
+                    it.setFont(bold)
+                elif row[5] == "own":
+                    it.setBackground(self.SPLIT_TINT)
+                t.setItem(r, c, it)
+        t.resizeColumnsToContents()
+        n = len({(x[0], x[1], x[2]) for x in rows})
+        self.res_tabs.setTabText(1, f"Breakdown ({n})" if n else "Breakdown")
 
     def clear_results(self) -> None:
         self._store = {}
@@ -4791,6 +4866,15 @@ class SbrPanel(SpiceWait, QtWidgets.QWidget):
         path = self._path("Save SBR table", "sbr_table.csv", "CSV (*.csv)", path)
         if path:
             self.sbr.write_summary_csv(self.curves, path)
+            self.main._status(f"saved {path}")
+
+    def save_breakdown(self, path: Optional[str] = None) -> None:
+        if self.curves and not any(c.parts for c in self.curves):
+            self.main._warn("SBR", "No breakdown: mark nets with Break down and run the built-in engine.")
+            return
+        path = self._path("Save SBR breakdown", "sbr_breakdown.csv", "CSV (*.csv)", path)
+        if path:
+            self.sbr.write_breakdown_csv(self.curves, path)
             self.main._status(f"saved {path}")
 
 

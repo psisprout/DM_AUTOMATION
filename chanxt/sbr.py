@@ -35,6 +35,12 @@ The main cursor of a ``thru`` waveform is its largest swing away from the level 
 starts from (up for 010, down for 101), ``h_k`` its value ``k`` UI later (the net's
 own UI), all measured from that level.
 
+Breakdown (built-in engine): at the ports of the nets in ``split`` each driver's own
+term of that sum is kept as a part - the waveform the port would show with only that
+driver sending its bit (and the others quiet) - so the waveform is exactly its own
+net's part plus each aggressor's.  A 101 driver's part carries its DC level
+``V H_kd(0)``.
+
 SPICE engine (PrimeSim): one deck per model with the channel as an S element and the
 same terminations - each driven net's bit is a PWL source behind its Ron (the same
 trapezoid the built-in engine uses), the quiet nets' drivers are their Ron to ground,
@@ -136,6 +142,7 @@ class SbrSettings:
     options: str = DEFAULT_OPTIONS
     step_ps: float = 0.0  # SPICE .tran step; 0: the built-in engine's time step
     timeout_min: float = 0.0  # SPICE: stop waiting after this long; 0: as long as it takes
+    split: List[str] = field(default_factory=list)  # nets whose waveforms are broken down
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -149,7 +156,7 @@ class SbrSettings:
                 continue
             v = d[f.name]
             try:
-                if f.name == "models":
+                if f.name in ("models", "split"):
                     v = [str(x) for x in v]
                 elif f.name == "bits":
                     v = {str(k): str(b) for k, b in dict(v).items() if str(b) in PATTERNS}
@@ -197,6 +204,26 @@ class SbrSettings:
 
 
 @dataclass
+class SbrPart:
+    """One driver's share of a waveform: what the port shows with only that driver
+    sending its bit.  The parts of a waveform add up to it."""
+
+    net: str  # the driver's net
+    bit: str  # "010" / "101"
+    volt: np.ndarray  # V, on the waveform's time points
+    base: float  # its level before the bit (a 101 driver's DC share)
+    own: bool = False  # the waveform's own net
+
+    def peak(self, time: np.ndarray) -> Tuple[float, float]:
+        dev = self.volt - self.base
+        i = int(np.argmax(np.abs(dev)))
+        return float(dev[i]), float(time[i])
+
+    def at(self, time: np.ndarray, t: float) -> float:
+        return float(np.interp(t, time, self.volt) - self.base)
+
+
+@dataclass
 class SbrCurve:
     model: str
     net: str
@@ -209,6 +236,14 @@ class SbrCurve:
     ui: float  # s, the net's own UI
     sign: int = 0  # thru / driver: +1 for 010, -1 for 101
     source: str = "builtin"  # the engine: "builtin" / "spice"
+    parts: List[SbrPart] = field(default_factory=list)  # its breakdown, if asked for
+
+    def t_ref(self) -> float:
+        """Where the breakdown is read: the main cursor of a driven net's receiver,
+        else the largest swing."""
+        if self.role == "thru":
+            return self.main_cursor()[1]
+        return self.peak()[1]
 
     @property
     def port(self) -> str:
@@ -405,6 +440,22 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
         stop = n - n_pre if n_keep is None else min(n_keep, n - n_pre)
         return np.vstack((y[n - n_pre:], y[:stop])) + base[ks][None, :]
 
+    def parts(k: int, n_keep: int) -> np.ndarray:
+        """(len, D): each driver's term of port k's waveform, without the DC levels."""
+        h = to_uniform(freq, v[:, [k], :], fu)[:, 0, :]  # (n_data, D)
+        x = h * spec
+        net, _ = ports[k]
+        if settings.rx_bw > 0 and sides[ports[k]][0] == "OUT":
+            x *= butterworth4(fu, settings.rx_bw * settings.rate_of(proj, net) * 1e9)[:, None]
+        stop = min(n_keep, n - n_pre)
+        out = np.empty((n_pre + stop, x.shape[1]))
+        for a in range(0, x.shape[1], 16):
+            full = np.zeros((n // 2 + 1, min(16, x.shape[1] - a)), dtype=complex)
+            full[:n_data] = x[:, a:a + 16]
+            y = np.fft.irfft(full, n, axis=0) / dt
+            out[:, a:a + 16] = np.vstack((y[n - n_pre:], y[:stop]))
+        return out
+
     # how long to show: until every thru waveform has settled, or as asked
     if settings.window_ui > 0:
         n_keep = int(round(settings.window_ui * os)) + 1
@@ -422,8 +473,10 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
                 n_keep = max(n_keep, last + int(round(SETTLE_PAD_UI * ui_max / dt)),
                              i_pk + int(round(8 * ui_max / dt)))
         n_keep = min(n_keep, int(0.75 * n) - n_pre)
+    n_keep = min(n_keep, n - n_pre)
     t = (np.arange(-n_pre, n_keep) * dt)
     out: List[SbrCurve] = []
+    split = set(settings.split) if not thru_only else set()
     min_v = settings.min_mv * 1e-3
     dropped = 0
     for a in range(0, len(rows), 32):
@@ -433,13 +486,24 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
             net, loc = ports[k]
             side, role = sides[(net, loc)]
             driven = net in bits
-            if not driven and min_v > 0 and float(np.max(np.abs(y[:, c] - base[k]))) < min_v:
+            if not driven and net not in split and min_v > 0 \
+                    and float(np.max(np.abs(y[:, c] - base[k]))) < min_v:
                 dropped += 1
                 continue
-            out.append(SbrCurve(model=alias, net=net, loc=loc, side=side, role=role, time=t,
-                                volt=y[:, c].copy(), base=float(base[k]),
-                                ui=1e-9 / settings.rate_of(proj, net),
-                                sign=(1 if bits[net] == "010" else -1) if driven else 0))
+            curve = SbrCurve(model=alias, net=net, loc=loc, side=side, role=role, time=t,
+                             volt=y[:, c].copy(), base=float(base[k]),
+                             ui=1e-9 / settings.rate_of(proj, net),
+                             sign=(1 if bits[net] == "010" else -1) if driven else 0)
+            if net in split:
+                px = parts(k, n_keep)
+                ps = []
+                for j, d in enumerate(nets):
+                    b = float(dc[k, j]) if sgn[j] < 0 else 0.0
+                    ps.append(SbrPart(d, bits[d], px[:, j] + b, b, own=(d == net)))
+                own = [x for x in ps if x.own]
+                rest = sorted((x for x in ps if not x.own), key=lambda x: -abs(x.peak(t)[0]))
+                curve.parts = own + rest
+            out.append(curve)
     log(f"{alias}: {len(out)} waveform(s), {t[-1] * 1e9:.3g} ns after the edge"
         + (f"; {dropped} quiet port(s) under {settings.min_mv:g} mV left out" if dropped else ""))
     return out
@@ -858,21 +922,79 @@ def _common_time(curves: Sequence[SbrCurve]) -> np.ndarray:
     return np.arange(a, b + 1) * dt
 
 
-def write_csv(curves: Sequence[SbrCurve], path: str) -> None:
-    """Wide: ``time_ps`` and one column of mV per waveform, on one time axis (blank
-    where a waveform has no value)."""
-    tags = {c.tag for c in curves}
-    curves = [c for c in curves if len(c.time) > 1]
+BREAKDOWN_HEAD = ["model", "net", "loc", "side", "role", "part", "driver", "bit", "base_mV",
+                  "peak_mV", "t_peak_ps", "at_t_ref_mV", "t_ref_ps"]
+
+
+def _split_first_out(curves: Sequence[SbrCurve]) -> List[SbrCurve]:
+    """The broken-down waveforms, receivers (OUT) before driver pins (IN)."""
+    return sorted((c for c in curves if c.parts), key=lambda c: c.side != "OUT")
+
+
+def breakdown_rows(curves: Sequence[SbrCurve]) -> List[list]:
+    """For every waveform with parts (:data:`BREAKDOWN_HEAD`): the waveform itself
+    ("total"), its own net's part ("own"), every aggressor's ("aggressor", largest
+    first) and their sum ("aggressors", for a driven net), each read at the waveform's main cursor
+    (thru) or largest swing (``t_ref``); every value from that part's own base, so
+    total = own + aggressors."""
+    rows = []
+    for c in _split_first_out(curves):
+        t_ref = c.t_ref()
+        head = [c.model, c.net, c.loc, c.side, c.role]
+
+        def row(kind, driver, bit, volt, base):
+            dev = volt - base
+            i = int(np.argmax(np.abs(dev)))
+            return head + [kind, driver, bit, base * 1e3, float(dev[i]) * 1e3,
+                           float(c.time[i]) * 1e12,
+                           float(np.interp(t_ref, c.time, volt) - base) * 1e3, t_ref * 1e12]
+
+        rows.append(row("total", "", "", c.volt, c.base))
+        aggr = [p for p in c.parts if not p.own]
+        for p in c.parts:
+            rows.append(row("own" if p.own else "aggressor", p.net, p.bit, p.volt, p.base))
+        if aggr and len(aggr) < len(c.parts):  # a quiet net's total is its aggressors' already
+            rows.append(row("aggressors", f"{len(aggr)} net(s)", "",
+                            np.sum([p.volt for p in aggr], axis=0), sum(p.base for p in aggr)))
+    return rows
+
+
+def write_breakdown_csv(curves: Sequence[SbrCurve], path: str) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
-        w.writerow(["time_ps"] + [(f"{c.tag}|" if len(tags) > 1 else "") + c.label
-                                  for c in curves])
+        w.writerow(BREAKDOWN_HEAD)
+        for row in breakdown_rows(curves):
+            w.writerow([_cell(v) for v in row])
+
+
+def _part_label(c: SbrCurve, p: Optional[SbrPart]) -> str:
+    if p is None:
+        return f"{c.port} ← aggressors (sum)"
+    return f"{c.port} ← {p.net} ({'own, ' if p.own else ''}{p.bit})"
+
+
+def write_csv(curves: Sequence[SbrCurve], path: str) -> None:
+    """Wide: ``time_ps`` and one column of mV per waveform, on one time axis (blank
+    where a waveform has no value); then the parts of the broken-down waveforms
+    (``DQ10@DRAM ← DQ9 (101)``, and the aggressors' sum)."""
+    tags = {c.tag for c in curves}
+    curves = [c for c in curves if len(c.time) > 1]
+    pre = (lambda c: f"{c.tag}|") if len(tags) > 1 else (lambda c: "")
+    named = [(pre(c) + c.label, c, c.volt) for c in curves]
+    for c in curves:
+        aggr = [p for p in c.parts if not p.own]
+        named += [(pre(c) + _part_label(c, p), c, p.volt) for p in c.parts]
+        if aggr:
+            named.append((pre(c) + _part_label(c, None), c, np.sum([p.volt for p in aggr], axis=0)))
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["time_ps"] + [name for name, _, _ in named])
         if not curves:
             return
         t = _common_time(curves)
         cols = []
-        for c in curves:
-            y = np.interp(t, c.time, c.volt) * 1e3
+        for _, c, volt in named:
+            y = np.interp(t, c.time, volt) * 1e3
             inside = (t >= c.time[0] - 1e-18) & (t <= c.time[-1] + 1e-18)
             cols.append([f"{v:.6g}" if ok else "" for v, ok in zip(y, inside)])
         for i, ti in enumerate(t):
@@ -881,9 +1003,11 @@ def write_csv(curves: Sequence[SbrCurve], path: str) -> None:
 
 def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSettings] = None,
                title: str = "Single bit response", project=None, max_points: int = 4000,
-               top_xt: int = 8) -> None:
-    """The plot-builder page (as the S-parameter report): the driven nets' waveforms
-    and the largest crosstalk to start, every other port a click away."""
+               top_xt: int = 8, max_split_panes: int = 6) -> None:
+    """The plot-builder page (as the S-parameter report): the driven nets' waveforms,
+    the broken-down ones with their own part and their largest aggressors' (with the
+    aggressors' sum), and the largest crosstalk to start; every other port and part a
+    click away (Role "breakdown")."""
     from .connect import net_groups
     from .export import plot_page_data, render_html, series_id
 
@@ -916,6 +1040,20 @@ def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSett
             x_at[xk] = len(xs)
             xs.append(c.time[::step] * scale)
         series.append((kidx[c.port], models.index(c.tag), x_at[xk], c.volt[::step] * 1e3))
+        aggr = [p for p in c.parts if not p.own]
+        extra = [(p, p.volt) for p in c.parts]
+        if aggr:
+            extra.append((None, np.sum([p.volt for p in aggr], axis=0)))
+        for p, volt in extra:
+            pid = f"{c.port}<-{p.net if p is not None else '*'}"
+            if pid not in kidx:
+                kidx[pid] = len(keys)
+                grp, chan = groups.get(c.net, ("", ""))
+                mark = c.main_cursor()[1] * scale if (c.role == "thru" and one_model) else 0
+                keys.append({"id": pid, "l": _part_label(c, p),
+                             "s": f"{c.net} {c.loc} breakdown " + (f"{p.net} {p.bit}" if p else "aggressors"),
+                             "g": ["breakdown", c.loc, grp, chan], "n": mark})
+            series.append((kidx[pid], models.index(c.tag), x_at[xk], volt[::step] * 1e3))
     top = max(float(np.max(np.abs(s[3]))) for s in series) or 1.0
     yq = min(10000.0, 32000.0 / top)
 
@@ -930,8 +1068,27 @@ def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSett
         keep = set(sorted(best, key=best.get, reverse=True)[:top_xt])
         return ids(lambda c: not c.sign and c.side == side and c.port in keep)
 
-    panes = [{"title": "Driven nets at their receivers (thru)", "items": ids(lambda c: c.role == "thru")},
-             {"title": "Driven nets at their driver pins", "items": ids(lambda c: c.role == "driver")},
+    split_panes = []
+    for c in _split_first_out(curves):
+        if any(p["port"] == c.port for p in split_panes):
+            continue
+        if len(split_panes) >= max_split_panes:
+            break
+        items = []
+        for d in curves:
+            if d.port != c.port or not d.parts:
+                continue
+            own = [p for p in d.parts if p.own]
+            aggr = [p for p in d.parts if not p.own]
+            items.append(series_id(d.tag, d.port))
+            items += [series_id(d.tag, f"{d.port}<-{p.net}") for p in own + aggr[:top_xt]]
+            if aggr:
+                items.append(series_id(d.tag, f"{d.port}<-*"))
+        split_panes.append({"port": c.port, "items": items,
+                            "title": f"{c.label} = own + aggressors (largest {top_xt})"})
+    panes = [{"title": "Driven nets at their receivers (thru)", "items": ids(lambda c: c.role == "thru")}]
+    panes += [{"title": p["title"], "items": p["items"]} for p in split_panes]
+    panes += [{"title": "Driven nets at their driver pins", "items": ids(lambda c: c.role == "driver")},
              {"title": f"Crosstalk at the receivers (OUT, largest {top_xt})", "items": largest("OUT")},
              {"title": f"Crosstalk at the driver pins (IN, largest {top_xt})", "items": largest("IN")}]
     panes = [p for p in panes if p["items"]] or [{"title": "Plot 1", "items": []}]

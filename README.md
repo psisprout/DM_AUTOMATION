@@ -484,10 +484,24 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
 * **결과 표**: Base(비트 전 레벨), Peak(기준선에서 가장 크게 벗어난 값, 부호 포함)와 시각, Max / Min,
   그리고 thru에만 **h0**(비트 방향으로 가장 큰 값: 010은 위, 101은 아래)와 시각 t0, **h−1 / h+1 / h+2**(t0 ± k·UI, 자기 UI), **ISI Σ|hk|**(창 안의 k ≠ 0).
   모두 Base 기준입니다. 평평한 top이면 h0는 top의 ripple이 가장 큰 곳에 잡힐 수 있습니다.
+* **성분 분해(Break down, 내장 엔진만)**: 표에서 net을 고르고 *Break down*을 누르거나(*No breakdown*으로 해제) *Break down* 칸을 더블클릭하면,
+  그 net 핀의 파형을 **구동한 net마다의 몫**으로 나눕니다. 중첩으로 계산하므로 몫을 다 더하면 파형과 정확히 같습니다.
+  * `own`: 자기 net만 자기 비트를 넣고 나머지는 quiet일 때의 파형(= "DQ10만 토글"),
+    `aggressor`: 그 net 하나만 자기 비트(010/101)를 넣었을 때 이 핀에 오는 파형(= "그 aggressor만 토글"), `aggressors`: aggressor 몫의 합.
+  * 101 driver의 몫에는 그 DC 레벨 `V·H_kd(0)`이 들어 있습니다(자기 net이 101이면 Base, 크로스톡은 보통 ≈ 0).
+  * 예: DQ10 = 010, 나머지 DQ = 101로 두고 DQ10만 *Break down* → DQ10 수신 파형 = own(DQ10) + DQ9 몫 + DQ11 몫 + …
+  * 결과의 *Breakdown* 탭: 핀마다 `total`(굵게), `own`, aggressor(큰 것부터), `aggressors`(합) 행.
+    Peak(자기 Base 기준 최대 변화)와 시각, 그리고 **At t_ref**(같은 시각에서 읽은 값)입니다. t_ref는 구동 net 수신 핀(thru)이면 main cursor 시각, 아니면 가장 크게 벗어난 시각입니다.
+    그래서 thru에서는 `total = own + aggressors`가 main cursor에서 그대로 성립합니다(예: 597.2 = 585.7 + 11.5 mV).
+    수신 핀(OUT)이 driver 핀(IN)보다 먼저 나옵니다. quiet net을 나누면 own이 없고 total이 곧 aggressor 합입니다.
+  * *Save breakdown CSV...*: 이 표(`model, net, loc, side, role, part, driver, bit, base_mV, peak_mV, t_peak_ps, at_t_ref_mV, t_ref_ps`).
+  * *Skip quiet ports under*로 나눈 핀은 빠지지 않습니다. SPICE 엔진에서는 분해하지 않습니다(파형 전체만).
 * *Save HTML...*: 1~5번 탭과 같은 플롯 빌더 페이지(mV vs ns, 또는 *HTML time axis*에서 UI)입니다. 처음 창은
-  thru / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고, 나머지는 목록(Role, Side, Net group 필터)에서 바로 추가합니다.
+  thru / (나눈 핀마다) `핀 = own + aggressors`: total, own, 큰 aggressor 8개, aggressor 합 / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고,
+  나머지는 목록(Role, Side, Net group 필터; 성분은 Role `breakdown`)에서 바로 추가합니다.
   모델이 하나면 main cursor 시각에 점선이 그려지고, 커서로 아무 시각의 값을 읽을 수 있습니다.
-* *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이거나 두 엔진이 섞이면 `모델|핀 (역할)`, SPICE는 `모델 (SPICE)|…`).
+* *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이거나 두 엔진이 섞이면 `모델|핀 (역할)`, SPICE는 `모델 (SPICE)|…`),
+  그 뒤에 성분 열(`DQ3@DRAM ← DQ3 (own, 010)`, `DQ3@DRAM ← DQ2 (101)`, `DQ3@DRAM ← aggressors (sum)`).
   시간축은 하나로 맞춥니다(가장 촘촘한 간격, 값이 없는 곳은 빈칸). *Save table CSV...*: 결과 표 그대로(마지막 열 `engine`)입니다.
 * **Engine**: *Built-in (FFT, no simulator)* 또는 *SPICE (PrimeSim)*.
   * SPICE는 모델마다 덱 하나(`<work dir>/<model>/sbr/sbr.sp`)에 **구동 net을 모두 한 번에** 넣습니다(SBR은 중첩이 목적이라 TDR처럼 채널을 복사하지 않음).
@@ -574,6 +588,8 @@ python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE 
        --sbr-html sbr.html --sbr-csv sbr.csv --sbr-table sbr_table.csv  # single bit response (빠진 설정은 7번 탭 저장값)
 python -m chanxt.cli project.json --sbr "DQ3=010" --sbr-decks run/      # SBR SPICE 덱만 씀 (run/<model>/sbr/sbr.sp, 직접 실행)
 python -m chanxt.cli project.json --sbr-read run/ --sbr-html sbr_spice.html   # 그 실행 결과를 읽어 같은 출력
+python -m chanxt.cli project.json --sbr "DQ10=010, DQ*=101" --sbr-split DQ10 --sbr-breakdown bd.csv
+       # 패턴(이름이 패턴보다 우선), DQ10 파형을 own + aggressor별로 나눠 출력/저장
 ```
 
 선택은 `--preset`, 없으면 GUI에서 마지막으로 쓴 선택, 그것도 없으면 기본 보기(IL / RL / PS*)를 씁니다.
@@ -610,7 +626,7 @@ tests/
   test_connect.py   모델 연결 테스트 (nodal 병합과 비교, 3개 체인, 다른 주파수/Z0, 프로젝트 저장)
   test_vtf.py       VTF 테스트 (nodal 해석과 비교)
   test_tdr.py       TDR 테스트 (이상 선로 임피던스, 덱 구조, listing 읽기)
-  test_sbr.py       SBR 테스트 (이상 선로, 직접 푸리에 합, 중첩, 펄스 면적, RX 필터, 출력, SPICE 덱 vs 내장 엔진, CLI)
+  test_sbr.py       SBR 테스트 (이상 선로, 직접 푸리에 합, 중첩, 펄스 면적, RX 필터, 성분 분해, 출력, SPICE 덱 vs 내장 엔진, CLI)
   spice_lite.py     테스트용 작은 과도 해석기 (R, C, PWL V, E, 주파수 무관 S element; PrimeSim처럼 .pt0/.log 출력)
   test_correlate.py eye correlation 테스트 (통계, 가중치, eye CSV 읽기, 곡선과 같은 값, 선형 eye 복원, 순위 판정, CLI)
   test_gui.py       offscreen Qt로 GUI 전체 흐름

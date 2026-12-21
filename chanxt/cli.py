@@ -9,6 +9,7 @@
     python -m chanxt.cli project.json --sbr "DQ3=010, DQ4=101" --sbr-scenario WRITE --sbr-html sbr.html
     python -m chanxt.cli project.json --sbr "DQ3=010" --sbr-decks run/     (then run the decks)
     python -m chanxt.cli project.json --sbr-read run/ --sbr-html sbr_spice.html
+    python -m chanxt.cli project.json --sbr "DQ10=010, DQ*=101" --sbr-split DQ10 --sbr-breakdown bd.csv
 """
 
 from __future__ import annotations
@@ -76,13 +77,19 @@ def main(argv=None) -> int:
     sb = ap.add_argument_group(
         "single bit response", "the project's tab 7 settings, with these over them")
     sb.add_argument("--sbr", metavar="NET=BIT,...",
-                    help="the driven nets and their bit, 010 or 101: 'DQ3=010, DQ4=101' "
-                         "(default: the project's)")
+                    help="the driven nets and their bit, 010 or 101: 'DQ3=010, DQ4=101', or "
+                         "with patterns 'DQ10=010, DQ*=101' (a name beats a pattern; default: "
+                         "the project's)")
     sb.add_argument("--sbr-scenario", metavar="NAME", help="scenario (default: the project's)")
     sb.add_argument("--sbr-html", metavar="PATH", help="write the waveform page here")
     sb.add_argument("--sbr-csv", metavar="PATH", help="write the waveforms here (mV per port)")
     sb.add_argument("--sbr-table", metavar="PATH",
                     help="write peak / main cursor / h-1 h+1 h+2 / ISI per port here")
+    sb.add_argument("--sbr-split", metavar="NETS",
+                    help="break these nets' waveforms down into their own net's part and each "
+                         "aggressor's ('DQ10, DQ3'; built-in engine)")
+    sb.add_argument("--sbr-breakdown", metavar="PATH",
+                    help="write the breakdown here (total / own / each aggressor / their sum)")
     sb.add_argument("--sbr-decks", metavar="DIR",
                     help="write the SPICE (PrimeSim) decks under DIR/<model>/sbr/ instead of "
                          "running the built-in engine; run them with your simulator")
@@ -161,7 +168,7 @@ def main(argv=None) -> int:
         export.write_csv(args.csv, header, rows)
         print(f"wrote {args.csv} ({len(rows)} rows)")
     if args.sbr or args.sbr_html or args.sbr_csv or args.sbr_table or args.sbr_decks \
-            or args.sbr_read:
+            or args.sbr_read or args.sbr_split or args.sbr_breakdown:
         code = _sbr(args, project, analysis)
         if code:
             return code
@@ -179,7 +186,10 @@ def _sbr(args, project: Project, analysis) -> int:
     if not st.scenario and len(project.scenarios) == 1:
         st.scenario = project.scenarios[0].name
     if args.sbr:
+        import fnmatch
+
         st.bits = {}
+        globs = []
         for item in re.split(r"[,;]", args.sbr):
             net, _, bit = item.strip().partition("=")
             if not item.strip():
@@ -188,7 +198,19 @@ def _sbr(args, project: Project, analysis) -> int:
                 print(f"error: --sbr wants NET=010 or NET=101, got {item.strip()!r}",
                       file=sys.stderr)
                 return 2
-            st.bits[net.strip()] = bit.strip()
+            if any(ch in net for ch in "*?["):
+                globs.append((net.strip(), bit.strip()))
+            else:
+                st.bits[net.strip()] = bit.strip()
+        if globs:  # DQ*=101: every net of the scenario that matches, unless named itself
+            nets = sorted({n for md in analysis.models.values()
+                           for n in md.roles.get(st.scenario, {})})
+            for pat, bit in globs:
+                for n in nets:
+                    if fnmatch.fnmatchcase(n, pat) and n not in st.bits:
+                        st.bits[n] = bit
+    if args.sbr_split:
+        st.split = [n.strip() for n in re.split(r"[,;]", args.sbr_split) if n.strip()]
     if args.sbr_decks:
         st.engine, st.work_dir = "spice", args.sbr_decks
         try:
@@ -226,6 +248,21 @@ def _sbr(args, project: Project, analysis) -> int:
     if args.sbr_table:
         sbr.write_summary_csv(curves, args.sbr_table)
         print(f"wrote {args.sbr_table}")
+    rows = sbr.breakdown_rows(curves)
+    for row in rows:
+        if row[5] == "total":
+            print(f"  breakdown {row[0]} {row[1]}@{row[2]} ({row[4]}) at {row[12]:.1f} ps: "
+                  f"total {row[11]:.2f} mV")
+        else:
+            name = {"own": f"own {row[6]}", "aggressors": "aggressors"}.get(row[5], row[6])
+            print(f"      {name} {row[7]}: {row[11]:.2f} mV (peak {row[9]:.2f} mV at {row[10]:.1f} ps)")
+    if args.sbr_breakdown:
+        if not rows:
+            print("error: no breakdown (name the nets with --sbr-split; built-in engine only)",
+                  file=sys.stderr)
+            return 2
+        sbr.write_breakdown_csv(curves, args.sbr_breakdown)
+        print(f"wrote {args.sbr_breakdown}")
     return 0
 
 

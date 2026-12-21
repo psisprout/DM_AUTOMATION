@@ -282,12 +282,98 @@ class Channel(unittest.TestCase):
         self.assertAlmostEqual(np.sum(th1.volt) * dt, np.sum(th0.volt) * dt, delta=1e-13)
         np.testing.assert_allclose(rx[("ch", "DQ3", "SoC")].volt, plain[("ch", "DQ3", "SoC")].volt)
 
+    def test_breakdown(self):
+        """The parts at a broken-down port add up to its waveform, and each is the run
+        with only that driver sending its bit."""
+        bits = {"DQ3": "010", "DQ2": "101", "DQ4": "101", "CA0": "010"}
+        kw = dict(window_ui=24, rx_bw=0.75, swing=0.8)
+        cs = self.run_bits(bits, split=["DQ3", "DQ1", "NOPE"], **kw)
+        c = cs[("ch", "DQ3", "DRAM")]
+        self.assertEqual([p.net for p in c.parts][0], "DQ3")
+        self.assertTrue(c.parts[0].own and not any(p.own for p in c.parts[1:]))
+        self.assertEqual(sorted(p.net for p in c.parts), sorted(bits))
+        np.testing.assert_allclose(np.sum([p.volt for p in c.parts], axis=0), c.volt, atol=1e-12)
+        self.assertAlmostEqual(sum(p.base for p in c.parts), c.base, places=12)
+        peaks = [abs(p.peak(c.time)[0]) for p in c.parts[1:]]
+        self.assertEqual(peaks, sorted(peaks, reverse=True))  # largest aggressor first
+        for p in c.parts:
+            alone = self.run_bits({p.net: p.bit}, **kw)[("ch", "DQ3", "DRAM")]
+            self.assertAlmostEqual(p.base, alone.base, places=12)
+            same = len(alone.time) == len(c.time) and np.allclose(alone.time, c.time, rtol=0,
+                                                                     atol=1e-18)
+            if same:  # a driver at DQ3's rate: the same time points, the same numbers
+                np.testing.assert_allclose(p.volt, alone.volt, atol=1e-12, err_msg=p.net)
+            else:  # CA0 alone runs on its own (2 Gb/s) grid
+                got = np.interp(alone.time, c.time, p.volt)
+                np.testing.assert_allclose(got, alone.volt, atol=1e-3 * 0.8, err_msg=p.net)
+        # a quiet net's waveform: only aggressors; nets not asked for have no parts
+        q = cs[("ch", "DQ1", "DRAM")]
+        self.assertEqual(q.role, "FEXT")
+        self.assertFalse(any(p.own for p in q.parts))
+        self.assertFalse(cs[("ch", "DQ4", "DRAM")].parts)
+        # the table: total = own + aggressors at the main cursor
+        rows = [r for r in sbr.breakdown_rows(cs.values()) if r[1] == "DQ3" and r[2] == "DRAM"]
+        by = {r[5] if r[5] != "aggressor" else r[6]: r for r in rows}
+        self.assertEqual([r[5] for r in rows][:2], ["total", "own"])
+        self.assertEqual(rows[-1][5], "aggressors")
+        h0, t0 = c.main_cursor()
+        self.assertAlmostEqual(by["total"][11], h0 * 1e3, places=9)
+        self.assertAlmostEqual(by["total"][12], t0 * 1e12, places=6)
+        self.assertAlmostEqual(by["own"][11] + by["aggressors"][11], by["total"][11], places=9)
+        self.assertAlmostEqual(sum(by[n][11] for n in ("DQ2", "DQ4", "CA0")), by["aggressors"][11],
+                               places=9)
+        # receivers before driver pins; a quiet net has no "aggressors" row (its total is that)
+        order = [(r[1], r[2]) for r in sbr.breakdown_rows(cs.values()) if r[5] == "total"]
+        self.assertEqual(order, [("DQ1", "DRAM"), ("DQ3", "DRAM"), ("DQ1", "SoC"), ("DQ3", "SoC")])
+        self.assertNotIn("aggressors", [r[5] for r in sbr.breakdown_rows([q])])
+        # skipping quiet ports never drops a broken-down one
+        cs = self.run_bits({"DQ3": "010"}, split=["CA2"], min_mv=1e6, window_ui=8)
+        self.assertEqual(sorted(k[1] for k in cs), ["CA2", "CA2", "DQ3", "DQ3"])
+        # outputs
+        cs = self.run_bits(bits, split=["DQ3"], **kw)
+        curves = list(cs.values())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "w.csv")
+            sbr.write_csv(curves, path)
+            with open(path, encoding="utf-8-sig") as fh:
+                rows = list(csv.reader(fh))
+            head = rows[0]
+            for name in ("DQ3@DRAM (thru)", "DQ3@DRAM ← DQ3 (own, 010)", "DQ3@DRAM ← DQ2 (101)",
+                         "DQ3@DRAM ← aggressors (sum)"):
+                self.assertIn(name, head)
+            col = {n: head.index(n) for n in head}
+            for r in rows[1::50]:
+                total = float(r[col["DQ3@DRAM (thru)"]])
+                parts = float(r[col["DQ3@DRAM ← DQ3 (own, 010)"]]) + float(
+                    r[col["DQ3@DRAM ← aggressors (sum)"]])
+                self.assertAlmostEqual(total, parts, delta=1e-3)
+            path = os.path.join(tmp, "bd.csv")
+            sbr.write_breakdown_csv(curves, path)
+            with open(path, encoding="utf-8-sig") as fh:
+                table = list(csv.DictReader(fh))
+            self.assertEqual(table[0]["part"], "total")
+            self.assertEqual(len(table), 2 * (1 + 4 + 1))  # DRAM and SoC: total, 4 parts, sum
+            path = os.path.join(tmp, "s.html")
+            sbr.write_html(curves, path, settings=sbr.SbrSettings(scenario="WRITE", bits=bits),
+                           project=self.p)
+            with open(path, encoding="utf-8") as fh:
+                page = fh.read()
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                    page, re.S).group(1).replace("<\\/", "</"))
+        titles = [p["title"] for p in data["panes"]]
+        self.assertEqual(titles[1], "DQ3@DRAM (thru) = own + aggressors (largest 8)")
+        self.assertEqual(len(data["panes"][1]["items"]), 1 + 4 + 1)
+        labels = {k["l"] for k in data["keys"]}
+        self.assertIn("DQ3@DRAM ← DQ4 (101)", labels)
+        self.assertIn("breakdown", {k["g"][0] for k in data["keys"]})
+
     def test_settings_round_trip_and_project(self):
         st = sbr.SbrSettings(scenario="WRITE", models=["ch"], bits={"DQ3": "010", "DQ4": "bad"},
                              gbps=6.4, rise_ui=0.3, swing=0.5, rx_bw=0.75, show_in=False,
-                             window_ui=30, x_unit="ui", min_mv=1.0)
+                             window_ui=30, x_unit="ui", min_mv=1.0, split=["DQ3"])
         d = sbr.SbrSettings.from_dict(json.loads(json.dumps(st.to_dict())))
         self.assertEqual(d.bits, {"DQ3": "010"})
+        self.assertEqual(d.split, ["DQ3"])
         self.assertEqual((d.gbps, d.rise_ui, d.swing, d.rx_bw, d.show_in, d.window_ui, d.x_unit),
                          (6.4, 0.3, 0.5, 0.75, False, 30.0, "ui"))
         self.assertEqual(sbr.SbrSettings.from_dict({"x_unit": "ps", "gbps": "x"}).x_unit, "ns")
@@ -549,7 +635,23 @@ class Cli(unittest.TestCase):
             self.assertIn("edges 0-100 % 0.25 UI", text)  # the project's settings underneath
             for f in out.values():
                 self.assertTrue(os.path.getsize(f) > 0, f)
+            # patterns, and a breakdown
+            bd = os.path.join(tmp, "bd.csv")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = cli.main([path, "--sbr", "DQ3=010, DQ*=101", "--sbr-scenario", "WRITE",
+                                 "--sbr-split", "DQ3", "--sbr-breakdown", bd])
+            self.assertEqual(code, 0, buf.getvalue())
+            text = buf.getvalue()
+            self.assertIn("010: DQ3; 101: DQ0, DQ1, DQ2, DQ4", text)
+            self.assertIn("breakdown revA DQ3@DRAM (thru) at", text)
+            self.assertIn("own DQ3 010:", text)
+            self.assertIn("aggressors :", text)
+            with open(bd, encoding="utf-8-sig") as fh:
+                parts = [r["driver"] for r in csv.DictReader(fh) if r["part"] == "aggressor"]
+            self.assertEqual(len(parts), 2 * 7)  # DQ0-2, DQ4-7 at both ends
             with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main([path, "--sbr-breakdown", bd]), 2)  # nothing split
                 self.assertEqual(cli.main([path, "--sbr", "DQ3=011"]), 2)
                 self.assertEqual(cli.main([path, "--sbr", "NOPE=010", "--sbr-scenario", "WRITE"]),
                                  2)
