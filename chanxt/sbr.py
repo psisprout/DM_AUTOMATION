@@ -5,7 +5,9 @@ The nets you pick each send one bit - ``010`` (a 1 among 0s) or ``101`` (a 0 amo
 port of the scenario:
 
 * ``thru``    a driven net's own receiver (OUT): its pulse response;
-* ``driver``  a driven net's own driver pin (IN);
+* ``driver``  a driven net's own driver pin (IN, behind Ron);
+* ``input``   a driven net's source itself (``<net>@src``): the bit as put in, before
+  Ron - open circuit, so not loaded by the channel;
 * ``NEXT`` / ``FEXT``  a quiet net's pin on the drivers' side / on the far side
   (``XT`` when the drivers sit on more than one side, or the side is unknown).
 
@@ -132,6 +134,7 @@ class SbrSettings:
     rx_bw: float = 0.0  # receiver filter at rx_bw x the receiving net's rate; 0: off
     show_out: bool = True  # receivers (OUT ports)
     show_in: bool = True  # drivers (IN ports)
+    show_src: bool = True  # the driven nets' inputs: the source before Ron
     window_ui: float = 0.0  # shown after the edge, UI of the fastest driven net; 0: auto
     x_unit: str = "ns"  # the HTML's time axis: "ns" or "ui" (fastest driven net)
     min_mv: float = 0.0  # quiet ports whose largest swing is under this are left out
@@ -198,7 +201,8 @@ class SbrSettings:
         how = ("SPICE (PrimeSim deck per model; the RX filter applied to its waveforms)"
                if self.engine == "spice" else "built-in (FFT of the VTF)")
         return (f"{self.scenario}: {pats} (others quiet); {rate}; edges 0-100 % "
-                f"{self.rise_ui:g} UI linear; source {self.swing:g} V behind each driver's Ron, "
+                f"{self.rise_ui:g} UI linear; source (input, <net>@src) {self.swing:g} V "
+                "behind each driver's Ron, "
                 f"receivers on ODT (VTF); {rx}; t = 0 at the 50 % point of the bit's "
                 f"first edge at the source; {how}")
 
@@ -479,6 +483,13 @@ def _model_curves(analysis, alias, md, scen_name, settings, proj, nets, bits, ui
     split = set(settings.split) if not thru_only else set()
     min_v = settings.min_mv * 1e-3
     dropped = 0
+    if settings.show_src and not thru_only:  # the inputs: each driven net's source
+        for d in nets:
+            sg = 1 if bits[d] == "010" else -1
+            ui = ui_of[d]
+            out.append(SbrCurve(model=alias, net=d, loc="src", side="SRC", role="input", time=t,
+                                volt=bit_wave(t, sg, settings.swing, ui, settings.rise_ui * ui),
+                                base=settings.swing if sg < 0 else 0.0, ui=ui, sign=sg))
     for a in range(0, len(rows), 32):
         ks = rows[a:a + 32]
         y = wave(ks, n_keep)
@@ -557,6 +568,19 @@ def bit_pwl(sign: int, swing: float, ui: float, tr: float, t0: float) -> List[Tu
     return out
 
 
+def bit_wave(t: np.ndarray, sign: int, swing: float, ui: float, tr: float) -> np.ndarray:
+    """The source of one bit at the times ``t`` (0 at the first edge's 50 % point): the
+    trapezoid of :func:`bit_pwl`."""
+    t = np.asarray(t, dtype=float)
+    if tr > 0:
+        mid, w1, w2 = ui / 2, (ui + tr) / 2, abs(ui - tr) / 2
+        peak = swing * min(ui, tr) / tr
+        v = np.interp(t, [mid - w1, mid - w2, mid + w2, mid + w1], [0.0, peak, peak, 0.0])
+    else:
+        v = swing * ((t > 0) & (t < ui)) + 0.5 * swing * ((t == 0) | (t == ui))
+    return v if sign > 0 else swing - v
+
+
 def _pwl(points: Sequence[Tuple[float, float]]) -> str:
     return "PWL(" + " ".join(f"{t:.9g} {v:.9g}" for t, v in points) + ")"
 
@@ -578,8 +602,13 @@ def _driver_lines(k: int, node: str, rule: TermRule, z0: float, pwl: str) -> Lis
     if t == "l":
         return [vsrc, f"Ld{k} {src} {node} {rule.l:g}"]
     # "c" / "open": the VTF's source drives nothing through these either
-    return ([f"* the driver is {TERM_LABELS.get(t, t)}: its source drives nothing (as in the VTF)"]
-            + _load_lines(f"d{k}", node, rule, z0))
+    return ([f"* the driver is {TERM_LABELS.get(t, t)}: its source drives nothing (as in the VTF)",
+             vsrc, f"Rs{k} {src} 0 1e6"] + _load_lines(f"d{k}", node, rule, z0))
+
+
+def _source_node(k: int, node: str, rule: TermRule) -> str:
+    """Where :func:`_driver_lines` puts the bit's source."""
+    return node if (rule.type == "short" or (rule.type == "r" and rule.r <= 0)) else f"src{k}"
 
 
 def _end_load(name: str, node: str, rule: TermRule, z0: float) -> List[str]:
@@ -617,7 +646,8 @@ def write_deck(analysis: Analysis, alias: str, settings: SbrSettings, snp_path: 
     ui_of = {n: 1e-9 / settings.rate_of(proj, n) for n in bits}
     edge = {n: max(settings.rise_ui * ui_of[n], step) for n in bits}
     pre = int(round(PRE_UI * ui_min / step)) * step
-    shift = pre + max(edge.values()) / 2
+    # a whole number of steps: the simulator's time points are the waveforms' own
+    shift = math.ceil((pre + max(edge.values()) / 2) / step - 1e-9) * step
     stop = shift + window
     z0 = [float(x) for x in net.z0]
 
@@ -643,6 +673,13 @@ def write_deck(analysis: Analysis, alias: str, settings: SbrSettings, snp_path: 
         else:
             nodes.append(f"n{i + 1}")
     probes: Dict[str, SbrProbe] = {}
+    src_at: Dict[str, str] = {}  # probe -> the node of its source
+    if settings.show_src:  # the inputs first, as the built-in engine lists them
+        for k, (n, b) in enumerate(bits.items(), 1):
+            name = f"sbr{len(probes) + 1}"
+            probes[name] = SbrProbe(n, "src", "SRC", "input", 1 if b == "010" else -1,
+                                    1e-9 / settings.rate_of(proj, n))
+            src_at[name] = _source_node(k, nodes[idx_of[(n, roles[n][0])]], scen.vtf_tx_of(n))
     for (n, loc), (side, role) in sides.items():
         if not (settings.show_out if side == "OUT" else settings.show_in):
             continue
@@ -650,7 +687,7 @@ def write_deck(analysis: Analysis, alias: str, settings: SbrSettings, snp_path: 
             n, loc, side, role, (1 if bits[n] == "010" else -1) if n in bits else 0,
             1e-9 / settings.rate_of(proj, n))
     if not probes:
-        raise ValueError("nothing to show: tick Receivers (OUT) or Drivers (IN)")
+        raise ValueError("nothing to show: tick Receivers (OUT), Drivers (IN) or Inputs")
 
     bit_text = " ".join(f"{n}={b}" for n, b in bits.items())
     lines = [
@@ -694,10 +731,10 @@ def write_deck(analysis: Analysis, alias: str, settings: SbrSettings, snp_path: 
         lines += ["", "* other ports: their load"] + loads
     lines += ["", "* probes: net | loc | side | role | bit sign | the net's UI (s)"]
     for name, pr in probes.items():
-        i = idx_of[(pr.net, pr.loc)]
+        at = src_at[name] if name in src_at else nodes[idx_of[(pr.net, pr.loc)]]
         lines.append(f"* probe {name}: {pr.net} | {pr.loc} | {pr.side} | {pr.role} | "
                      f"{pr.sign} | {pr.ui:.9g}")
-        lines.append(f"E{name} {name} 0 {nodes[i]} 0 1")
+        lines.append(f"E{name} {name} 0 {at} 0 1")
     lines.append("")
     lines.append(f".tran {step:.9g} {stop:.9g}")
     lines += _wrap(".print tran", [f"v({name})" for name in probes], "")
@@ -1086,7 +1123,9 @@ def write_html(curves: Sequence[SbrCurve], path: str, settings: Optional[SbrSett
                 items.append(series_id(d.tag, f"{d.port}<-*"))
         split_panes.append({"port": c.port, "items": items,
                             "title": f"{c.label} = own + aggressors (largest {top_xt})"})
-    panes = [{"title": "Driven nets at their receivers (thru)", "items": ids(lambda c: c.role == "thru")}]
+    panes = [{"title": "Driven nets at their receivers (thru)", "items": ids(lambda c: c.role == "thru")},
+             {"title": "Inputs: the driven nets' sources (before Ron)",
+              "items": ids(lambda c: c.role == "input")}]
     panes += [{"title": p["title"], "items": p["items"]} for p in split_panes]
     panes += [{"title": "Driven nets at their driver pins", "items": ids(lambda c: c.role == "driver")},
              {"title": f"Crosstalk at the receivers (OUT, largest {top_xt})", "items": largest("OUT")},

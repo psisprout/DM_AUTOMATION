@@ -477,9 +477,11 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * 이상 선로(Ron = ODT = Z0)에서 수신 파형이 "절반 높이, td만큼 늦은 비트"로 나오는지, 파일 주파수에서 직접 계산한 푸리에 합과 같은지,
     펄스 면적이 `H(0)·UI·V`인지, 101이 `기준선 − 010`인지, 여러 driver의 합이 각각의 합인지 테스트로 확인했습니다.
 * **보이는 핀**과 역할:
-  * `thru` 구동 net의 수신 핀(OUT), `driver` 구동 net의 자기 driver 핀(IN)
+  * `input` 구동 net의 **입력 파형** 자체(`DQ3@src`): Ron 앞 소스의 개방 전압, 즉 넣은 비트 그대로(0 ↔ swing, 0–100 % 선형 에지)입니다.
+    채널 부하가 걸리지 않은 기준 파형이라 thru / driver와 겹쳐 보면 손실·지연·반사가 바로 보입니다(Ron = ODT = Z0인 이상 선로면 thru = input의 절반, td 뒤).
+  * `thru` 구동 net의 수신 핀(OUT), `driver` 구동 net의 자기 driver 핀(IN, Ron 뒤 패드 전압)
   * `NEXT` / `FEXT` quiet net의 구동 쪽 / 반대쪽 핀(구동 net들의 IN이 여러 쪽에 있거나 쪽을 모르면 `XT`)
-  * *Ports*로 OUT / IN을 고르고, *Skip quiet ports under*로 거의 안 움직이는 quiet 핀을 뺄 수 있습니다.
+  * *Ports*로 Receivers (OUT) / Drivers (IN) / Inputs (source)를 고르고, *Skip quiet ports under*로 거의 안 움직이는 quiet 핀을 뺄 수 있습니다.
   * *After the edge*는 보여 줄 길이(가장 빠른 구동 net의 UI)입니다. auto는 모든 thru 파형이 main cursor의 1 % 안으로 들어올 때까지 + 4 UI입니다.
 * **결과 표**: Base(비트 전 레벨), Peak(기준선에서 가장 크게 벗어난 값, 부호 포함)와 시각, Max / Min,
   그리고 thru에만 **h0**(비트 방향으로 가장 큰 값: 010은 위, 101은 아래)와 시각 t0, **h−1 / h+1 / h+2**(t0 ± k·UI, 자기 UI), **ISI Σ|hk|**(창 안의 k ≠ 0).
@@ -497,7 +499,7 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
   * *Save breakdown CSV...*: 이 표(`model, net, loc, side, role, part, driver, bit, base_mV, peak_mV, t_peak_ps, at_t_ref_mV, t_ref_ps`).
   * *Skip quiet ports under*로 나눈 핀은 빠지지 않습니다. SPICE 엔진에서는 분해하지 않습니다(파형 전체만).
 * *Save HTML...*: 1~5번 탭과 같은 플롯 빌더 페이지(mV vs ns, 또는 *HTML time axis*에서 UI)입니다. 처음 창은
-  thru / (나눈 핀마다) `핀 = own + aggressors`: total, own, 큰 aggressor 8개, aggressor 합 / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고,
+  thru / input / (나눈 핀마다) `핀 = own + aggressors`: total, own, 큰 aggressor 8개, aggressor 합 / driver 핀 / OUT 크로스톡 큰 8개 / IN 크로스톡 큰 8개이고,
   나머지는 목록(Role, Side, Net group 필터; 성분은 Role `breakdown`)에서 바로 추가합니다.
   모델이 하나면 main cursor 시각에 점선이 그려지고, 커서로 아무 시각의 값을 읽을 수 있습니다.
 * *Save waveforms CSV...*: `time_ps` + 핀마다 mV 한 열(모델이 여럿이거나 두 엔진이 섞이면 `모델|핀 (역할)`, SPICE는 `모델 (SPICE)|…`),
@@ -509,7 +511,8 @@ VDD/VSS/VCC/GND/PWR/VREF, NC/UNUSED/DUMMY가 들어간 포트는 처음부터 Te
     * 구동 net: 비트 PWL 소스 + 그 net의 Ron. R‖C driver는 VTF와 같이 소스–R–패드, 패드–C–GND입니다(R+C 직렬, L도 그대로; C만 / open driver는 VTF처럼 구동 없음).
     * PWL은 내장 엔진과 같은 사다리꼴입니다(50 % 지점 t = 0, UI; 에지 0–100 % t_r, 최소 `.tran` 한 스텝. 에지가 UI보다 길면 full swing에 못 감). 101은 swing에서 빼서 만듭니다.
     * quiet net의 driver는 Ron을 GND로, OUT은 ODT, 나머지 포트는 자기 부하(idle 부하, Z0)입니다.
-    * 보이는 핀(*Ports*)마다 `E` probe(`v(sbr1)`…)를 걸고 `.print tran`으로 받습니다. 덱 주석에 net / 위치 / 역할 / UI / 시간 이동이 있어 나중에 덱만으로 다시 읽습니다.
+    * 보이는 핀(*Ports*)마다 `E` probe(`v(sbr1)`…)를 걸고 `.print tran`으로 받습니다. input은 각 구동 net의 소스 노드(Ron 앞)에 probe를 겁니다.
+    * 시간 이동(t = 0의 시뮬레이터 시각)은 `.tran` 간격의 정수배라, 시뮬레이터 시각이 그대로 파형의 시각입니다. 덱 주석에 net / 위치 / 역할 / UI / 시간 이동이 있어 나중에 덱만으로 다시 읽습니다.
   * `.tran` 간격은 기본 **내장 엔진과 같은 간격**(가장 빠른 UI / 32 이상)이라 두 엔진 파형이 같은 시각에 놓입니다. 길이는 *After the edge*, auto면 내장 엔진의 auto 창과 같습니다.
   * 실행·대기는 6번 탭 TDR과 같습니다: *Command*(기본 `primesim_sub -spice -cpu {cpu} -i {deck}`), 출력 파일을 백그라운드에서 읽고
     끝 문구 또는 모든 probe가 `.tran` 끝까지 와야 완료, 실패 문구, 10분 무변화 안내, *Wait for result*, *Stop waiting*, *Write decks only*, *Read results in work dir*.

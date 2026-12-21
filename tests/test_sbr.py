@@ -145,12 +145,43 @@ class IdealLine(unittest.TestCase):
 
     def test_window_and_filters(self):
         cs = self.run_bits(window_ui=10, show_in=False)
-        self.assertEqual(sorted(k[1:] for k in cs), [("A", "DRAM"), ("B", "DRAM")])
+        self.assertEqual(sorted(k[1:] for k in cs), [("A", "DRAM"), ("A", "src"), ("B", "DRAM")])
         c = cs[("ln", "A", "DRAM")]
         self.assertAlmostEqual(c.time[-1], 10 * 125e-12, delta=5e-12)
         self.assertAlmostEqual(c.time[0], -sbr.PRE_UI * 125e-12, delta=5e-12)
         cs = self.run_bits(min_mv=0.5)
+        self.assertEqual(sorted(k[1:] for k in cs), [("A", "DRAM"), ("A", "SoC"), ("A", "src")])
+        cs = self.run_bits(min_mv=0.5, show_src=False)
         self.assertEqual(sorted(k[1:] for k in cs), [("A", "DRAM"), ("A", "SoC")])
+
+    def test_input(self):
+        """The input is the bit as put in (before Ron): the thru of the matched line is
+        half of it, td later."""
+        ui, td = 125e-12, 300e-12
+        for bit, rise in (("010", 0.2), ("101", 0.3), ("010", 1.5)):
+            cs = self.run_bits(bits={"A": bit}, swing=0.8, rise_ui=rise)
+            src, th = cs[("ln", "A", "src")], cs[("ln", "A", "DRAM")]
+            self.assertEqual((src.role, src.side, src.port, src.label),
+                             ("input", "SRC", "A@src", "A@src (input)"))
+            sg = 1 if bit == "010" else -1
+            self.assertEqual(src.sign, sg)
+            self.assertAlmostEqual(src.base, 0.0 if sg > 0 else 0.8)
+            tr = rise * ui
+            self.assertAlmostEqual(self.at(src, 0.0), 0.4, places=9)  # 50 % at t = 0 and UI
+            self.assertAlmostEqual(self.at(src, ui), 0.4, places=9)
+            top = 0.8 * min(1.0, 1.0 / rise)  # an edge longer than the UI: never the full swing
+            self.assertAlmostEqual(self.at(src, ui / 2), top if sg > 0 else 0.8 - top, places=9)
+            before = src.volt[src.time < -tr / 2]
+            self.assertTrue(len(before) and np.all(np.abs(before - src.base) < 1e-12))
+            np.testing.assert_allclose(src.time, th.time)
+            # the matched line's receiver: half of the input, td later (band-limit ripple aside)
+            t = np.linspace(-0.5 * ui, 2 * ui, 41)
+            np.testing.assert_allclose(np.interp(t + td, th.time, th.volt),
+                                       0.5 * np.interp(t, src.time, src.volt), atol=0.012)
+        self.assertFalse(any(k[2] == "src" for k in self.run_bits(show_src=False)))
+        # an ideal edge
+        v = sbr.bit_wave(np.array([-1e-12, 0.0, 1e-12, 124e-12, 125e-12, 126e-12]), 1, 1.0, 125e-12, 0.0)
+        np.testing.assert_allclose(v, [0, 0.5, 1, 1, 0.5, 0])
 
     def test_errors(self):
         with self.assertRaises(ValueError):
@@ -243,6 +274,8 @@ class Channel(unittest.TestCase):
         b = self.run_bits({"DQ4": "101"})
         b010 = self.run_bits({"DQ4": "010"})
         for k, c in both.items():
+            if c.role == "input":
+                continue
             n = min(len(c.volt), len(a[k].volt), len(b[k].volt))
             np.testing.assert_allclose(c.volt[:n], a[k].volt[:n] + b[k].volt[:n], atol=1e-9)
             n = min(len(b[k].volt), len(b010[k].volt))
@@ -328,7 +361,7 @@ class Channel(unittest.TestCase):
         self.assertNotIn("aggressors", [r[5] for r in sbr.breakdown_rows([q])])
         # skipping quiet ports never drops a broken-down one
         cs = self.run_bits({"DQ3": "010"}, split=["CA2"], min_mv=1e6, window_ui=8)
-        self.assertEqual(sorted(k[1] for k in cs), ["CA2", "CA2", "DQ3", "DQ3"])
+        self.assertEqual(sorted(k[1] for k in cs), ["CA2", "CA2", "DQ3", "DQ3", "DQ3"])
         # outputs
         cs = self.run_bits(bits, split=["DQ3"], **kw)
         curves = list(cs.values())
@@ -361,8 +394,10 @@ class Channel(unittest.TestCase):
         data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
                                     page, re.S).group(1).replace("<\\/", "</"))
         titles = [p["title"] for p in data["panes"]]
-        self.assertEqual(titles[1], "DQ3@DRAM (thru) = own + aggressors (largest 8)")
-        self.assertEqual(len(data["panes"][1]["items"]), 1 + 4 + 1)
+        self.assertEqual(titles[1:3], ["Inputs: the driven nets' sources (before Ron)",
+                                       "DQ3@DRAM (thru) = own + aggressors (largest 8)"])
+        self.assertEqual(len(data["panes"][1]["items"]), 4)  # the four driven nets' inputs
+        self.assertEqual(len(data["panes"][2]["items"]), 1 + 4 + 1)
         labels = {k["l"] for k in data["keys"]}
         self.assertIn("DQ3@DRAM ← DQ4 (101)", labels)
         self.assertIn("breakdown", {k["g"][0] for k in data["keys"]})
@@ -493,9 +528,14 @@ class Spice(unittest.TestCase):
         self.assertIn("Rd2 src2 n3 34\nCd2 n3 0 4e-13", text)
         self.assertIn("Rq5 n5 0 40", text)  # C is quiet: its Ron to ground
         self.assertIn("Ro6 n6 0 60\nCo6 n6 0 5e-13", text)
-        self.assertEqual(len(d.probes), 6)
+        self.assertEqual(len(d.probes), 8)
         self.assertEqual(re.findall(r"^\.print tran (.*)$", text, re.M)[0].split(),
-                         [f"v(sbr{k})" for k in range(1, 7)])
+                         [f"v(sbr{k})" for k in range(1, 9)])
+        # the inputs first: a probe on each driven net's source, before its Ron
+        self.assertEqual([(p.net, p.role) for p in list(d.probes.values())[:2]],
+                         [("A", "input"), ("B", "input")])
+        self.assertIn("Esbr1 sbr1 0 src1 0 1", text)
+        self.assertIn("Esbr2 sbr2 0 src2 0 1", text)
         self.assertAlmostEqual(d.stop - d.shift, 16 * 125e-12, delta=1e-15)
         back = sbr.deck_from_file(d.path)
         self.assertEqual(back.model, "rn")
@@ -506,6 +546,9 @@ class Spice(unittest.TestCase):
         self.assertEqual(sbr.load_deck_dir(st.work_dir), [d.path])
         # only the receivers
         d = sbr.write_decks(self.a, self.settings("deck2", show_in=False), **QUIET)[0]
+        self.assertEqual({p.side for p in d.probes.values()}, {"OUT", "SRC"})
+        d = sbr.write_decks(self.a, self.settings("deck3", show_in=False, show_src=False),
+                            **QUIET)[0]
         self.assertEqual({p.side for p in d.probes.values()}, {"OUT"})
 
     def test_against_the_builtin_engine(self):
@@ -513,7 +556,7 @@ class Spice(unittest.TestCase):
         self.simulate(st)
         notes = []
         sp = by_port(sbr.read_dir(st.work_dir, st, log=notes.append))
-        self.assertTrue(notes and "6 of 6" in notes[0], notes)
+        self.assertTrue(notes and "8 of 8" in notes[0], notes)
         bi = by_port(sbr.run(self.a, st, **QUIET))
         self.assertEqual(set(sp), set(bi))
         for k, c in sp.items():
@@ -528,6 +571,11 @@ class Spice(unittest.TestCase):
             np.testing.assert_allclose(c.volt, b.volt[:len(c.volt)], atol=0.012 * st.swing,
                                        err_msg=str(k))
         self.assertGreater(abs(sp[("rn", "C", "DRAM")].peak()[0]), 0.02)  # real crosstalk
+        # the simulator's own source is the built-in engine's input, point for point
+        for net in ("A", "B"):
+            np.testing.assert_allclose(sp[("rn", net, "src")].volt,
+                                       bi[("rn", net, "src")].volt[:len(sp[("rn", net, "src")].volt)],
+                                       atol=1e-8, err_msg=net)
         h0s, h0b = sp[("rn", "B", "DRAM")].main_cursor()[0], bi[("rn", "B", "DRAM")].main_cursor()[0]
         self.assertAlmostEqual(h0s, h0b, delta=0.003)
         # with the RX filter (applied to the listing) the band limit is gone: a close match
@@ -553,7 +601,7 @@ class Spice(unittest.TestCase):
             fh.write("\n".join(rows[:len(rows) // 2]) + "\n")
         os.remove(log)
         status = sbr.read_deck_status(d, st)
-        self.assertEqual(len(status.curves), 6)
+        self.assertEqual(len(status.curves), 8)
         self.assertFalse(status.done or status.complete or status.failed)
         with open(pt0, "w") as fh:
             fh.write("\n".join(rows) + "\n")
@@ -597,7 +645,8 @@ class Spice(unittest.TestCase):
         with self.assertRaises(ValueError):
             sbr.write_decks(self.a, self.settings("", work_dir=""), **QUIET)
         with self.assertRaises(ValueError):
-            sbr.write_decks(self.a, self.settings("y", show_in=False, show_out=False), **QUIET)
+            sbr.write_decks(self.a, self.settings("y", show_in=False, show_out=False,
+                                                  show_src=False), **QUIET)
         with self.assertRaises(ValueError):
             sbr.write_decks(self.a, self.settings("z", bits={"Q": "010"}), **QUIET)
         self.assertIsNone(sbr.deck_from_file(os.path.join(self.tmp.name, "none.sp")))
@@ -688,7 +737,7 @@ class Cli(unittest.TestCase):
                 code = cli.main([path, "--sbr-read", run, "--sbr-html", html])
             self.assertEqual(code, 0, buf.getvalue())
             self.assertIn("rn A@DRAM: h0", buf.getvalue())
-            self.assertIn("6 of 6 waveform(s) (A=010)", buf.getvalue())
+            self.assertIn("7 of 7 waveform(s) (A=010)", buf.getvalue())
             self.assertTrue(os.path.getsize(html) > 1000)
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main([path, "--sbr-read", os.path.join(tmp, "none")]), 2)

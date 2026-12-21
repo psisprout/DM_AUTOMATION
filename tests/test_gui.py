@@ -814,7 +814,11 @@ class GuiTests(unittest.TestCase):
         sp.run()
         self.assertEqual(self.warnings, [])
         n = len(sp.curves)
-        self.assertEqual(n, 6)
+        self.assertEqual(n, 8)  # A and B: input, driver, thru; C: NEXT, FEXT
+        src = next(c for c in sp.curves if c.net == "A" and c.role == "input")
+        self.assertEqual((src.port, src.side, src.base), ("A@src", "SRC", 0.0))
+        self.assertEqual([sp.table.item(r, 4).text() for r in range(sp.table.rowCount())].count(
+            "input"), 2)
         set_combo(sp.combo_engine, "spice")
         self.assertTrue(sp.spice_fields.isVisibleTo(sp))
         sp.edit_dir.setText(os.path.join(self.tmp.name, "run"))
@@ -833,10 +837,12 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(sorted({c.source for c in sp.curves}), ["builtin", "spice"])
         self.assertEqual(len(sp.curves), 2 * n)
         self.assertEqual(sp.table.rowCount(), 2 * n)
-        self.assertIn("6 from SPICE", sp.lbl_run.text())
+        self.assertIn("8 from SPICE", sp.lbl_run.text())
         cs = {(c.net, c.loc, c.source): c for c in sp.curves}
         a, b = cs[("A", "DRAM", "spice")], cs[("A", "DRAM", "builtin")]
         np.testing.assert_allclose(a.volt, b.volt[:len(a.volt)], atol=0.012)
+        a, b = cs[("B", "src", "spice")], cs[("B", "src", "builtin")]
+        np.testing.assert_allclose(a.volt, b.volt[:len(a.volt)], atol=1e-8)
         out = os.path.join(self.tmp.name, "sbr.html")
         sp.check_open.setChecked(False)
         sp.save_html(out)
