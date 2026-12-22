@@ -106,7 +106,7 @@ def write_csv(cfg: Config, results: Results, folder: str) -> List[str]:
 def rgba(pic: EyePicture) -> np.ndarray:
     """rows x cols x 4: denser = darker blue, empty = clear."""
     grid = np.array([ramp_colour(i / 255) for i in range(256)], dtype=np.uint8)
-    d = pic.density
+    d = np.ceil(pic.density * 24) / 24  # few shades: small files, no visible steps
     out = np.empty(d.shape + (4,), dtype=np.uint8)
     out[..., :3] = grid[(255 * (0.25 + 0.75 * d)).astype(int)]
     out[..., 3] = np.where(d > 0, 255, 0)
@@ -140,7 +140,7 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
                     curve=[round(x, 2) for x in r.vref_curve_ps], ok=passes(cfg, r))
         stored = load_waves(cfg, (s, l))
         if stored is not None:
-            pic = picture(cfg, r, stored[0], stored[1], r.lane)
+            pic = picture(cfg, r, stored[0], stored[1], r.lane, cols=1200, rows=760)
             item["eye"] = {"png": base64.b64encode(png(rgba(pic))).decode(), "v0": pic.v_min,
                            "v1": pic.v_max, "mask": pic.mask}
         cases[f"{s:g}|{l:g}"] = item
@@ -151,7 +151,7 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
         "target": cfg.target_ew_ps, "saturated": SATURATED, "ui": cfg.ui * 1e12,
         "setup": [
             ["Signal", f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), VDDQ {cfg.vddq:g} V, "
-                       f"rise {cfg.rise_ps:g} ps (10-90 %), {cfg.pattern}, {cfg.lanes} DQ"],
+                       f"rise {cfg.ramp_ps:g} ps (0-100 %, {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns), {cfg.pattern}, {cfg.lanes} DQ"],
             ["IN (TX)", f"{cfg.tx_r:g} Ω, {cfg.tx_c_pf:g} pF"],
             ["OUT (RX, LTT)", f"{cfg.rx_r:g} Ω to VSS // {cfg.rx_c_pf:g} pF"],
             ["Section 1 (IN side)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"],

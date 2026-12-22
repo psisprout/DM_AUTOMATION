@@ -43,7 +43,7 @@ FORM = (
     ("Signal", (
         ("data_rate_mtps", "Data rate (MT/s)", ""),
         ("vddq", "VDDQ (V)", ""),
-        ("rise_ps", "Rise / fall time 10-90 % (ps)", ""),
+        ("ramp_ps", "Rise / fall time 0-100 % (ps)", "straight edge from 0 to VDDQ at the source, constant slew rate"),
         ("pattern", "Pattern V", "A (the inverse) and the slots are made from it"),
         ("custom_bits", "Custom bits", "0s and 1s, used when the pattern is custom"),
     )),
@@ -87,6 +87,7 @@ class EyeView(QtWidgets.QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QtGui.QPainter(self)
+        p.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(), QtGui.QColor("#ffffff"))
         p.setPen(QtGui.QColor("#191919"))
         p.drawText(12, 20, self.title)
@@ -310,7 +311,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         level = cfg.voh
         text = (f"{len(cfg.spaces())} spaces x {len(cfg.lengths())} lengths = {len(cfg.cases())} runs. "
-                f"UI {cfg.ui * 1e12:.4g} ps. DC high level at OUT about {level:.3f} V (middle {level / 2:.3f} V).")
+                f"UI {cfg.ui * 1e12:.4g} ps. Source slew rate {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns. DC high level at OUT about {level:.3f} V (middle {level / 2:.3f} V).")
         if not cfg.vref_start <= level / 2 <= cfg.vref_stop:
             text += " The middle of the swing is outside the Vref sweep."
         self.info.setText(text)

@@ -53,7 +53,7 @@ class Settings(unittest.TestCase):
         self.assertAlmostEqual(cfg.vrefs()[-1], 0.5)
 
     def test_problems(self):
-        for kw in ({"rise_ps": 400.0}, {"s2_um": "0"}, {"command": "x {nope}"}, {"tx_r": 0.0},
+        for kw in ({"ramp_ps": 400.0}, {"s2_um": "0"}, {"command": "x {nope}"}, {"tx_r": 0.0},
                    {"pattern": "custom", "custom_bits": "000"}):
             self.assertTrue(Config(**kw).problems(), kw)
 
@@ -63,6 +63,9 @@ class Settings(unittest.TestCase):
             cfg = Config(vddq=1.1, s2_um="7")
             cfg.save(path)
             self.assertEqual(Config.load(path), cfg)
+            with open(path, "w") as fh:
+                fh.write('{"rise_ps": 40}')  # an older file: 10-90 %
+            self.assertAlmostEqual(Config.load(path).ramp_ps, 50.0)
 
 
 class Pattern(unittest.TestCase):

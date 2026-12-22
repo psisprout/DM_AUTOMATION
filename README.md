@@ -26,7 +26,7 @@ Python 3.8 이상, `numpy`, Qt 바인딩 하나(PyQt5 / PyQt6 / PySide2 / PySide
 |---|---|
 | Stack | 1층 도체 두께 / 2층 유전체(trace 아래, trace 두께, trace 위) / 3층 도체 두께, Dk, Df, 도전율 |
 | Section 1, 2 | width, space, length. 2번 구간의 space, length는 `5:25:5`(시작:끝:간격)나 `5, 8, 12`처럼 입력 |
-| Signal | data rate, VDDQ, rise time(10-90 %), 패턴 V(PRBS7 / PRBS9 / 직접 입력) |
+| Signal | data rate, VDDQ, rise time(0-100 %, 일정한 slew rate), 패턴 V(PRBS7 / PRBS9 / 직접 입력) |
 | TX, RX | R과 C |
 | Eye | eye height, Vref 시작 / 끝 / 간격, 목표 eye width(PASS / FAIL, 0이면 안 씀) |
 | Run | 작업 폴더, 실행 명령, CPU 수, 동시 실행 수, 덱 옵션 |

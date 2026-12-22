@@ -126,7 +126,7 @@ class EyePicture:
     vref: float
 
 
-def picture(cfg, res: CaseResult, time, volts, lane: int, cols: int = 240, rows: int = 160) -> EyePicture:
+def picture(cfg, res: CaseResult, time, volts, lane: int, cols: int = 1600, rows: int = 1000) -> EyePicture:
     """Overlay of every counted bit of one lane, 2 UI wide, opening in the middle."""
     bits, ui = lane_bits(cfg)[lane], cfg.ui
     phase, low, high = contour(cfg, res.length, time, volts[:, lane], bits)
@@ -135,12 +135,21 @@ def picture(cfg, res: CaseResult, time, volts, lane: int, cols: int = 240, rows:
     if res.vref == res.vref:
         a, b = widest(phase, np.minimum(low - res.vref - half, res.vref - half - high))
     mid = (a + b) / 2 if b > a else float(phase[int(np.argmax(low - high))])
-    x = (np.arange(cols * 2) + 0.5) / cols - 1.0  # UI
+    x = np.linspace(-1.0, 1.0, cols)  # UI
     t0 = np.flatnonzero(used_bits(cfg)) * ui + cfg.ramp / 2 + mid
-    v = np.interp((t0[:, None] + x[None, :] * ui).ravel(), time, volts[:, lane])
-    pad = 0.06 * max(float(np.ptp(v)), 1e-3)
-    v0, v1 = float(v.min()) - pad, float(v.max()) + pad
-    xs = np.tile(x, len(t0))
-    hist, _, _ = np.histogram2d(v, xs, bins=(rows, cols), range=((v0, v1), (-1, 1)))
-    dens = np.log1p(hist[::-1])
+    inside = volts[(time >= t0[0] - ui) & (time <= t0[-1] + ui), lane]
+    pad = 0.06 * max(float(np.ptp(inside)), 1e-3)
+    v0, v1 = float(inside.min()) - pad, float(inside.max()) + pad
+    # every trace is a solid line: in each column it covers the rows from its
+    # level there to its level in the next column, and one more for thickness
+    edges = np.zeros((rows + 1) * cols)
+    column = np.arange(cols)
+    for part in range(0, len(t0), 256):
+        v = np.interp((t0[part:part + 256, None] + x[None, :] * ui).ravel(), time, volts[:, lane])
+        row = np.clip((v1 - v) / (v1 - v0) * rows, 0, rows - 1).astype(int).reshape(-1, cols)
+        after = np.concatenate((row[:, 1:], row[:, -1:]), axis=1)
+        first, last = np.minimum(row, after), np.minimum(np.maximum(row, after) + 2, rows)
+        edges += np.bincount((first * cols + column).ravel(), minlength=len(edges))
+        edges -= np.bincount((last * cols + column).ravel(), minlength=len(edges))
+    dens = np.log1p(np.cumsum(edges.reshape(rows + 1, cols), axis=0)[:rows])
     return EyePicture(dens / max(dens.max(), 1e-9), v0, v1, ((a - mid) / ui, (b - mid) / ui), res.vref)

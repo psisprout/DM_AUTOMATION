@@ -20,7 +20,7 @@ class Config:
     # signal
     data_rate_mtps: float = 3600.0
     vddq: float = 1.2
-    rise_ps: float = 60.0  # 10-90 %
+    ramp_ps: float = 75.0  # 0-100 %, constant slew rate
     pattern: str = "prbs7"
     custom_bits: str = ""
     # driver / receiver, LTT: the receiver's R goes to VSS
@@ -70,8 +70,7 @@ class Config:
 
     @property
     def ramp(self) -> float:
-        """0-100 % time of the linear edge with the given 10-90 % time."""
-        return self.rise_ps * 1e-12 / 0.8
+        return self.ramp_ps * 1e-12
 
     @property
     def voh(self) -> float:
@@ -95,7 +94,7 @@ class Config:
     # -- checks --------------------------------------------------------
     def problems(self) -> List[str]:
         out = []
-        positive = ("data_rate_mtps", "vddq", "rise_ps", "tx_r", "rx_r", "t_bot_um", "h_below_um",
+        positive = ("data_rate_mtps", "vddq", "ramp_ps", "tx_r", "rx_r", "t_bot_um", "h_below_um",
                     "t_trace_um", "h_above_um", "t_top_um", "sigma", "w1_um", "s1_um", "l1_mm",
                     "w2_um", "vref_step_mv")
         for name in positive:
@@ -121,7 +120,7 @@ class Config:
         if self.planes not in PLANES:
             out.append(f"planes must be one of {', '.join(PLANES)}")
         if not out and self.ramp >= self.ui:
-            out.append(f"the 0-100 % edge ({self.ramp * 1e12:.4g} ps) is not shorter than "
+            out.append(f"the 0-100 % rise time ({self.ramp * 1e12:.4g} ps) is not shorter than "
                        f"one UI ({self.ui * 1e12:.4g} ps)")
         try:
             from .pattern import base_bits
@@ -149,6 +148,11 @@ class Config:
             raw = json.load(fh)
         if not isinstance(raw, dict):
             raise ValueError("not an eyesweep settings file")
+        if "rise_ps" in raw and "ramp_ps" not in raw:  # files from before: 10-90 %
+            try:
+                raw["ramp_ps"] = round(float(raw.pop("rise_ps")) / 0.8, 9)
+            except (TypeError, ValueError):
+                raise ValueError("rise_ps is not a number")
         unknown = sorted(set(raw) - set(cls.__dataclass_fields__))
         if unknown:
             raise ValueError("unknown setting(s): " + ", ".join(unknown))
