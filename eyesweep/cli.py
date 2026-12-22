@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 
+from . import ads
 from .config import Config
 from .report import write_csv, write_html
 from .runner import Runner
@@ -16,6 +17,8 @@ def main(argv=None) -> int:
     ap.add_argument("settings", help="settings saved from the GUI (.json)")
     ap.add_argument("--read-only", action="store_true", help="read what is in the work dir, run nothing")
     ap.add_argument("--force", action="store_true", help="simulate again even where results are stored")
+    ap.add_argument("--ads-export", action="store_true", help="only write the files for ADS (work dir/ads)")
+    ap.add_argument("--ads-compare", action="store_true", help="only compare the ADS results found there")
     args = ap.parse_args(argv)
     try:
         cfg = Config.load(args.settings)
@@ -26,6 +29,19 @@ def main(argv=None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
+    if args.ads_export:
+        print(ads.export(cfg))
+        return 0
+    if args.ads_compare:
+        files = ads.result_files(cfg)
+        if not files:
+            print(f"no ADS result in {ads.ads_dir(cfg)}", file=sys.stderr)
+            return 1
+        rows = [ads.compare(cfg, case, path) for case, path in files]
+        ads.write_table(cfg, rows)
+        for row in ads.table(cfg, rows):
+            print("  ".join(x for x in row if x))
+        return 0 if all(not r.problem and r.match(cfg) for r in rows) else 1
     runner = Runner(cfg, lambda *_: None, force=args.force, simulate=not args.read_only)
     try:
         results = runner.run()

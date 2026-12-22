@@ -10,7 +10,8 @@ import threading
 import traceback
 from dataclasses import replace
 
-from .config import COMMANDS, PATTERNS, PLANES, Config
+from . import ads
+from .config import COMMANDS, PATTERNS, PLANES, Config, case_name
 from .deck import deck_text
 from .eye import picture
 from .pattern import slots
@@ -142,6 +143,60 @@ class EyeView(QtWidgets.QWidget):
             half = self.height_mv / 2000
             p.setPen(QtGui.QPen(QtGui.QColor("#dc3c3d"), 2 if big else 1.2))
             p.drawRect(QtCore.QRectF(at(a, pic.vref + half), at(b, pic.vref - half)))
+        p.end()
+
+
+
+class OverlayView(QtWidgets.QWidget):
+    """HSPICE and ADS at OUT around the largest difference."""
+
+    COLOURS = (("HSPICE", "#257de0"), ("ADS", "#f47230"))
+
+    def __init__(self, title: str, waves, lane: int, t0: float, t1: float, v_range) -> None:
+        super().__init__()
+        self.title, self.v_range, self.t0, self.t1 = title, v_range, t0, t1
+        self.lines = []
+        for time, volts in waves:
+            a, b = time.searchsorted((t0, t1))
+            self.lines.append((time[a:b], volts[a:b, lane]))
+        self.setMinimumSize(420, 200)
+
+    def paintEvent(self, _event) -> None:
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.fillRect(self.rect(), QtGui.QColor("#ffffff"))
+        p.setPen(QtGui.QColor("#191919"))
+        p.drawText(8, 18, self.title)
+        box = QtCore.QRectF(44, 28, self.width() - 56, self.height() - 70)
+        lo, hi = self.v_range
+
+        def at(t, v):
+            return QtCore.QPointF(box.left() + (t - self.t0) / (self.t1 - self.t0) * box.width(),
+                                  box.bottom() - (v - lo) / (hi - lo) * box.height())
+
+        for v in ticks(lo, hi, 5):
+            p.setPen(QtGui.QColor("#dddddd"))
+            p.drawLine(at(self.t0, v), at(self.t1, v))
+            p.setPen(QtGui.QColor("#666666"))
+            p.drawText(QtCore.QRectF(0, at(0, v).y() - 9, 39, 18), Qt.AlignRight | Qt.AlignVCenter, f"{v:.3g}")
+        for t in ticks(self.t0 * 1e9, self.t1 * 1e9, 6):
+            p.setPen(QtGui.QColor("#dddddd"))
+            p.drawLine(at(t * 1e-9, lo), at(t * 1e-9, hi))
+            p.setPen(QtGui.QColor("#666666"))
+            p.drawText(QtCore.QRectF(at(t * 1e-9, lo).x() - 30, box.bottom() + 3, 60, 18), Qt.AlignCenter, f"{t:.5g}")
+        x, y = box.left(), box.bottom() + 32
+        for (name, colour), (time, volt) in zip(self.COLOURS, self.lines):
+            pen = QtGui.QPen(QtGui.QColor(colour), 2)
+            if name == "ADS":
+                pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.drawPolyline(QtGui.QPolygonF([at(t, v) for t, v in zip(time, volt)]))
+            p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + 28, y))
+            p.setPen(QtGui.QColor("#191919"))
+            p.drawText(QtCore.QPointF(x + 34, y + 5), name)
+            x += 110
+        p.setPen(QtGui.QColor("#666666"))
+        p.drawText(QtCore.QPointF(x, y + 5), "Time (ns), voltage (V)")
         p.end()
 
 
@@ -290,8 +345,133 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pattern.setReadOnly(True)
         self.pattern.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         self.tabs.addTab(self.pattern, "Pattern")
+        self.tabs.addTab(self._ads_page(), "ADS check")
         col.addWidget(self.tabs, 1)
         return right
+
+    def _ads_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        line = QtWidgets.QHBoxLayout()
+        line.addWidget(self._button("Export for ADS", self._ads_export))
+        self.btn_compare = self._button("Compare ADS results", self._ads_compare)
+        line.addWidget(self.btn_compare)
+        self.btn_ads_folder = self._button("Open ADS folder", self._ads_folder)
+        line.addWidget(self.btn_ads_folder)
+        line.addStretch(1)
+        lay.addLayout(line)
+        self.ads_note = QtWidgets.QLabel(
+            "Export writes the values, bit sequences and PWL files for ADS into <work dir>/ads. Save the ADS "
+            "waveforms there as s5um_l40mm.csv (space, length), then compare.")
+        self.ads_note.setWordWrap(True)
+        lay.addWidget(self.ads_note)
+        split = QtWidgets.QSplitter(Qt.Vertical)
+        self.ads_table = QtWidgets.QTableWidget()
+        self.ads_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.ads_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.ads_table.itemSelectionChanged.connect(self._ads_show)
+        split.addWidget(self.ads_table)
+        self.ads_area = QtWidgets.QScrollArea()
+        self.ads_area.setWidgetResizable(True)
+        split.addWidget(self.ads_area)
+        split.setStretchFactor(1, 3)
+        lay.addWidget(split, 1)
+        self.ads_rows, self.ads_cfg, self.ads_events = [], None, queue.Queue()
+        self.ads_timer = QtCore.QTimer(self)
+        self.ads_timer.setInterval(150)
+        self.ads_timer.timeout.connect(self._ads_done)
+        return page
+
+    # -- ADS -----------------------------------------------------------
+    def _ads_export(self) -> None:
+        cfg = self._checked()
+        if cfg is None:
+            return
+        try:
+            folder = ads.export(cfg)
+        except OSError as exc:
+            self._warn(str(exc))
+            return
+        self.ads_note.setText(f"Written to {folder}: ads_setup.txt (start here), bitseq.txt, dq*_pwl.csv. "
+                              "Save the ADS waveforms there as "
+                              + ", ".join(f"{case_name(*c)}.csv" for c in ads.corners(cfg)) + ".")
+
+    def _ads_folder(self) -> None:
+        folder = ads.ads_dir(Config(work_dir=self.fields["work_dir"].text().strip() or "."))
+        if os.path.isdir(folder):
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(folder))
+        else:
+            self._warn("Nothing exported yet.")
+
+    def _ads_compare(self) -> None:
+        cfg = self._checked()
+        if cfg is None:
+            return
+        files = ads.result_files(cfg)
+        if not files:
+            self._warn(f"No ADS result such as {case_name(*ads.corners(cfg)[0])}.csv in {ads.ads_dir(cfg)}.")
+            return
+        self.btn_compare.setEnabled(False)
+        self.ads_note.setText(f"Reading {len(files)} ADS file(s)...")
+        self.ads_cfg = cfg
+        events = self.ads_events
+
+        def work():
+            try:
+                rows = [ads.compare(cfg, case, path) for case, path in files]
+                events.put((rows, ads.write_table(cfg, rows)))
+            except Exception:
+                events.put(([], traceback.format_exc()))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.ads_timer.start()
+
+    def _ads_done(self) -> None:
+        try:
+            self.ads_rows, note = self.ads_events.get_nowait()
+        except queue.Empty:
+            return
+        self.ads_timer.stop()
+        self.btn_compare.setEnabled(True)
+        self.ads_note.setText(f"Also written: {note}. Click a row for its eyes." if self.ads_rows else note)
+        head, *rows = ads.table(self.ads_cfg, self.ads_rows)
+        self.ads_table.clear()
+        self.ads_table.setColumnCount(len(head))
+        self.ads_table.setRowCount(len(rows))
+        self.ads_table.setHorizontalHeaderLabels(head)
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                item = QtWidgets.QTableWidgetItem(text)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.ads_table.setItem(i, j, item)
+        self.ads_table.resizeColumnsToContents()
+        good = [i for i, r in enumerate(self.ads_rows) if not r.problem]
+        if good:
+            self.ads_table.selectRow(good[0])
+            self._ads_show()
+
+    def _ads_show(self) -> None:
+        chosen = self.ads_table.selectionModel().selectedRows()
+        if not chosen or chosen[0].row() >= len(self.ads_rows):
+            return
+        r, cfg = self.ads_rows[chosen[0].row()], self.ads_cfg
+        page = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(page)
+        if r.problem:
+            label = QtWidgets.QLabel(r.problem)
+            label.setWordWrap(True)
+            grid.addWidget(label)
+        else:
+            v_range = voltage_range({0: r.hspice, 1: r.ads})
+            for i, (name, res, waves) in enumerate((("HSPICE", r.hspice, r.waves[0]), ("ADS", r.ads, r.waves[1]))):
+                view = EyeView(f"{name}, DQ{r.hspice.lane}\n{res.lane_ew_ps[r.hspice.lane]:.1f} ps"
+                               + (f" at {res.vref:.3f} V" if res.vref == res.vref else ""), v_range)
+                view.show_picture(picture(cfg, res, waves[0], waves[1], r.hspice.lane, 900, 560), cfg.eye_height_mv)
+                grid.addWidget(view, 0, i)
+            lane, t = r.max_at
+            grid.addWidget(OverlayView(f"DQ{lane} around the largest difference ({r.max_mv:.1f} mV), delay taken out",
+                                       r.waves, lane, t - 6 * cfg.ui, t + 6 * cfg.ui, v_range), 1, 0, 1, 2)
+        self.ads_area.setWidget(page)
 
     @staticmethod
     def _button(text, call):

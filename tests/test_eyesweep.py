@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from eyesweep import cli
+from eyesweep import ads, cli
 from eyesweep.config import Config, parse_list
 from eyesweep.deck import deck_text, delay, stop_time
 from eyesweep.eye import evaluate, widest
@@ -222,6 +222,90 @@ class Running(unittest.TestCase):
             self.assertNotIn("/*DATA*/null", fh.read())
 
 
+def ads_file(cfg, case, path, late=37e-12, style="csv", gain=1.0, digits=9):
+    """The stored waveforms written the way ADS might: later, on uneven steps."""
+    t, v = load_waves(cfg, case)
+    grid = np.sort(np.concatenate((t, t[1:-1:5] + 0.3e-12)))
+    cols = [np.interp(grid - late, t, v[:, i]) * gain for i in range(cfg.lanes)]
+    names = [f"TRAN.out{i + 1}" for i in range(cfg.lanes)]
+    with open(path, "w") as fh:
+        if style == "csv":
+            fh.write("time," + ",".join(names) + "\n")
+            np.savetxt(fh, np.column_stack([grid] + cols), delimiter=",", fmt="%.9e")
+        elif style == "units":
+            fh.write("time\t" + "\t".join(names) + "\n")
+            for row in zip(grid, *cols):
+                fh.write(f"{row[0] * 1e9:.{digits}g} nsec\t"
+                         + "\t".join(f"{x * 1e3:.7g} mV" for x in row[1:]) + "\n")
+        else:  # one block per output
+            for name, col in zip(names, cols):
+                fh.write(f"time {name}\n")
+                np.savetxt(fh, np.column_stack([grid, col]), fmt="%.9e")
+                fh.write("\n")
+
+
+class Ads(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cfg = fake_config(cls.tmp.name, l2_mm="40")
+        old, Runner.POLL_S = Runner.POLL_S, 0.1
+        try:
+            Runner(cls.cfg, lambda *_: None, lambda *_: None).run()
+        finally:
+            Runner.POLL_S = old
+        cls.folder = ads.export(cls.cfg)
+        cls.path = os.path.join(cls.folder, "s5um_l40mm.csv")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_export(self):
+        with open(os.path.join(self.folder, "bitseq.txt")) as fh:
+            rows = [line.split() for line in fh]
+        bits = lane_bits(self.cfg)
+        self.assertEqual([r[1].strip('"') for r in rows], ["".join(map(str, b)) for b in bits])
+        pwl = np.loadtxt(os.path.join(self.folder, "dq3_pwl.csv"), delimiter=",", skiprows=1)
+        mid = (np.arange(bits.shape[1]) + 0.7) * self.cfg.ui
+        np.testing.assert_allclose(np.interp(mid, pwl[:, 0], pwl[:, 1]), bits[3] * self.cfg.vddq, atol=1e-6)
+        with open(os.path.join(self.folder, "ads_setup.txt"), encoding="utf-8-sig") as fh:
+            text = fh.read()
+        for part in ("H[1] = 30 um, H[2] = 20 um", "H[1] = 20 um, H[2] = 30 um", "s25um_l40mm.csv"):
+            self.assertIn(part, text)
+
+    def test_same_waveforms_match_in_every_layout(self):
+        for style in ("csv", "units", "blocks"):
+            ads_file(self.cfg, (5.0, 40.0), self.path, style=style)
+            r = ads.compare(self.cfg, (5.0, 40.0), self.path)
+            self.assertEqual(r.problem, "", style)
+            self.assertAlmostEqual(r.delay_ps, 37, delta=0.3)
+            self.assertLess(abs(r.ew_diff_ps), 0.6)
+            self.assertLess(r.rms_mv, 1.0)
+            self.assertEqual(r.hspice.lane, r.ads.lane)
+            self.assertTrue(r.match(self.cfg))
+
+    def test_a_different_channel_is_noticed(self):
+        ads_file(self.cfg, (25.0, 40.0), self.path)
+        r = ads.compare(self.cfg, (5.0, 40.0), self.path)
+        self.assertFalse(r.match(self.cfg))
+        self.assertGreater(r.ew_diff_ps, 0)
+
+    def test_unusable_files_say_why(self):
+        ads_file(self.cfg, (5.0, 40.0), self.path, style="units", digits=3)
+        self.assertIn("more digits", ads.compare(self.cfg, (5.0, 40.0), self.path).problem)
+        ads_file(self.cfg, (5.0, 40.0), self.path)
+        with open(self.path) as fh:
+            lines = fh.readlines()
+        with open(self.path, "w") as fh:
+            fh.writelines(lines[:len(lines) // 2])
+        self.assertIn("ends at", ads.compare(self.cfg, (5.0, 40.0), self.path).problem)
+        with open(self.path, "w") as fh:
+            fh.writelines(",".join(x.strip().split(",")[:4]) + "\n" for x in lines)
+        self.assertIn("no column for out4", ads.compare(self.cfg, (5.0, 40.0), self.path).problem)
+        self.assertIn("no HSPICE result", ads.compare(self.cfg, (7.0, 40.0), self.path).problem)
+
+
 class Window(unittest.TestCase):
     def test_run_from_the_window(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -252,6 +336,13 @@ class Window(unittest.TestCase):
             self.assertEqual(len(win.eye_views), 4)
             self.assertTrue(all(v.pic is not None for v in win.eye_views.values()))
             self.assertEqual(len({v.v_range for v in win.eye_views.values()}), 1)
+            ads_file(win.config(), (5.0, 40.0), os.path.join(ads.export(win.config()), "s5um_l40mm.csv"))
+            win._ads_compare()
+            end = time.time() + 60
+            while not win.btn_compare.isEnabled() and time.time() < end:
+                app.processEvents()
+                time.sleep(0.02)
+            self.assertEqual(win.ads_table.item(0, 13).text(), "match")
             win.close()
 
 

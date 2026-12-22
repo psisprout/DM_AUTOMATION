@@ -77,6 +77,17 @@ DQ2  V  A  A  V
 * `s5um_l20mm/`처럼 case마다 폴더: `case.sp`, 시뮬레이터 출력, `waves.npz`(파형).
   기본 설정이면 case당 약 20 MB입니다. `waves.npz`만 남기고 지워도 다시 계산할 수 있습니다.
 
+### ADS와 비교 (*ADS check* 탭)
+
+1. *Export for ADS*: `<작업 폴더>/ads/`에 `ads_setup.txt`(MLSUBSTRATE3, ML8CTL_C, 소스, Transient에 넣을 값),
+   `bitseq.txt`(DQ별 VtBitSeq용 bit열), `dq*_pwl.csv`(같은 소스의 시간-전압 점)를 씁니다.
+2. ADS에서 돌린 OUT 파형을 같은 폴더에 `s5um_l40mm.csv`처럼 저장합니다. 열은 `time, out1 ... out8`입니다.
+3. *Compare ADS results*: ADS 파형도 eyesweep의 eye 계산에 넣어 EW, best Vref, worst DQ를 비교하고
+   `compare.csv`를 씁니다. 줄을 누르면 두 eye와, 차이가 가장 큰 곳의 파형이 겹쳐 나옵니다.
+
+두 파형의 시간 차이는 자동으로 맞춘 뒤 전압 차이를 구하고, 맞춘 값은 *ADS delay*에 나옵니다.
+EW 차이가 3 % UI 이내면 `match`입니다. 창 없이는 `python -m eyesweep.cli settings.json --ads-export` / `--ads-compare`.
+
 ### 모델 범위
 
 * 두 구간은 HSPICE 2D field solver로 만든 W-element입니다. 구간 사이는 pitch 변화 없이 바로 잇고, via와 bump는 없습니다.
