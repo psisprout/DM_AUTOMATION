@@ -135,6 +135,7 @@
   .cx-cur .cx-cbar button, .cx-cur .cx-cbar label { font-size: 12px; }
   .cx-cur .cx-cbar button { padding: 0 6px; }
   .cx-ctab { max-height: 240px; overflow: auto; }
+  .cx-plot.cx-near, .cx-plot.cx-near *, .cx-plot.cx-dragging, .cx-plot.cx-dragging * { cursor: ew-resize !important; }
   .cx-ctab table { border-collapse: collapse; font-size: 12px; width: 100%; }
   .cx-ctab th, .cx-ctab td { border-bottom: 1px solid var(--line); padding: 1px 6px; text-align: right; white-space: nowrap; }
   .cx-ctab th:first-child, .cx-ctab td:first-child { text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
@@ -682,11 +683,11 @@
       '<details class="cx-cur"><summary></summary><div class="cx-cbar">' +
       '<input type="number" class="cx-cx" placeholder="x" step="any" title="X of a new cursor">' +
       '<button class="cx-cadd">Add</button>' +
-      '<label title="While ticked, a click on a curve puts a cursor at that point"><input type="checkbox" class="cx-cclick"> click on plot adds</label>' +
+      '<label title="While ticked, a click anywhere on the plot puts a cursor there (Alt+click does it any time); hold the button to drag it into place"><input type="checkbox" class="cx-cclick"> click on plot adds</label>' +
       '<button class="cx-cclr" title="Remove every cursor">Clear</button>' +
       '<button class="cx-cexp" title="Download the values at the cursors (CSV), in the table\'s order">Export CSV</button>' +
       '<label title="Show only the first N rows of the table (after sorting); empty = all">top <input type="number" class="cx-ctop" min="1" step="1" placeholder="all"></label>' +
-      '<span class="muted" style="font-size:11px">drag a cursor line to move it · click a column head to sort (high → low, low → high, plot order)</span></div>' +
+      '<span class="muted" style="font-size:11px">drag a cursor line (or its label) to move it · Alt+click on the plot adds one · ←/→ step the last one touched a sample (Shift: 10), Delete removes it · click a column head to sort (high → low, low → high, plot order)</span></div>' +
       '<div class="cx-ctab"></div></details>';
     var q = function (s) { return card.querySelector(s); };
     q(".cx-ttl").value = p.title;
@@ -815,16 +816,7 @@
       if (el.value === "" || !isFinite(+el.value)) p.cursors.splice(j, 1); else p.cursors[j] = +el.value;
       render(p, true); save(); });
     q(".cx-ctab").addEventListener("click", function (ev) {
-      if (ev.target.classList.contains("cx-cdel")) {
-        var j = +ev.target.dataset.j;
-        p.cursors.splice(j, 1);
-        if (p.csort && /^\d+$/.test(p.csort.k)) {  // the sorted column moves or goes with its cursor
-          var k = +p.csort.k;
-          if (k === j) p.csort = null; else if (k > j) p.csort.k = String(k - 1);
-        }
-        if (p.csort && p.csort.k === "d" && p.cursors.length !== 2) p.csort = null;
-        render(p, true); save(); return;
-      }
+      if (ev.target.classList.contains("cx-cdel")) { dropCursor(p, +ev.target.dataset.j); return; }
       var th = ev.target.closest("th[data-k]");
       if (!th || ev.target.closest("input, button")) return;
       var key = th.dataset.k, cur = p.csort && p.csort.k === key ? p.csort.dir : 0;
@@ -1049,23 +1041,21 @@
     var shapes = S.markers ? Object.keys(marks).map(function (x) {
       return { type: "line", xref: "x", yref: "paper", x0: +x, x1: +x, y0: 0, y1: 1,
                line: { color: css("--muted"), width: 1, dash: "dot" } }; }) : [];
-    // cursors: a draggable line each, the X on top, a dot where it crosses every shown curve
-    var nFixed = shapes.length, annotations = [];
+    // cursors: a line each (dragged with the mouse, see hookCursorDrag), the X on top,
+    // a dot where it crosses every shown curve
+    var annotations = [], cmap = {};
     p.cursors.forEach(function (cx, j) {
       var xv = p.xlog ? (cx > 0 ? Math.log10(cx) : null) : cx;
       if (xv === null) return;
-      shapes.push({ type: "line", xref: "x", yref: "paper", x0: xv, x1: xv, y0: 0, y1: 1, editable: true,
-                    line: { color: ink, width: 1.2, dash: "dash" } });
+      var on = isActive(p, j), dots = cursorDots(cv, j, cx);
+      cmap[j] = { s: shapes.length, a: annotations.length, t: traces.length };
+      shapes.push({ type: "line", xref: "x", yref: "paper", x0: xv, x1: xv, y0: 0, y1: 1,
+                    line: { color: on ? css("--accent") : ink, width: on ? 2 : 1.2, dash: "dash" } });
       annotations.push({ x: xv, xref: "x", y: 1, yref: "paper", yanchor: "bottom", showarrow: false,
-                         text: "C" + (j + 1) + ": " + fmt(cx), font: { size: 10, color: ink },
+                         text: cursorLabel(j, cx, on), font: { size: 10, color: on ? css("--accent") : ink },
                          bgcolor: css("--card"), borderpad: 1 });
-      var px = [], py = [], pc = [], pt = [];
-      cv.rows.forEach(function (r) {
-        var v = r.ys[j]; if (v === null) return;
-        px.push(cx); py.push(v); pc.push(r.color); pt.push(r.name);
-      });
-      if (px.length) traces.push({ x: px, y: py, type: "scatter", mode: "markers", showlegend: false,
-        marker: { color: pc, size: 6, line: { color: ink, width: 0.5 } }, text: pt,
+      traces.push({ x: dots.x, y: dots.y, type: "scatter", mode: "markers", showlegend: false,
+        marker: { color: dots.c, size: 6, line: { color: ink, width: 0.5 } }, text: dots.t,
         hovertemplate: "C" + (j + 1) + " %{x:.4g}, %{y:.4g}<extra>%{text}</extra>" });
     });
     var layout = { title: { text: esc(p.title), font: { size: 13 } }, margin: { l: 56, r: 12, t: 34, b: 42 },
@@ -1096,23 +1086,12 @@
     }
     Plotly.react(el, traces, layout, { responsive: true, displaylogo: false });
     el.dataset.drawn = 1;
-    el._nFixed = nFixed;
+    el._cmap = cmap;
     if (!el._cursorHooks) {
       el._cursorHooks = true;
-      // a dragged cursor line: its new X
-      el.on("plotly_relayout", function (ev) {
-        var moved = false;
-        Object.keys(ev).forEach(function (k) {
-          var m = /^shapes\[(\d+)\]\.x0$/.exec(k); if (!m) return;
-          var j = +m[1] - (el._nFixed || 0); if (j < 0 || j >= p.cursors.length) return;
-          var v = +ev[k]; if (p.xlog) v = Math.pow(10, v);
-          if (isFinite(v)) { p.cursors[j] = +v.toPrecision(6); moved = true; }
-        });
-        if (moved) { render(p, true); save(); }
-      });
+      hookCursorDrag(p, el);
       el.on("plotly_click", function (ev) {
         if (!cards[p.id] || !ev.points.length) return;
-        if (cards[p.id].querySelector(".cx-cclick").checked) { addCursor(p, +ev.points[0].x); return; }
         var c = ev.points[0].curveNumber;
         if (c < p.items.length) choose(p, c, ev.event || {});
       });
@@ -1204,6 +1183,167 @@
     var c = cards[p.id]; if (c) c.querySelector(".cx-cur").open = true;
     render(p, true); save();
   }
+  function dropCursor(p, j) {
+    p.cursors.splice(j, 1);
+    if (p.csort && /^\d+$/.test(p.csort.k)) {  // the sorted column moves or goes with its cursor
+      var k = +p.csort.k;
+      if (k === j) p.csort = null; else if (k > j) p.csort.k = String(k - 1);
+    }
+    if (p.csort && p.csort.k === "d" && p.cursors.length !== 2) p.csort = null;
+    if (act && act.id === p.id) act = act.j === j ? null : { id: p.id, j: act.j > j ? act.j - 1 : act.j };
+    render(p, true); save();
+  }
+  function cursorLabel(j, cx, on) { var t = "C" + (j + 1) + ": " + fmt(cx); return on ? "<b>" + t + "</b>" : t; }
+  function cursorDots(cv, j, cx) {
+    var d = { x: [], y: [], c: [], t: [] };
+    cv.rows.forEach(function (r) {
+      var v = r.ys[j]; if (v === null) return;
+      d.x.push(cx); d.y.push(v); d.c.push(r.color); d.t.push(r.name);
+    });
+    return d;
+  }
+
+  // ---------------------------------------------------------------- moving cursors with the mouse
+  // A cursor line (or its label) under the pointer follows it while the button is held.
+  // Alt+click on the plot - or any click there with "click on plot adds" ticked - puts a new
+  // one there, and it follows the pointer until the button is let go. The last cursor touched
+  // is the active one: ←/→ step it a sample of the first shown curve (Shift: 10), Delete or
+  // Backspace removes it; a click anywhere else, or Esc, lets it go.
+  var act = null;          // { id: pane id, j: cursor index }: the one the keys move
+  var touched = false;     // this press took a cursor
+  function isActive(p, j) { return !!act && act.id === p.id && act.j === j; }
+  function paneOf(id) { return S.panes.filter(function (p) { return p.id === id; })[0]; }
+  function geom(el) {      // the plot area on the screen, and its X axis
+    var fl = el._fullLayout, svg = el.querySelector(".main-svg");
+    if (!fl || !fl.xaxis || !fl.xaxis.p2l || !svg) return null;
+    var r = svg.getBoundingClientRect();
+    return { xa: fl.xaxis, x0: r.left + fl.xaxis._offset, w: fl.xaxis._length,
+             y0: r.top + fl.yaxis._offset, h: fl.yaxis._length };
+  }
+  function cursorPx(p, g, cx) {
+    var v = p.xlog ? (cx > 0 ? Math.log10(cx) : null) : cx;
+    return v === null ? null : g.x0 + g.xa.l2p(v);
+  }
+  function pxCursor(p, g, px) {  // the X under a screen point, kept inside the plot
+    px = Math.min(Math.max(px, g.x0), g.x0 + g.w);
+    var v = g.xa.p2l(px - g.x0); if (p.xlog) v = Math.pow(10, v);
+    return isFinite(v) ? +v.toPrecision(6) : null;
+  }
+  function cursorAt(p, el, x, y, slop) {  // the cursor under the pointer, or -1
+    var g = p.cursors.length && geom(el);
+    if (!g || y < g.y0 - 22 || y > g.y0 + g.h) return -1;
+    var best = -1, bd = Infinity;
+    p.cursors.forEach(function (cx, j) {
+      var px = cursorPx(p, g, cx); if (px === null) return;
+      var d = Math.abs(x - px), lim = y < g.y0 ? Math.max(slop, 34) : slop;  // the label above is wider
+      if (d <= lim && d < bd) { bd = d; best = j; }
+    });
+    return best;
+  }
+  // while a cursor moves: its line, label, dots and the table, without drawing the curves again
+  function moveQuick(p, el, j) {
+    var m = el._cmap && el._cmap[j], cx = p.cursors[j]; if (!m) return;
+    var xv = p.xlog ? (cx > 0 ? Math.log10(cx) : null) : cx; if (xv === null) return;
+    var lay = {}, cv = cursorValues(p), d = cursorDots(cv, j, cx);
+    lay["shapes[" + m.s + "].x0"] = xv; lay["shapes[" + m.s + "].x1"] = xv;
+    lay["annotations[" + m.a + "].x"] = xv; lay["annotations[" + m.a + "].text"] = cursorLabel(j, cx, true);
+    Plotly.update(el, { x: [d.x], y: [d.y], text: [d.t], "marker.color": [d.c] }, lay, [m.t]);
+    var card = cards[p.id]; if (card) card.querySelector(".cx-ctab").innerHTML = cursorTable(p, cv);
+  }
+  function hookCursorDrag(p, el) {
+    var drag = null, frame = 0;
+    function start(ev, x, y, slop) {
+      if (!p.items.length || ev.button > 0) return false;
+      var g = geom(el); if (!g) return false;
+      var j = cursorAt(p, el, x, y, slop), card = cards[p.id];
+      if (j < 0) {
+        var inside = x >= g.x0 && x <= g.x0 + g.w && y >= g.y0 && y <= g.y0 + g.h;
+        if (!inside || !(ev.altKey || (card && card.querySelector(".cx-cclick").checked))) return false;
+        var v = pxCursor(p, g, x); if (v === null) return false;
+        p.cursors.push(v); j = p.cursors.length - 1;
+        if (card) card.querySelector(".cx-cur").open = true;
+      }
+      ev.preventDefault(); ev.stopPropagation();   // not a zoom box, not a click on a curve
+      touched = true; act = { id: p.id, j: j };
+      var at = cursorPx(p, g, p.cursors[j]);
+      drag = { j: j, off: at === null ? 0 : x - at };  // the line keeps its place under the pointer
+      el.classList.add("cx-dragging"); el.classList.remove("cx-near");
+      render(p, true);                              // it stands out (a new one appears)
+      return true;
+    }
+    function move(x) {
+      if (!drag) return;
+      var g = geom(el), v = g && pxCursor(p, g, x - drag.off);
+      if (v === null || v === undefined || v === p.cursors[drag.j]) return;
+      p.cursors[drag.j] = v;
+      if (!frame) frame = requestAnimationFrame(function () { frame = 0; if (drag) moveQuick(p, el, drag.j); });
+    }
+    function end() {
+      if (!drag) return;
+      drag = null; if (frame) cancelAnimationFrame(frame); frame = 0;
+      el.classList.remove("cx-dragging");
+      window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", end);
+      window.removeEventListener("touchmove", onTouchMove); window.removeEventListener("touchend", end);
+      window.removeEventListener("touchcancel", end);
+      render(p, true); save();
+    }
+    function onMove(ev) { move(ev.clientX); }
+    function onTouchMove(ev) { if (ev.touches.length) { ev.preventDefault(); move(ev.touches[0].clientX); } }
+    // capture: before plotly's own drag layer sees the press
+    el.addEventListener("mousedown", function (ev) {
+      if (!start(ev, ev.clientX, ev.clientY, 6)) return;
+      window.addEventListener("mousemove", onMove); window.addEventListener("mouseup", end);
+    }, true);
+    el.addEventListener("touchstart", function (ev) {
+      if (ev.touches.length !== 1 || !start(ev, ev.touches[0].clientX, ev.touches[0].clientY, 14)) return;
+      window.addEventListener("touchmove", onTouchMove, { passive: false });
+      window.addEventListener("touchend", end); window.addEventListener("touchcancel", end);
+    }, { capture: true, passive: false });
+    el.addEventListener("mousemove", function (ev) {
+      if (!drag) el.classList.toggle("cx-near", cursorAt(p, el, ev.clientX, ev.clientY, 6) >= 0);
+    });
+    el.addEventListener("mouseleave", function () { el.classList.remove("cx-near"); });
+  }
+  // a cursor a sample (or n samples) along the first shown curve; a pixel without one
+  function stepCursor(p, j, dir, n) {
+    var cx = p.cursors[j], t = p.items.filter(function (t) { return !t.hidden; })[0];
+    var xa = t ? xs(D.series[BYID[t.id]][2]) : [], len = xa.length;
+    if (len > 1 && xa[len - 1] > xa[0]) {
+      var lo = -1, hi = len;  // the last sample at or before the cursor
+      while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (xa[mid] <= cx) lo = mid; else hi = mid; }
+      var tol = 0.01 * (xa[1] - xa[0]), i;
+      if (lo + 1 < len && Math.abs(xa[lo + 1] - cx) <= tol) lo += 1;   // on a sample (the X is rounded)
+      var on = lo >= 0 && Math.abs(xa[lo] - cx) <= tol;
+      i = dir > 0 ? lo + n : on ? lo - n : lo - n + 1;
+      p.cursors[j] = +(+xa[Math.max(0, Math.min(len - 1, i))]).toPrecision(6);
+    } else {
+      var el = cards[p.id] && cards[p.id].querySelector(".cx-plot"), g = el && geom(el);
+      var px = g && cursorPx(p, g, cx); if (px === null || px === undefined) return;
+      var v = pxCursor(p, g, px + dir * n); if (v !== null) p.cursors[j] = v;
+    }
+  }
+  document.addEventListener("mousedown", function () {
+    touched = false;
+    setTimeout(function () {
+      if (touched || !act) return;
+      var p = paneOf(act.id); act = null; if (p) render(p, true);
+    }, 0);
+  }, true);
+  document.addEventListener("keydown", function (e) {
+    var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA");
+    if (!act || typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    var p = paneOf(act.id);
+    if (!p || act.j >= p.cursors.length) { act = null; return; }
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      stepCursor(p, act.j, e.key === "ArrowRight" ? 1 : -1, e.shiftKey ? 10 : 1);
+      render(p, true); save();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault(); dropCursor(p, act.j);
+    } else if (e.key === "Escape") {
+      act = null; render(p, true);
+    }
+  });
   function csvCell(v) { v = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
   function cursorCsv(ps) {
     var out = [["plot", "trace", "cursor", D.xlabel || "x", D.ylabel || "y"].map(csvCell).join(",")];
