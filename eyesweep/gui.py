@@ -443,8 +443,10 @@ class MainWindow(QtWidgets.QMainWindow):
             for j, text in enumerate(row):
                 item = QtWidgets.QTableWidgetItem(text)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                item.setToolTip(text)
                 self.ads_table.setItem(i, j, item)
         self.ads_table.resizeColumnsToContents()
+        self.ads_table.setColumnWidth(2, min(self.ads_table.columnWidth(2), 260))
         good = [i for i, r in enumerate(self.ads_rows) if not r.problem]
         if good:
             self.ads_table.selectRow(good[0])

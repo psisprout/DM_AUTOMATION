@@ -300,20 +300,20 @@ def result_files(cfg: Config) -> List[Tuple[Case, str]]:
 
 def table(cfg: Config, rows: List[Comparison]) -> List[List[str]]:
     """Header and one row per case, for the CSV, the window and the console."""
-    out = [["Space (µm)", "Length (mm)", "EW HSPICE (ps)", "EW ADS (ps)", "EW diff (ps)", "EW diff (% UI)",
+    out = [["Space (µm)", "Length (mm)", "Result", "EW HSPICE (ps)", "EW ADS (ps)", "EW diff (ps)", "EW diff (% UI)",
             "Vref HSPICE (V)", "Vref ADS (V)", "Worst HSPICE", "Worst ADS", "ADS delay (ps)",
-            "RMS diff (mV)", "Max diff (mV)", "Result"]]
+            "RMS diff (mV)", "Max diff (mV)"]]
     for r in rows:
         head = [f"{r.case[0]:g}", f"{r.case[1]:g}"]
         if r.problem:
-            out.append(head + [""] * 11 + [r.problem])
+            out.append(head + [r.problem] + [""] * 11)
             continue
         h, a = r.hspice, r.ads
-        out.append(head + [f"{h.ew_ps:.2f}", f"{a.ew_ps:.2f}", f"{r.ew_diff_ps:+.2f}",
+        out.append(head + ["match" if r.match(cfg) else f"over {LIMIT_UI * 100:g} % UI"]
+                   + [f"{h.ew_ps:.2f}", f"{a.ew_ps:.2f}", f"{r.ew_diff_ps:+.2f}",
                            f"{r.ew_diff_ps * 1e-10 / cfg.ui:+.2f}"]
                    + ["none" if math.isnan(x.vref) else f"{x.vref:.3f}" for x in (h, a)]
-                   + [f"DQ{h.lane}", f"DQ{a.lane}", f"{r.delay_ps:+.2f}", f"{r.rms_mv:.2f}", f"{r.max_mv:.2f}",
-                      "match" if r.match(cfg) else f"over {LIMIT_UI * 100:g} % UI"])
+                   + [f"DQ{h.lane}", f"DQ{a.lane}", f"{r.delay_ps:+.2f}", f"{r.rms_mv:.2f}", f"{r.max_mv:.2f}"])
     return out
 
 

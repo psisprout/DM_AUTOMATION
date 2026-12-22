@@ -342,7 +342,7 @@ class Window(unittest.TestCase):
             while not win.btn_compare.isEnabled() and time.time() < end:
                 app.processEvents()
                 time.sleep(0.02)
-            self.assertEqual(win.ads_table.item(0, 13).text(), "match")
+            self.assertEqual(win.ads_table.item(0, 2).text(), "match")
             win.close()
 
 
