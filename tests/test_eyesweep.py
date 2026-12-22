@@ -245,8 +245,13 @@ class Window(unittest.TestCase):
                 Runner.POLL_S = old
             self.assertEqual(len(win.results), 4)
             self.assertTrue(win.btn_report.isEnabled())
-            win._matrix_clicked(1, 0)
-            self.assertIsNotNone(win.eye.pic)
+            win.matrix.selectAll()
+            win._draw_selected()
+            while win.eye_queue:
+                app.processEvents()
+            self.assertEqual(len(win.eye_views), 4)
+            self.assertTrue(all(v.pic is not None for v in win.eye_views.values()))
+            self.assertEqual(len({v.v_range for v in win.eye_views.values()}), 1)
             win.close()
 
 

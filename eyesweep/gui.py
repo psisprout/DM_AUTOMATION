@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import sys
@@ -14,7 +15,7 @@ from .deck import deck_text
 from .eye import picture
 from .pattern import slots
 from .qtcompat import QtCore, QtGui, QtWidgets
-from .report import METRICS, passes, ramp_colour, rgba, write_csv, write_html
+from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_html
 from .runner import Runner, load_waves
 
 Qt = QtCore.Qt
@@ -73,16 +74,32 @@ FORM = (
 CHOICES = {"pattern": PATTERNS, "planes": PLANES}
 
 
+def ticks(lo: float, hi: float, n: int):
+    raw = (hi - lo) / n
+    power = 10.0 ** math.floor(math.log10(raw))
+    step = next(m * power for m in (1, 2, 5, 10) if m * power >= raw * 0.999)
+    k = math.ceil(lo / step - 1e-9)
+    while k * step <= hi + step * 1e-9:
+        yield k * step
+        k += 1
+
+
 class EyeView(QtWidgets.QWidget):
-    """Overlay picture with axes, Vref and the measured opening."""
+    """One eye with axes, Vref and the measured opening."""
 
-    def __init__(self) -> None:
+    def __init__(self, title: str, v_range) -> None:
         super().__init__()
-        self.pic, self.title, self.height_mv = None, "", 0.0
-        self.setMinimumSize(420, 300)
+        self.title, self.v_range = title, v_range
+        self.pic = self.image = None
+        self.height_mv, self.note = 0.0, "drawing..."
+        self.setMinimumSize(215, 195)
 
-    def show_picture(self, pic, title: str, height_mv: float) -> None:
-        self.pic, self.title, self.height_mv = pic, title, height_mv
+    def show_picture(self, pic, height_mv: float) -> None:
+        rows, cols = pic.density.shape
+        self._data = rgba(pic).tobytes()  # the image uses this memory
+        self.image = QtGui.QImage(self._data, cols, rows, cols * 4, QtGui.QImage.Format_RGBA8888)
+        pic.density = None
+        self.pic, self.height_mv = pic, height_mv
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -90,33 +107,40 @@ class EyeView(QtWidgets.QWidget):
         p.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(), QtGui.QColor("#ffffff"))
         p.setPen(QtGui.QColor("#191919"))
-        p.drawText(12, 20, self.title)
-        if self.pic is None:
-            p.end()
-            return
-        pic, box = self.pic, QtCore.QRectF(60, 32, self.width() - 76, self.height() - 76)
+        for i, text in enumerate(self.title.split("\n")):
+            p.drawText(QtCore.QRectF(6, 3 + 18 * i, self.width() - 12, 18), Qt.AlignLeft | Qt.AlignVCenter, text)
+        big = self.width() > 500
+        left, below = 44, 44 if big else 24
+        box = QtCore.QRectF(left, 46, self.width() - left - 10, self.height() - 46 - below)
+        lo, hi = self.v_range
 
         def at(x, v):
             return QtCore.QPointF(box.left() + (x + 1) / 2 * box.width(),
-                                  box.bottom() - (v - pic.v_min) / (pic.v_max - pic.v_min) * box.height())
+                                  box.bottom() - (v - lo) / (hi - lo) * box.height())
 
-        for i in range(5):
-            v, x = pic.v_min + (pic.v_max - pic.v_min) * i / 4, -1 + i / 2
+        for v in ticks(lo, hi, 5):
             p.setPen(QtGui.QColor("#dddddd"))
             p.drawLine(at(-1, v), at(1, v))
-            p.drawLine(at(x, pic.v_min), at(x, pic.v_max))
             p.setPen(QtGui.QColor("#666666"))
-            p.drawText(QtCore.QRectF(0, at(-1, v).y() - 9, 54, 18), Qt.AlignRight | Qt.AlignVCenter, f"{v:.3f}")
-            p.drawText(QtCore.QRectF(at(x, 0).x() - 30, box.bottom() + 4, 60, 18), Qt.AlignCenter, f"{x:g}")
-        p.drawText(QtCore.QRectF(box.left(), box.bottom() + 22, box.width(), 18), Qt.AlignCenter,
-                   "Time (UI), voltage (V)")
-        data = rgba(pic).tobytes()
-        rows, cols = pic.density.shape
-        p.drawImage(box, QtGui.QImage(data, cols, rows, cols * 4, QtGui.QImage.Format_RGBA8888))
+            p.drawText(QtCore.QRectF(0, at(-1, v).y() - 9, left - 5, 18), Qt.AlignRight | Qt.AlignVCenter, f"{v:.3g}")
+        for x in (-1, -0.5, 0, 0.5, 1):
+            p.setPen(QtGui.QColor("#dddddd"))
+            p.drawLine(at(x, lo), at(x, hi))
+            p.setPen(QtGui.QColor("#666666"))
+            p.drawText(QtCore.QRectF(at(x, lo).x() - 30, box.bottom() + 3, 60, 18), Qt.AlignCenter, f"{x:g}")
+        if big:
+            p.drawText(QtCore.QRectF(box.left(), box.bottom() + 22, box.width(), 18), Qt.AlignCenter,
+                       "Time (UI), voltage (V)")
+        if self.pic is None:
+            p.drawText(box, Qt.AlignCenter, self.note)
+            p.end()
+            return
+        pic = self.pic
+        p.drawImage(QtCore.QRectF(at(-1, pic.v_max), at(1, pic.v_min)), self.image)
         a, b = pic.mask
         if b > a:
             half = self.height_mv / 2000
-            p.setPen(QtGui.QPen(QtGui.QColor("#dc3c3d"), 2))
+            p.setPen(QtGui.QPen(QtGui.QColor("#dc3c3d"), 2 if big else 1.2))
             p.drawRect(QtCore.QRectF(at(a, pic.vref + half), at(b, pic.vref - half)))
         p.end()
 
@@ -131,6 +155,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self._drain)
+        self.eye_cases, self.eye_queue = [], []
+        self.eye_timer = QtCore.QTimer(self)  # one eye at a time: the window stays usable
+        self.eye_timer.setInterval(0)
+        self.eye_timer.timeout.connect(self._draw_next)
 
         split = QtWidgets.QSplitter()
         split.addWidget(self._settings_panel())
@@ -227,27 +255,35 @@ class MainWindow(QtWidgets.QMainWindow):
         self.metric = QtWidgets.QComboBox()
         self.metric.addItems([m[1] for m in METRICS])
         self.metric.currentIndexChanged.connect(self._fill_matrix)
-        lay.addWidget(self.metric)
+        line = QtWidgets.QHBoxLayout()
+        line.addWidget(self.metric, 1)
+        self.btn_eyes = self._button("Draw eyes of the selected cells", self._draw_selected)
+        line.addWidget(self.btn_eyes)
+        lay.addLayout(line)
         self.matrix = QtWidgets.QTableWidget()
-        self.matrix.cellClicked.connect(self._matrix_clicked)
+        self.matrix.setStyleSheet("QTableWidget::item:selected { background: #f47230; color: #191919; }")
+        self.matrix.cellDoubleClicked.connect(lambda *_: self._draw_selected())
         lay.addWidget(self.matrix)
-        lay.addWidget(QtWidgets.QLabel("Darker is higher. Click a cell to see its eye. "
-                                       "FAIL: below the target. *: best Vref is at the edge of the sweep."))
+        note = QtWidgets.QLabel("Darker is higher. Drag, Ctrl / Shift-click or click a heading to select "
+                                       "cells (orange), then draw their eyes. "
+                                       "FAIL: below the target. *: best Vref is at the edge of the sweep.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
         self.tabs.addTab(page, "Space x length")
 
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
         line = QtWidgets.QHBoxLayout()
-        self.eye_case, self.eye_lane = QtWidgets.QComboBox(), QtWidgets.QComboBox()
-        self.eye_case.setMinimumContentsLength(24)
-        self.eye_case.currentIndexChanged.connect(lambda *_: self._select_worst())
-        self.eye_lane.currentIndexChanged.connect(self._draw_eye)
-        for w in (QtWidgets.QLabel("Case"), self.eye_case, QtWidgets.QLabel("Lane"), self.eye_lane):
-            line.addWidget(w)
+        self.eye_lane = QtWidgets.QComboBox()
+        self.eye_lane.currentIndexChanged.connect(self._draw_eyes)
+        line.addWidget(QtWidgets.QLabel("Lane"))
+        line.addWidget(self.eye_lane)
+        line.addWidget(QtWidgets.QLabel("Every eye has the same voltage axis. Red box: opening at the eye height."))
         line.addStretch(1)
         lay.addLayout(line)
-        self.eye = EyeView()
-        lay.addWidget(self.eye, 1)
+        self.eye_area = QtWidgets.QScrollArea()
+        self.eye_area.setWidgetResizable(True)
+        lay.addWidget(self.eye_area, 1)
         self.tabs.addTab(page, "Eye")
 
         self.pattern = QtWidgets.QPlainTextEdit()
@@ -391,7 +427,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.progress.setMaximum(len(self.rows))
         self.progress.setValue(0)
         self._ended = set()
-        self.eye_case.clear()
+        self.eye_cases = []
+        self.eye_lane.blockSignals(True)
+        self.eye_lane.clear()
+        self.eye_lane.addItems(["Worst DQ of each case"] + [f"DQ{i}" for i in range(cfg.lanes)])
+        self.eye_lane.blockSignals(False)
+        self._draw_eyes()
         self._fill_matrix()
         self.btn_run.setEnabled(False)
         self.btn_read.setEnabled(False)
@@ -469,7 +510,6 @@ class MainWindow(QtWidgets.QMainWindow):
         for c, text in ((3, f"{result.ew_ps:.1f}"), (4, f"{result.vref:.3f}" if result.vref == result.vref else "none"),
                         (5, f"DQ{result.lane}"), (6, "" if ok is None else "PASS" if ok else "FAIL")):
             self.cases.item(i, c).setText(text)
-        self.eye_case.addItem(f"space {case[0]:g} µm, length {case[1]:g} mm", case)
         return True
 
     # -- results -------------------------------------------------------
@@ -479,6 +519,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         key, _title, digits = METRICS[self.metric.currentIndex()]
         spaces, lengths = cfg.spaces(), cfg.lengths()
+        chosen = [(i.row(), i.column()) for i in self.matrix.selectedIndexes()]
         self.matrix.setRowCount(len(lengths))
         self.matrix.setColumnCount(len(spaces))
         self.matrix.setHorizontalHeaderLabels([f"{s:g} µm" for s in spaces])
@@ -503,44 +544,58 @@ class MainWindow(QtWidgets.QMainWindow):
                         item.setBackground(QtGui.QColor(*rgb))
                         item.setForeground(QtGui.QColor("#ffffff" if dark else "#191919"))
                 self.matrix.setItem(i, j, item)
+                item.setSelected((i, j) in chosen)
 
-    def _matrix_clicked(self, row: int, col: int) -> None:
+    def _draw_selected(self) -> None:
         cfg = self.result_cfg
-        case = (cfg.spaces()[col], cfg.lengths()[row])
-        for i in range(self.eye_case.count()):
-            if tuple(self.eye_case.itemData(i)) == case:
-                self.eye_case.setCurrentIndex(i)
-                self._select_worst()
-                self.tabs.setCurrentIndex(2)
-
-    def _select_worst(self) -> None:
-        case = self.eye_case.currentData()
-        self.eye_lane.blockSignals(True)
-        self.eye_lane.clear()
-        if case is not None:
-            r = self.results[tuple(case)]
-            for i, ew in enumerate(r.lane_ew_ps):
-                self.eye_lane.addItem(f"DQ{i}: {ew:.1f} ps" + (" (worst)" if i == r.lane else ""))
-            self.eye_lane.setCurrentIndex(r.lane)
-        self.eye_lane.blockSignals(False)
-        self._draw_eye()
-
-    def _draw_eye(self, *_args) -> None:
-        case, lane = self.eye_case.currentData(), self.eye_lane.currentIndex()
-        if case is None or lane < 0:
-            self.eye.show_picture(None, "", 0.0)
+        cells = [] if cfg is None else [(cfg.spaces()[i.column()], cfg.lengths()[i.row()])
+                                        for i in self.matrix.selectedIndexes()]
+        self.eye_cases = [c for c in cells if c in self.results]
+        if not self.eye_cases:
+            self._warn("Select one or more cells that have a result.")
             return
-        case = tuple(case)
-        stored, r = load_waves(self.result_cfg, case), self.results[case]
+        self._draw_eyes()
+        self.tabs.setCurrentIndex(2)
+
+    def _draw_eyes(self, *_args) -> None:
+        """Lay the eyes out as in the table: space across, length down."""
+        page = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(page)
+        self.eye_views, self.eye_queue = {}, []
+        if self.eye_cases:
+            v_range = voltage_range(self.results)
+            spaces = sorted({s for s, _ in self.eye_cases})
+            lengths = sorted({l for _, l in self.eye_cases})
+            pick = self.eye_lane.currentIndex() - 1
+            for case in sorted(self.eye_cases, key=lambda c: (c[1], c[0])):
+                r = self.results[case]
+                lane = pick if pick >= 0 else r.lane
+                title = f"{case[0]:g} µm, {case[1]:g} mm\nDQ{lane}: {r.lane_ew_ps[lane]:.1f} ps"
+                if r.vref == r.vref:
+                    title += f" at {r.vref:.3f} V"
+                view = EyeView(title, v_range)
+                view.setToolTip(title)
+                grid.addWidget(view, lengths.index(case[1]), spaces.index(case[0]))
+                self.eye_views[case] = view
+                self.eye_queue.append((case, lane))
+        self.eye_area.setWidget(page)
+        self.eye_timer.start()
+
+    def _draw_next(self) -> None:
+        if not self.eye_queue:
+            self.eye_timer.stop()
+            return
+        case, lane = self.eye_queue.pop(0)
+        view, stored = self.eye_views[case], load_waves(self.result_cfg, case)
         if stored is None:
-            self.eye.show_picture(None, "the stored waveform is gone", 0.0)
+            view.note = "no stored waveform"
+            view.update()
             return
-        title = f"DQ{lane} at OUT, space {case[0]:g} µm, length {case[1]:g} mm"
-        if r.vref == r.vref:
-            title += (f": {r.lane_ew_ps[lane]:.1f} ps at Vref {r.vref:.3f} V "
-                      f"± {self.result_cfg.eye_height_mv / 2:g} mV")
-        self.eye.show_picture(picture(self.result_cfg, r, stored[0], stored[1], lane), title,
-                              self.result_cfg.eye_height_mv)
+        # about 1.6 image pixels per screen pixel: sharp, and smooth when scaled down
+        cols = min(max(int(view.width() * 1.6), 400), 1600)
+        rows = min(max(int(view.height() * 1.6), 300), 1000)
+        view.show_picture(picture(self.result_cfg, self.results[case], stored[0], stored[1], lane, cols, rows),
+                          self.result_cfg.eye_height_mv)
 
     def _report(self) -> None:
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.report_path))

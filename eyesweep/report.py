@@ -38,6 +38,13 @@ def ramp_colour(t: float) -> Tuple[int, int, int]:
     return tuple(int(round(p + (q - p) * (x - i))) for p, q in zip(a, b))
 
 
+def voltage_range(results: Results) -> Tuple[float, float]:
+    """One voltage axis for every eye, so that they compare at a glance."""
+    lo, hi = min(r.v_min for r in results.values()), max(r.v_max for r in results.values())
+    pad = 0.05 * max(hi - lo, 1e-3)
+    return lo - pad, hi + pad
+
+
 def passes(cfg: Config, res: CaseResult) -> Optional[bool]:
     return res.ew_ps >= cfg.target_ew_ps if cfg.target_ew_ps > 0 else None
 
@@ -113,6 +120,16 @@ def rgba(pic: EyePicture) -> np.ndarray:
     return out
 
 
+def halved(px: np.ndarray) -> np.ndarray:
+    """Half size, each pixel the mean of four: lines stay smooth in the small eyes."""
+    q = px.astype(np.uint32).reshape(px.shape[0] // 2, 2, px.shape[1] // 2, 2, 4)
+    alpha = q[..., 3].sum(axis=(1, 3))
+    out = np.empty(alpha.shape + (4,), dtype=np.uint8)
+    out[..., :3] = (q[..., :3] * q[..., 3:]).sum(axis=(1, 3)) // np.maximum(alpha, 1)[..., None]
+    out[..., 3] = alpha // 4
+    return out
+
+
 def png(pixels: np.ndarray) -> bytes:
     h, w, _ = pixels.shape
     raw = b"".join(b"\0" + pixels[y].tobytes() for y in range(h))
@@ -141,12 +158,14 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
         stored = load_waves(cfg, (s, l))
         if stored is not None:
             pic = picture(cfg, r, stored[0], stored[1], r.lane, cols=1200, rows=760)
-            item["eye"] = {"png": base64.b64encode(png(rgba(pic))).decode(), "v0": pic.v_min,
+            full = rgba(pic)
+            item["eye"] = {"png": base64.b64encode(png(full)).decode(),
+                           "small": base64.b64encode(png(halved(full))).decode(), "v0": pic.v_min,
                            "v1": pic.v_max, "mask": pic.mask}
         cases[f"{s:g}|{l:g}"] = item
     data = {
         "spaces": [f"{s:g}" for s in cfg.spaces()], "lengths": [f"{l:g}" for l in cfg.lengths()],
-        "metrics": METRICS, "cases": cases, "rows": by_length(cfg, results), "ramp": RAMP,
+        "metrics": METRICS, "cases": cases, "rows": by_length(cfg, results), "vrange": voltage_range(results), "ramp": RAMP,
         "vrefs": [round(v, 6) for v in cfg.vrefs()], "height": cfg.eye_height_mv,
         "target": cfg.target_ew_ps, "saturated": SATURATED, "ui": cfg.ui * 1e12,
         "setup": [

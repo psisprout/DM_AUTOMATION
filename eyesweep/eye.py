@@ -31,6 +31,8 @@ class CaseResult:
     lane_ew_ps: List[float] = field(default_factory=list)
     lane_eh_mv: List[float] = field(default_factory=list)
     vref_curve_ps: List[float] = field(default_factory=list)  # min EW per swept Vref
+    v_min: float = 0.0  # of the OUT waveforms, all lanes
+    v_max: float = 0.0
     at_edge: bool = False  # best Vref is the first / last of the sweep
 
 
@@ -88,7 +90,7 @@ def evaluate(cfg, space: float, length: float, time: np.ndarray, volts: np.ndarr
     vrefs = np.array(cfg.vrefs())
     half = cfg.eye_height_mv * 1e-3 / 2
     bits = lane_bits(cfg)
-    res = CaseResult(space, length)
+    res = CaseResult(space, length, v_min=float(volts.min()), v_max=float(volts.max()))
     curves, lows, highs = [], [], []
     phase = np.zeros(0)
     for i in range(cfg.lanes):

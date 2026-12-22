@@ -70,7 +70,8 @@ DQ2  V  A  A  V
 ### 결과 (작업 폴더)
 
 * `report.html`: space x length 표. 칸을 누르면 그 case의 worst DQ eye와 Vref 곡선이 나옵니다.
-  옆의 3D 곡면은 끌어서 돌려 보고, *Contour map*을 누르면 위에서 본 등고선 지도가 됩니다(계산한 점 사이는 직선 보간).
+  끌거나 Ctrl / Shift-클릭, 행·열 제목 클릭으로 여러 칸을 고르면 eye가 **같은 전압축**으로 나란히 나옵니다.
+  GUI의 *Space x length* 탭도 같고, 고른 뒤 *Draw eyes of the selected cells*를 누릅니다.
   length별로 목표를 만족하는 최소 space와, eye가 거의 포화되는 space도 나옵니다.
 * `summary.csv`(case마다 한 줄), `matrix_*.csv`(space x length 표), `vref_sweep.csv`
 * `s5um_l20mm/`처럼 case마다 폴더: `case.sp`, 시뮬레이터 출력, `waves.npz`(파형).
