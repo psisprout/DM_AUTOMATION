@@ -1,0 +1,170 @@
+"""CSV files and one self-contained HTML page."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import json
+import math
+import os
+import struct
+import zlib
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .config import Config
+from .eye import CaseResult, EyePicture, picture
+
+Results = Dict[Tuple[float, float], CaseResult]
+
+#: key, title, format digits
+METRICS = (
+    ("ew_ps", "Min eye width (ps)", 1),
+    ("ew_ui", "Min eye width (UI)", 3),
+    ("vref", "Best Vref (V)", 3),
+    ("eh_mv", "Min eye height, tallest point (mV)", 1),
+    ("ew_common_ps", "Min eye width, one strobe for all DQ (ps)", 1),
+)
+SATURATED = 0.95  # of the eye width at the widest space
+RAMP = ("#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e")
+
+
+def ramp_colour(t: float) -> Tuple[int, int, int]:
+    """Light (0) to dark blue (1)."""
+    x = min(max(t, 0.0), 1.0) * (len(RAMP) - 1)
+    i = min(int(x), len(RAMP) - 2)
+    a, b = ([int(h[k:k + 2], 16) for k in (1, 3, 5)] for h in (RAMP[i], RAMP[i + 1]))
+    return tuple(int(round(p + (q - p) * (x - i))) for p, q in zip(a, b))
+
+
+def passes(cfg: Config, res: CaseResult) -> Optional[bool]:
+    return res.ew_ps >= cfg.target_ew_ps if cfg.target_ew_ps > 0 else None
+
+
+def by_length(cfg: Config, results: Results) -> List[dict]:
+    """Per length: the smallest space that meets the target (and so does every wider
+    one), and the smallest from which the eye hardly grows."""
+    out = []
+    for length in cfg.lengths():
+        row = [results[(s, length)] for s in cfg.spaces() if (s, length) in results]
+        if not row:
+            continue
+
+        def first(limit: float) -> Optional[float]:
+            found = None
+            for r in reversed(row):
+                if r.ew_ps < limit:
+                    break
+                found = r.space
+            return found
+
+        widest = row[-1].ew_ps
+        out.append({"length": length, "target": first(cfg.target_ew_ps) if cfg.target_ew_ps > 0 else None,
+                    "saturated": first(SATURATED * widest) if widest > 0 and len(row) > 1 else None,
+                    "ew": widest})
+    return out
+
+
+def write_csv(cfg: Config, results: Results, folder: str) -> List[str]:
+    def num(x, digits):
+        return "" if x != x else f"{x:.{digits}f}"
+
+    os.makedirs(folder, exist_ok=True)
+    rows = [results[c] for c in cfg.cases() if c in results]
+    paths = [os.path.join(folder, "summary.csv")]
+    with open(paths[0], "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["space_um", "length_mm", "min_ew_ps", "min_ew_ui", "best_vref_v", "worst_dq",
+                    "min_eh_mv", "min_ew_common_strobe_ps", "result", "vref_at_sweep_edge"]
+                   + [f"dq{i}_ew_ps" for i in range(cfg.lanes)])
+        for r in rows:
+            ok = passes(cfg, r)
+            w.writerow([f"{r.space:g}", f"{r.length:g}", num(r.ew_ps, 2), num(r.ew_ui, 4), num(r.vref, 4),
+                        f"DQ{r.lane}", num(r.eh_mv, 2), num(r.ew_common_ps, 2),
+                        "" if ok is None else "PASS" if ok else "FAIL", "yes" if r.at_edge else ""]
+                       + [num(x, 2) for x in r.lane_ew_ps])
+    for key, title, digits in METRICS:
+        path = os.path.join(folder, f"matrix_{key}.csv")
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow([title] + [f"space {s:g} um" for s in cfg.spaces()])
+            for length in cfg.lengths():
+                w.writerow([f"length {length:g} mm"] + [
+                    num(getattr(results[(s, length)], key), digits) if (s, length) in results else ""
+                    for s in cfg.spaces()])
+        paths.append(path)
+    path = os.path.join(folder, "vref_sweep.csv")
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["vref_v"] + [f"s{r.space:g}um_l{r.length:g}mm_min_ew_ps" for r in rows])
+        for i, v in enumerate(cfg.vrefs()):
+            w.writerow([f"{v:.4f}"] + [f"{r.vref_curve_ps[i]:.2f}" for r in rows])
+    return paths + [path]
+
+
+def rgba(pic: EyePicture) -> np.ndarray:
+    """rows x cols x 4: denser = darker blue, empty = clear."""
+    grid = np.array([ramp_colour(i / 255) for i in range(256)], dtype=np.uint8)
+    d = pic.density
+    out = np.empty(d.shape + (4,), dtype=np.uint8)
+    out[..., :3] = grid[(255 * (0.25 + 0.75 * d)).astype(int)]
+    out[..., 3] = np.where(d > 0, 255, 0)
+    return out
+
+
+def png(pixels: np.ndarray) -> bytes:
+    h, w, _ = pixels.shape
+    raw = b"".join(b"\0" + pixels[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def write_html(cfg: Config, results: Results, path: str) -> None:
+    from .runner import load_waves
+
+    def clean(x):
+        return None if isinstance(x, float) and not math.isfinite(x) else x
+
+    cases = {}
+    for (s, l) in cfg.cases():
+        r = results.get((s, l))
+        if r is None:
+            continue
+        item = {k: clean(getattr(r, k)) for k, _, _ in METRICS}
+        item.update(lane=r.lane, edge=r.at_edge, lanes=[round(x, 2) for x in r.lane_ew_ps],
+                    curve=[round(x, 2) for x in r.vref_curve_ps], ok=passes(cfg, r))
+        stored = load_waves(cfg, (s, l))
+        if stored is not None:
+            pic = picture(cfg, r, stored[0], stored[1], r.lane)
+            item["eye"] = {"png": base64.b64encode(png(rgba(pic))).decode(), "v0": pic.v_min,
+                           "v1": pic.v_max, "mask": pic.mask}
+        cases[f"{s:g}|{l:g}"] = item
+    data = {
+        "spaces": [f"{s:g}" for s in cfg.spaces()], "lengths": [f"{l:g}" for l in cfg.lengths()],
+        "metrics": METRICS, "cases": cases, "rows": by_length(cfg, results), "ramp": RAMP,
+        "vrefs": [round(v, 6) for v in cfg.vrefs()], "height": cfg.eye_height_mv,
+        "target": cfg.target_ew_ps, "saturated": SATURATED, "ui": cfg.ui * 1e12,
+        "setup": [
+            ["Signal", f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), VDDQ {cfg.vddq:g} V, "
+                       f"rise {cfg.rise_ps:g} ps (10-90 %), {cfg.pattern}, {cfg.lanes} DQ"],
+            ["IN (TX)", f"{cfg.tx_r:g} Ω, {cfg.tx_c_pf:g} pF"],
+            ["OUT (RX, LTT)", f"{cfg.rx_r:g} Ω to VSS // {cfg.rx_c_pf:g} pF"],
+            ["Section 1 (IN side)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"],
+            ["Section 2 (OUT side)", f"width {cfg.w2_um:g} µm, space {cfg.s2_um} µm, length {cfg.l2_mm} mm"],
+            ["Stack", f"plane {cfg.t_bot_um:g} / dielectric {cfg.h_below_um:g} + trace {cfg.t_trace_um:g} + "
+                      f"{cfg.h_above_um:g} / plane {cfg.t_top_um:g} µm, Dk {cfg.er:g}, Df {cfg.tand:g}"],
+            ["Eye", f"height {cfg.eye_height_mv:g} mV (Vref ± {cfg.eye_height_mv / 2:g} mV), Vref "
+                    f"{cfg.vref_start:g} to {cfg.vref_stop:g} V in {cfg.vref_step_mv:g} mV steps"],
+        ],
+    }
+    page = os.path.join(os.path.dirname(os.path.abspath(__file__)), "report.html")
+    with open(page, encoding="utf-8") as fh:
+        html = fh.read()
+    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(html.replace("/*DATA*/null", blob))

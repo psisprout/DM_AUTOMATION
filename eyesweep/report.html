@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Min eye: space x length</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#191919;--dim:#666;--line:#ddd;--series:#257de0;--bad:#dc3c3d}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--ink:#efefef;--dim:#9c9c9c;--line:#3a3a3a;--series:#338ced}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px;max-width:1240px;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Malgun Gothic",sans-serif}
+h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:28px 0 8px}
+.dim{color:var(--dim)}table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+#map{border-collapse:separate;border-spacing:2px}#map th{font-weight:500;color:var(--dim);padding:4px 8px;white-space:nowrap}
+#map td{padding:0}#map button{all:unset;box-sizing:border-box;cursor:pointer;display:block;width:100%;min-width:84px;padding:9px 8px;text-align:center;border-radius:3px}
+#map button:focus-visible,#map button[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:-1px}
+.list td,.list th{padding:5px 14px 5px 0;border-bottom:1px solid var(--line);text-align:left}
+.list th{color:var(--dim);font-weight:500}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:24px}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--dim);font-size:12px}
+select{font:inherit;padding:4px 8px}
+</style></head><body>
+<h1>Min eye by section 2 space and length</h1>
+<label>Show <select id="metric"></select></label>
+<div class="scroll"><table id="map"></table></div>
+<p class="dim" id="note"></p>
+<div id="detail"></div>
+<h2>Space needed at each length</h2><div class="scroll"><table class="list" id="rows"></table></div>
+<h2>Setup</h2><div class="scroll"><table class="list" id="setup"></table></div>
+<script>
+const D=/*DATA*/null;
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rgb=h=>[1,3,5].map(k=>parseInt(h.slice(k,k+2),16));
+function colour(t){const x=Math.min(Math.max(t,0),1)*(D.ramp.length-1),i=Math.min(Math.floor(x),D.ramp.length-2),a=rgb(D.ramp[i]),b=rgb(D.ramp[i+1]);return a.map((p,k)=>Math.round(p+(b[k]-p)*(x-i)))}
+let pick=null;
+const f=(v,d)=>v==null?'none':v.toFixed(d);
+function map(){
+ const [key,title,dig]=D.metrics[$('metric').value],vals=Object.values(D.cases).map(c=>c[key]).filter(v=>v!=null),lo=Math.min(...vals),hi=Math.max(...vals);
+ let h='<tr><th>Length \\ Space</th>'+D.spaces.map(s=>`<th>${s} µm</th>`).join('')+'</tr>';
+ for(const l of D.lengths){h+=`<tr><th>${l} mm</th>`;for(const s of D.spaces){const k=s+'|'+l,c=D.cases[k];
+  if(!c){h+='<td class="dim" style="text-align:center">no data</td>';continue}
+  const v=c[key],col=v==null?null:colour(hi>lo?(v-lo)/(hi-lo):.5),dark=col&&(col[0]*.3+col[1]*.59+col[2]*.11)<135;
+  const mark=(c.ok===false?' ✕':'')+(c.edge?' *':'');
+  h+=`<td><button data-k="${k}" aria-pressed="${k===pick}" title="space ${s} µm, length ${l} mm: ${title} ${f(v,dig)}, DQ${c.lane}" style="${col?`background:rgb(${col});color:${dark?'#fff':'#191919'}`:'border:1px solid var(--line)'}">${f(v,dig)}${mark}</button></td>`}
+  h+='</tr>'}
+ $('map').innerHTML=h;
+ $('note').textContent='Darker is higher. Click a cell for its eye. '+(D.target>0?`✕: eye width below the ${D.target} ps target. `:'')+(Object.values(D.cases).some(c=>c.edge)?'*: best Vref is at the edge of the sweep, so widen the Vref range. ':'');
+ document.querySelectorAll('#map button').forEach(b=>b.onclick=()=>{pick=b.dataset.k;map();detail()});
+}
+function nice(a,b,n){const r=(b-a)/n,p=10**Math.floor(Math.log10(r)),s=[1,2,5,10].map(m=>m*p).find(x=>x>=r)||r,o=[];for(let v=Math.ceil(a/s-1e-9)*s;v<=b+s*1e-9;v+=s)o.push(+v.toFixed(10));return o}
+const W=560,H=360,L=56,R=12,T=12,B=40;
+function frame(x0,x1,y0,y1,xl,yl,back,front){
+ const X=v=>L+(v-x0)/(x1-x0)*(W-L-R),Y=v=>H-B-(v-y0)/(y1-y0)*(H-T-B);
+ const grid=nice(x0,x1,6).map(v=>`<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H-B}" stroke="var(--line)"/><text x="${X(v)}" y="${H-B+16}" text-anchor="middle">${v}</text>`).join('')+nice(y0,y1,5).map(v=>`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}</text>`).join('');
+ return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${yl} against ${xl}">${grid}${back(X,Y)}<text x="${(L+W-R)/2}" y="${H-6}" text-anchor="middle">${xl}</text><text transform="translate(14 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle">${yl}</text>${front(X,Y)}</svg>`}
+function detail(){
+ const c=D.cases[pick];if(!c){$('detail').innerHTML='';return}
+ const [s,l]=pick.split('|'),e=c.eye,h=D.height/2000,top=Math.max(...c.curve,1)*1.08;
+ let a='<p class="dim">No stored waveform for this case.</p>';
+ if(e)a=frame(-1,1,e.v0,e.v1,'Time (UI)','Voltage (V)',(X,Y)=>`<image x="${X(-1)}" y="${Y(e.v1)}" width="${X(1)-X(-1)}" height="${Y(e.v0)-Y(e.v1)}" preserveAspectRatio="none" href="data:image/png;base64,${e.png}"/>`,
+  (X,Y)=>c.vref==null||e.mask[1]<=e.mask[0]?'':`<rect x="${X(e.mask[0])}" y="${Y(c.vref+h)}" width="${X(e.mask[1])-X(e.mask[0])}" height="${Math.max(Y(c.vref-h)-Y(c.vref+h),1)}" fill="none" stroke="var(--bad)" stroke-width="2"/>`);
+ const v=D.vrefs,x0=v[0],x1=v[v.length-1]>x0?v[v.length-1]:x0+.001;
+ const b=frame(x0,x1,0,top,'Vref (V)','Min eye width (ps)',(X,Y)=>`<path d="M${c.curve.map((y,i)=>X(v[i]).toFixed(1)+' '+Y(y).toFixed(1)).join('L')}" fill="none" stroke="var(--series)" stroke-width="2"/>`,
+  (X,Y)=>`<g id="cross"></g><rect id="hit" x="${L}" y="${T}" width="${W-L-R}" height="${H-T-B}" fill="transparent"/>`);
+ $('detail').innerHTML=`<h2>Space ${s} µm, length ${l} mm</h2><p>Min eye width <b>${f(c.ew_ps,1)} ps</b> (${f(c.ew_ui,3)} UI) on DQ${c.lane} at Vref <b>${f(c.vref,3)}${c.vref==null?'':' V'}</b></p>
+ <div class="pair"><div><div>DQ${c.lane} at OUT; red box: opening at ${D.height} mV height</div>${a}</div><div><div>Vref sweep, worst DQ at each Vref</div>${b}</div></div>
+ <div class="scroll"><table class="list"><tr>${c.lanes.map((_,i)=>`<th>DQ${i}</th>`).join('')}</tr><tr>${c.lanes.map(x=>`<td>${x.toFixed(1)} ps</td>`).join('')}</tr></table></div>`;
+ const hit=$('hit'),X=q=>L+(q-x0)/(x1-x0)*(W-L-R),Y=q=>H-B-q/top*(H-T-B);
+ hit.onpointermove=ev=>{const r=hit.ownerSVGElement.getBoundingClientRect(),q=((ev.clientX-r.left)*W/r.width-L)/(W-L-R),i=Math.min(v.length-1,Math.max(0,Math.round(q*(v.length-1)))),x=X(v[i]),end=x>W*.6;
+  $('cross').innerHTML=`<line x1="${x}" x2="${x}" y1="${T}" y2="${H-B}" stroke="var(--dim)"/><circle cx="${x}" cy="${Y(c.curve[i])}" r="4" fill="var(--series)"/><text style="fill:var(--ink)" x="${x+(end?-8:8)}" y="${T+14}" text-anchor="${end?'end':'start'}">${v[i].toFixed(3)} V: ${c.curve[i].toFixed(1)} ps</text>`};
+ hit.onpointerleave=()=>{$('cross').innerHTML=''};
+}
+$('metric').innerHTML=D.metrics.map((m,i)=>`<option value="${i}">${esc(m[1])}</option>`).join('');
+$('metric').onchange=map;
+$('rows').innerHTML='<tr><th>Length</th>'+(D.target>0?`<th>Smallest space for ${D.target} ps</th>`:'')+`<th>Smallest space with ${D.saturated*100} % of the widest-space eye</th><th>Eye width at the widest space</th></tr>`+D.rows.map(r=>`<tr><td>${r.length} mm</td>`+(D.target>0?`<td>${r.target==null?'not met':r.target+' µm'}</td>`:'')+`<td>${r.saturated==null?'none':r.saturated+' µm'}</td><td>${r.ew.toFixed(1)} ps</td></tr>`).join('');
+$('setup').innerHTML=D.setup.map(r=>`<tr><th>${esc(r[0])}</th><td>${esc(r[1])}</td></tr>`).join('');
+const ks=Object.keys(D.cases);pick=ks.length?ks.reduce((a,b)=>D.cases[b].ew_ps<D.cases[a].ew_ps?b:a):null;
+map();detail();
+</script></body></html>

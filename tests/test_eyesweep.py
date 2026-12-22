@@ -1,0 +1,242 @@
+import csv
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+from eyesweep import cli
+from eyesweep.config import Config, parse_list
+from eyesweep.deck import deck_text, delay, stop_time
+from eyesweep.eye import evaluate, widest
+from eyesweep.pattern import lane_bits, prbs, slots
+from eyesweep.runner import Runner, load_waves
+
+FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_spice.py")
+
+
+def fake_config(folder, style="hspice", **kw):
+    base = dict(work_dir=folder, command=f'"{sys.executable}" "{FAKE}" {{deck}} {style}', s2_um="5,25",
+                l2_mm="5,40", pattern="custom", custom_bits="0010111011000101", samples_per_ui=32)
+    base.update(kw)
+    return Config(**base)
+
+
+def ideal(cfg, length, swing=0.4, skew=None):
+    """Trapezoid edges, no loss: the eye width is known in closed form."""
+    t = np.arange(0, stop_time(cfg, length), cfg.ui / cfg.samples_per_ui)
+    out = []
+    for i, bits in enumerate(lane_bits(cfg)):
+        k = np.flatnonzero(np.diff(bits)) + 1
+        x = np.ravel(np.column_stack([k * cfg.ui, k * cfg.ui + cfg.ramp]))
+        y = np.ravel(np.column_stack([bits[k - 1], bits[k]])) * swing
+        out.append(np.interp(t - delay(cfg, length) - (skew[i] if skew else 0), x, y))
+    return t, np.array(out).T
+
+
+class Settings(unittest.TestCase):
+    def test_lists(self):
+        self.assertEqual(parse_list("5:25:5"), [5, 10, 15, 20, 25])
+        self.assertEqual(parse_list("5:6:0.5, 200, 5"), [5, 5.5, 6, 200])
+        for bad in ("", "a", "5:1:1", "1:2", "1:2:0"):
+            with self.assertRaises(ValueError):
+                parse_list(bad)
+
+    def test_defaults_and_vref(self):
+        cfg = Config()
+        self.assertEqual(cfg.problems(), [])
+        self.assertEqual(len(cfg.cases()), 40)
+        self.assertEqual(len(cfg.vrefs()), 501)
+        self.assertAlmostEqual(cfg.vrefs()[-1], 0.5)
+
+    def test_problems(self):
+        for kw in ({"rise_ps": 400.0}, {"s2_um": "0"}, {"command": "x {nope}"}, {"tx_r": 0.0},
+                   {"pattern": "custom", "custom_bits": "000"}):
+            self.assertTrue(Config(**kw).problems(), kw)
+
+    def test_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.json")
+            cfg = Config(vddq=1.1, s2_um="7")
+            cfg.save(path)
+            self.assertEqual(Config.load(path), cfg)
+
+
+class Pattern(unittest.TestCase):
+    def test_slots(self):
+        self.assertEqual(slots(4), ["VVAAA", "VAVAA", "VAAVA", "VAAAV"])
+
+    def test_prbs(self):
+        for order in (7, 9):
+            seq = prbs(order)
+            n = len(seq)
+            words = {tuple((seq + seq)[i:i + order]) for i in range(n)}
+            self.assertEqual((n, len(words)), (2 ** order - 1, 2 ** order - 1))
+
+    def test_each_lane_once_against_all(self):
+        cfg = Config()
+        bits, n = lane_bits(cfg), 127
+        self.assertEqual(bits.shape, (8, 9 * 127))
+        for lane in range(8):
+            part = bits[:, (lane + 1) * n:(lane + 2) * n]
+            for other in range(8):
+                same = (part[lane] == part[other]).all()
+                self.assertEqual(same, other == lane)
+                if other != lane:
+                    self.assertTrue((part[lane] != part[other]).all())
+
+
+class Deck(unittest.TestCase):
+    def test_deck(self):
+        text = deck_text(Config(), 15.0, 20.0)
+        flat = re.sub(r"\n\+", "", text)
+        self.assertIn("LAYER=(metal,10u) LAYER=(diel,50u) LAYER=(metal,10u)", text)
+        self.assertIn("ORIGIN=(17u,30u)", text)  # section 1 pitch 12 + 5, plane 10 + below 20
+        self.assertIn("ORIGIN=(245u,30u)", text)  # section 2 lane 8: 7 * (20 + 15)
+        w1 = re.search(r"^W1 .*", flat, re.M).group(0).split()
+        w2 = re.search(r"^W2 .*", flat, re.M).group(0).split()
+        self.assertEqual(w1[1:10], [f"in{i}" for i in range(1, 9)] + ["0"])
+        self.assertEqual(w1[10:18], w2[1:9])
+        self.assertEqual(w1[-3:], ["FSMODEL=sec1", "N=8", "L=5m"])
+        self.assertEqual(w2[-3:], ["FSMODEL=sec2", "N=8", "L=20m"])
+        self.assertIn("Rrx8 out8 0 50", text)
+        self.assertLess(max(map(len, text.splitlines())), 160)
+
+
+class Eye(unittest.TestCase):
+    def test_widest(self):
+        x = np.arange(6.0)
+        self.assertEqual(widest(x, np.array([-1.0, 1, 1, -1, 1, -1])), (0.5, 2.5))
+        self.assertEqual(widest(x, -np.ones(6)), (0.0, 0.0))
+
+    def test_closed_form(self):
+        cfg = Config(samples_per_ui=200)
+        res = evaluate(cfg, 5.0, 20.0, *ideal(cfg, 20.0))
+        # the edge crosses the 50 mV window around mid-swing in ramp * 50 / 400
+        self.assertAlmostEqual(res.ew_ps, (cfg.ui - cfg.ramp * 50 / 400) * 1e12, delta=0.05)
+        self.assertAlmostEqual(res.vref, 0.2, delta=1e-9)
+        self.assertAlmostEqual(res.eh_mv, 400, delta=0.1)
+        # off centre by 100 mV the opening shrinks by 2 * 100 / 400 of the ramp
+        self.assertAlmostEqual(res.vref_curve_ps[300], (cfg.ui - cfg.ramp * 250 / 400) * 1e12, delta=0.05)
+        self.assertEqual(res.vref_curve_ps[400], 0.0)
+
+    def test_skew_counts_only_with_one_strobe(self):
+        cfg = Config(samples_per_ui=200)
+        res = evaluate(cfg, 5.0, 5.0, *ideal(cfg, 5.0, skew=[0] * 7 + [20e-12]))
+        self.assertAlmostEqual(res.ew_ps - res.ew_common_ps, 20, delta=0.1)
+
+    def test_bad_lane_is_found(self):
+        cfg = Config()
+        t, v = ideal(cfg, 5.0)
+        v[:, 3] = 0.2 + (v[:, 3] - 0.2) * 0.3
+        self.assertEqual(evaluate(cfg, 5.0, 5.0, t, v).lane, 3)
+
+    def test_no_eye(self):
+        cfg = Config()
+        t, v = ideal(cfg, 5.0, swing=0.04)
+        res = evaluate(cfg, 5.0, 5.0, t, v)
+        self.assertEqual(res.ew_ps, 0)
+        self.assertNotEqual(res.vref, res.vref)
+
+
+class Running(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for name, value in (("POLL_S", 0.1), ("GRACE_S", 0.5)):
+            old = getattr(Runner, name)
+            setattr(Runner, name, value)
+            self.addCleanup(setattr, Runner, name, old)
+
+    def go(self, cfg, **kw):
+        seen = []
+        results = Runner(cfg, lambda c, s, t, r: seen.append((c, s, t)), lambda *_: None, **kw).run()
+        return results, seen
+
+    def test_both_listing_styles_agree(self):
+        a, _ = self.go(fake_config(os.path.join(self.tmp.name, "a")))
+        b, _ = self.go(fake_config(os.path.join(self.tmp.name, "b"), "primesim"))
+        self.assertEqual(len(a), 4)
+        for case in a:
+            self.assertAlmostEqual(a[case].ew_ps, b[case].ew_ps, delta=0.01)
+        self.assertGreater(a[(25, 40)].ew_ps, a[(5, 40)].ew_ps)
+
+    def test_only_changed_decks_run_again(self):
+        cfg = fake_config(self.tmp.name)
+        self.go(cfg)
+        cfg.eye_height_mv = 20.0
+        cfg.command = "/nonexistent"
+        _, seen = self.go(cfg)
+        self.assertEqual({s for _, s, _ in seen}, {"stored"})
+        cfg.rx_r = 60.0
+        results, seen = self.go(cfg)
+        self.assertEqual(results, {})
+        self.assertIn("failed", {s for _, s, _ in seen})
+        self.assertIsNone(load_waves(cfg, (5, 5)))
+
+    def test_failure_shows_the_error(self):
+        results, seen = self.go(fake_config(self.tmp.name, "abort", s2_um="5", l2_mm="5"))
+        self.assertEqual(results, {})
+        self.assertIn("bad thing", seen[-1][2])
+
+    def test_cut_short_listing_is_not_a_result(self):
+        cfg = fake_config(self.tmp.name, "primesim", s2_um="5", l2_mm="5")
+        self.go(cfg)
+        folder = os.path.join(self.tmp.name, "s5um_l5mm")
+        os.remove(os.path.join(folder, "waves.npz"))
+        path = os.path.join(folder, "case.pt0")
+        with open(path) as fh:
+            lines = fh.readlines()
+        with open(path, "w") as fh:
+            fh.writelines(lines[:len(lines) // 2])
+        results, seen = self.go(cfg, simulate=False)
+        self.assertEqual(results, {})
+        self.assertIn("stops at", seen[-1][2])
+
+    def test_cli_writes_the_tables(self):
+        cfg = fake_config(self.tmp.name, target_ew_ps=100.0)
+        path = os.path.join(self.tmp.name, "s.json")
+        cfg.save(path)
+        self.assertEqual(cli.main([path]), 0)
+        with open(os.path.join(self.tmp.name, "summary.csv"), encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual([(r["space_um"], r["length_mm"]) for r in rows],
+                         [("5", "5"), ("5", "40"), ("25", "5"), ("25", "40")])
+        self.assertIn(rows[0]["result"], ("PASS", "FAIL"))
+        with open(os.path.join(self.tmp.name, "report.html"), encoding="utf-8") as fh:
+            self.assertNotIn("/*DATA*/null", fh.read())
+
+
+class Window(unittest.TestCase):
+    def test_run_from_the_window(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from eyesweep.gui import MainWindow, QtWidgets
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            win = MainWindow()
+            self.assertEqual(win.config(), Config())
+            win.set_config(fake_config(folder))
+            old, Runner.POLL_S = Runner.POLL_S, 0.1
+            try:
+                win.start()
+                end = time.time() + 60
+                while win.thread is not None and time.time() < end:
+                    app.processEvents()
+                    time.sleep(0.02)
+            finally:
+                Runner.POLL_S = old
+            self.assertEqual(len(win.results), 4)
+            self.assertTrue(win.btn_report.isEnabled())
+            win._matrix_clicked(1, 0)
+            self.assertIsNotNone(win.eye.pic)
+            win.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
