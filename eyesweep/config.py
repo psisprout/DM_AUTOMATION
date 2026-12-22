@@ -51,7 +51,7 @@ class Config:
     vref_stop: float = 0.5
     vref_step_mv: float = 1.0
     target_ew_ps: float = 0.0  # 0 = no pass / fail
-    skip_bits: int = 3  # left out at the start of every pattern slot
+    skip_bits: int = 0  # left out at the start of every pattern slot
     # run
     samples_per_ui: int = 100
     lanes: int = 8

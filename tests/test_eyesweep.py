@@ -177,6 +177,15 @@ class Running(unittest.TestCase):
         self.assertIn("failed", {s for _, s, _ in seen})
         self.assertIsNone(load_waves(cfg, (5, 5)))
 
+    def test_missing_command_keeps_old_results(self):
+        cfg = fake_config(self.tmp.name, s2_um="5", l2_mm="5")
+        self.go(cfg)
+        cfg.command = "no_such_simulator -i {deck}"
+        results, seen = self.go(cfg, force=True)
+        self.assertEqual(results, {})
+        self.assertIn("'no_such_simulator' was not found", seen[-1][2])
+        self.assertIsNotNone(load_waves(cfg, (5, 5)))
+
     def test_failure_shows_the_error(self):
         results, seen = self.go(fake_config(self.tmp.name, "abort", s2_um="5", l2_mm="5"))
         self.assertEqual(results, {})

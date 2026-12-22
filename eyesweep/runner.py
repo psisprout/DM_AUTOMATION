@@ -15,6 +15,7 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -35,6 +36,16 @@ _OURS = re.compile(r"^(case\..*|waves\.npz|eyesweep_launcher\.log)$")
 
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def missing_command(cfg: Config) -> str:
+    """Why the run command cannot start, or "" - checked before any old result is removed."""
+    name = shlex.split(cfg.command)[0]
+    if "{" in name or (os.sep in name and not os.path.isabs(name)) or shutil.which(name):
+        return ""
+    return (f"the command {name!r} was not found. Start this tool from a terminal where "
+            f"'which {name}' prints a path, or put the full path in Command "
+            "(a shell alias does not work here)")
 
 
 def load_waves(cfg: Config, case: Case) -> Optional[Tuple[np.ndarray, np.ndarray]]:
@@ -93,6 +104,7 @@ class Runner:
         self.cfg, self.on_case, self.log = cfg, on_case, log
         self.force, self.simulate = force, simulate
         self.results: Dict[Case, CaseResult] = {}
+        self.problem = ""  # why nothing could be started
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -111,6 +123,12 @@ class Runner:
                 self.on_case(case, "queued", "", None)
             else:
                 self._collect(case)
+        self.problem = missing_command(self.cfg) if queue else ""
+        if self.problem:
+            self.log(f"{len(queue)} case(s) not run: {self.problem}")
+            for case in queue:
+                self.on_case(case, "failed", self.problem, None)
+            return self.results
         if queue and not self._stop.is_set():
             self.log(f"{len(queue)} case(s) to simulate, {len(self.results)} already there")
         jobs: List[_Job] = []

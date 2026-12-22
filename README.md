@@ -43,6 +43,8 @@ chanxt TDR 탭과 같은 `primesim_sub -spice -cpu {cpu} -i {deck}`이 기본이
   `.tran` 끝까지 왔고 파일이 더 바뀌지 않을 때 읽습니다.
 * **덱이 바뀌지 않은 case는 다시 돌리지 않습니다.** Vref 범위, eye height, 목표값만 바꾸고 RUN하면 저장된 파형으로
   바로 다시 계산하고, 중간에 멈춘 sweep은 남은 case만 돕니다. 전부 다시 돌리려면 *Simulate again*을 켭니다.
+* `hspice`를 찾을 수 없다고 나오면, 터미널에서 `which hspice`가 경로를 보여 주는 환경(module load 등을 한 뒤)에서
+  툴을 띄우거나 *Command*에 전체 경로를 적습니다. Shell alias는 쓸 수 없습니다.
 * *Stop*은 여기서 띄운 명령만 끝냅니다. 이미 queue에 들어간 job은 직접 취소해야 합니다.
 
 ### 패턴

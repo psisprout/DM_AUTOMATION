@@ -58,7 +58,7 @@ FORM = (
         ("vref_start", "Vref start (V)", ""), ("vref_stop", "Vref stop (V)", ""),
         ("vref_step_mv", "Vref step (mV)", ""),
         ("target_ew_ps", "Target eye width (ps)", "pass / fail limit; 0 = none"),
-        ("skip_bits", "Bits skipped per slot", "left out of the eye where the pattern slot changes"),
+        ("skip_bits", "Bits skipped per slot", "0 = every bit counts; otherwise that many bits after each slot change are left out"),
     )),
     ("Run", (
         ("work_dir", "Work dir", ""),
@@ -438,6 +438,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 fresh = self._case_event(*data) or fresh
             else:
                 self.timer.stop()
+                problem = self.runner.problem
                 self.thread = self.runner = None
                 self.report_path = data[0]
                 self.btn_run.setEnabled(True)
@@ -447,6 +448,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.log.appendPlainText(f"finished: {len(self.results)} of {len(self.rows)} case(s) have a result")
                 if self.results:
                     self.tabs.setCurrentIndex(1)
+                if problem:
+                    self._fill_matrix()
+                    self._warn(f"{len(self.rows) - len(self.results)} case(s) were not run: {problem}")
         if fresh:
             self._fill_matrix()
 
