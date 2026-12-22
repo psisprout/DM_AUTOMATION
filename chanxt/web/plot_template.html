@@ -216,6 +216,7 @@
     <button id="sel-cadd" title="Put a cursor at this X on every selected plot">Add cursor</button>
     <button id="sel-cclr" title="Remove every cursor from the selected plots">Clear cursors</button>
     <button id="sel-cexp" title="Download the curve values at the cursors of the selected plots (CSV)">Export cursors</button>
+    <button id="sel-csv" title="Download the curves shown in the selected plots (one CSV, a block per plot), over the X range each shows">Export curves</button>
     <select id="sel-copyto" class="cx-sheetsel" title="Copy the selected plots to another sheet"><option value="">Copy plots to sheet…</option></select>
     <select id="sel-moveto" class="cx-sheetsel" title="Move the selected plots to another sheet"><option value="">Move plots to sheet…</option></select>
   </div>
@@ -659,7 +660,9 @@
       '<div class="cx-head"><input type="text" class="cx-ttl" title="Plot title">' +
       '<span class="muted">Y</span><input type="number" class="cx-ymin" placeholder="min" step="any">' +
       '<input type="number" class="cx-ymax" placeholder="max" step="any">' +
-      '<button class="cx-dup" title="Copy this plot">Copy</button><button class="cx-clr" title="Remove every curve">Clear</button>' +
+      '<button class="cx-dup" title="Copy this plot">Copy</button>' +
+      '<button class="cx-csv" title="Download the curves shown in this plot (CSV): X, then one column per curve, over the X range shown - zoom in first for part of it; hidden curves are left out">CSV</button>' +
+      '<button class="cx-clr" title="Remove every curve">Clear</button>' +
       '<button class="cx-x cx-del" title="Delete this plot">×</button></div>' +
       '<div class="cx-sbar cx-none"><span class="cx-n"></span>' +
       '<span class="cx-pal">' + SWATCHES.map(function (c) {
@@ -704,6 +707,7 @@
       var i = S.panes.indexOf(p); S.panes.splice(i, 1);
       dropCard(p, i); var p0 = fillSheet(); if (p0) { addCard(p0); targets = [p0.id]; }
       layoutCards(); drawList(); save(); });
+    q(".cx-csv").addEventListener("click", function () { exportCurves([p]); });
     q(".cx-dup").addEventListener("click", function () {
       var c = clonePane(p, p.title + " (copy)");
       S.panes.splice(S.panes.indexOf(p) + 1, 0, c); addCard(c); setTargets([c.id]); layoutCards(); save(); });
@@ -1361,10 +1365,78 @@
     var n = ps.length;
     ps = ps.filter(function (p) { return p.cursors.length; });
     if (!ps.length) { alert("No cursor on " + (n === 1 ? "this plot" : "the selected plots") + " yet."); return; }
-    var blob = new Blob(["\ufeff" + cursorCsv(ps)], { type: "text/csv" });
+    download(cursorCsv(ps), (D.title || "plots") + "_cursors.csv");
+  }
+  function download(text, name) {
+    var blob = new Blob(["\ufeff" + text], { type: "text/csv" });  // the BOM: Excel reads it as UTF-8
     var a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = (D.title || "plots").replace(/[^\w.-]+/g, "_") + "_cursors.csv"; a.click();
+    a.download = name.replace(/[^\w.-]+/g, "_"); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  // ---------------------------------------------------------------- curves to CSV
+  // the X range a plot shows: its zoom (or axis boxes) when drawn, else its axis boxes
+  function shownRange(p) {
+    var el = cards[p.id] && cards[p.id].querySelector(".cx-plot");
+    var fl = el && el.dataset.drawn && el._fullLayout;
+    if (fl && fl.xaxis && fl.xaxis.range && !fl.xaxis.autorange) {
+      var r = fl.xaxis.range.map(Number);
+      if (p.xlog) r = r.map(function (v) { return Math.pow(10, v); });
+      return [Math.min(r[0], r[1]), Math.max(r[0], r[1])];
+    }
+    return [p.xmin === "" || p.xmin === undefined ? -Infinity : +p.xmin,
+            p.xmax === "" || p.xmax === undefined ? Infinity : +p.xmax];
+  }
+  function num(v) { return v === null || v === undefined ? "" : String(+(+v).toPrecision(7)); }
+  function sameX(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  // a plot's shown curves as rows of cells: X and a column per curve when they share
+  // their X values, else an X and a Y column per curve (blank past a curve's end)
+  function curveRows(p) {
+    var r = shownRange(p), cols = [];
+    // a point on an end of the range stays in (the page keeps X as float32)
+    var tol = isFinite(r[1] - r[0]) ? 1e-6 * (r[1] - r[0]) : 0, lo = r[0] - tol, hi = r[1] + tol;
+    p.items.forEach(function (t) {
+      if (t.hidden) return;
+      var si = BYID[t.id], s = D.series[si], xa = xs(s[2]), ya = ys(si), x = [], y = [];
+      for (var i = 0; i < xa.length; i++) if (xa[i] >= lo && xa[i] <= hi) { x.push(xa[i]); y.push(ya[i]); }
+      cols.push({ name: traceName(si), x: x, y: y });
+    });
+    if (!cols.length) return null;
+    var xl = D.xlabel || "x", rows = [], i, n;
+    if (cols.every(function (c) { return sameX(c.x, cols[0].x); })) {
+      rows.push([xl].concat(cols.map(function (c) { return c.name; })));
+      for (i = 0; i < cols[0].x.length; i++)
+        rows.push([num(cols[0].x[i])].concat(cols.map(function (c) { return num(c.y[i]); })));
+    } else {
+      rows.push([].concat.apply([], cols.map(function (c) { return [c.name + " | " + xl, c.name]; })));
+      n = Math.max.apply(null, cols.map(function (c) { return c.x.length; }));
+      for (i = 0; i < n; i++)
+        rows.push([].concat.apply([], cols.map(function (c) { return [num(c.x[i]), num(c.y[i])]; })));
+    }
+    return rows;
+  }
+  // one plot: its table; several: a block each (title and Y, the table, a blank line)
+  function curvesCsv(ps) {
+    var lines = [], blocks = 0;
+    ps.forEach(function (p) {
+      var rows = curveRows(p); if (!rows) return;
+      if (ps.length > 1) {
+        if (blocks) lines.push("");
+        lines.push([p.title, D.ylabel || ""].map(csvCell).join(","));
+      }
+      blocks++;
+      rows.forEach(function (row) { lines.push(row.map(csvCell).join(",")); });
+    });
+    return blocks ? lines.join("\r\n") + "\r\n" : "";
+  }
+  function exportCurves(ps) {
+    var text = curvesCsv(ps);
+    if (!text) { alert("No curve shown on " + (ps.length === 1 ? "this plot" : "the selected plots") + "."); return; }
+    download(text, (D.title || "plots") + "_" + (ps.length === 1 ? ps[0].title || "plot" : "curves") + ".csv");
   }
   function changed(p) { render(p); drawList(); save(); }
   function changedMany(ps) { ps.forEach(function (p) { render(p); }); drawList(); save(); }
@@ -1778,6 +1850,7 @@
   document.getElementById("sel-cclr").addEventListener("click", function () {
     targetPanes().forEach(function (p) { p.cursors = []; render(p, true); }); save(); });
   document.getElementById("sel-cexp").addEventListener("click", function () { exportCursors(targetPanes()); });
+  document.getElementById("sel-csv").addEventListener("click", function () { exportCurves(targetPanes()); });
   document.getElementById("sel-clear").addEventListener("click", function () {
     var tp = targetPanes().filter(function (p) { return p.items.length; });
     if (!tp.length || !confirm("Remove every curve from " + tp.length + " plot(s)?")) return;
@@ -1796,6 +1869,8 @@
   window.chanxtPlots = { state: function () { return S; }, layout: toLayout,
                          targets: function () { return targets.slice(); }, clean: setClean,
                          cursorCsv: function () { return cursorCsv(S.panes); }, showSheet: showSheet,
+                         curvesCsv: function (ids) {
+                           return curvesCsv(ids ? S.panes.filter(function (p) { return ids.indexOf(p.id) >= 0; }) : S.panes); },
                          sendPanes: sendPanes, sendTraces: sendTraces, makePlots: makePlots };
 })();
 </script>

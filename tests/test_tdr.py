@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import re
 import sys
@@ -305,9 +306,32 @@ class Spice(unittest.TestCase):
         self.assertIn('"title":"All ports"', page)
         self.assertNotIn("__DATA__", page)
         c = os.path.join(self.tmp.name, "tdr.csv")
-        tdr.write_csv(ref, c)
+        tdr.write_csv(ref, c, long=True)
         with open(c, encoding="utf-8-sig") as fh:
             self.assertTrue(fh.readline().startswith("model,port,engine,time_ps"))
+        # wide: time, every curve's impedance, then its voltage, on the curves' own times
+        tdr.write_csv(ref, c)
+        with open(c, encoding="utf-8-sig") as fh:
+            rows = list(csv.reader(fh))
+        ports = [x.port for x in ref]
+        self.assertEqual(rows[0], ["time_ps"] + [f"{p} Z (Ω)" for p in ports] + [f"{p} V" for p in ports])
+        self.assertEqual(len(rows) - 1, len(ref[0].time))
+        for i in (0, len(ref[0].time) // 3, len(ref[0].time) - 1):
+            r = rows[i + 1]
+            self.assertAlmostEqual(float(r[0]), ref[0].time[i] * 1e12, places=3)
+            for k, x in enumerate(ref):
+                self.assertAlmostEqual(float(r[1 + k]), x.ohm[i], places=3)
+                self.assertAlmostEqual(float(r[1 + len(ref) + k]), x.volt[i], places=5)
+        # two engines on different time steps: the names carry them, blank past an end
+        a = ref[0]
+        sp = tdr.TdrCurve(a.model, a.port, a.time[::2][:40], a.volt[::2][:40], a.z0, "spice")
+        tdr.write_csv([a, sp], c)
+        with open(c, encoding="utf-8-sig") as fh:
+            rows = list(csv.reader(fh))
+        self.assertEqual(rows[0][1:3], [f"ch|{a.port} Z (Ω)", f"ch (SPICE)|{a.port} Z (Ω)"])
+        self.assertEqual(len(rows) - 1, len(a.time))  # the finer step
+        self.assertEqual(rows[1][2], f"{sp.ohm[0]:.4f}")
+        self.assertEqual(rows[-1][2], "")
 
 
 if __name__ == "__main__":

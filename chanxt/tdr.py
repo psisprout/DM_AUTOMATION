@@ -709,16 +709,55 @@ def deck_from_file(path: str) -> Optional[Deck]:
 # ----------------------------------------------------------------------
 
 
-def write_csv(curves: Sequence[TdrCurve], path: str) -> None:
-    """Long format: model, port, source, time_ps, volt, ohm."""
+def _tag(c: TdrCurve) -> str:
+    return c.model + ("" if c.source == "builtin" else f" ({c.source.upper()})")
+
+
+def common_time(curves: Sequence[TdrCurve]) -> np.ndarray:
+    """One time axis for every curve: theirs when they share it, else the finest step
+    from the earliest start to the latest end."""
+    curves = [c for c in curves if len(c.time) > 1]
+    t0 = curves[0].time
+    if all(len(c.time) == len(t0) and np.allclose(c.time, t0, rtol=0, atol=1e-18) for c in curves):
+        return np.asarray(t0, dtype=float)
+    dt = min(float(np.median(np.diff(c.time))) for c in curves)
+    a = min(float(c.time[0]) for c in curves)
+    b = max(float(c.time[-1]) for c in curves)
+    return a + np.arange(int(np.floor((b - a) / dt + 1e-9)) + 1) * dt
+
+
+def write_csv(curves: Sequence[TdrCurve], path: str, long: bool = False) -> None:
+    """Wide (ready to plot in a spreadsheet): ``time_ps``, then every curve's impedance
+    (``<port> Z (Ω)``), then its port voltage (``<port> V``), on one time axis (blank where
+    a curve has no value); the names get their model (and engine) in front when there
+    are several.  ``long``: model, port, engine, time_ps, v_port, impedance_ohm, a row
+    per point."""
     import csv
 
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
-        w.writerow(["model", "port", "engine", "time_ps", "v_port", "impedance_ohm"])
-        for c in curves:
-            for t, v, z in zip(c.time, c.volt, c.ohm):
-                w.writerow([c.model, c.port, c.source, f"{t * 1e12:.4f}", f"{v:.6g}", f"{z:.4f}"])
+        if long:
+            w.writerow(["model", "port", "engine", "time_ps", "v_port", "impedance_ohm"])
+            for c in curves:
+                for t, v, z in zip(c.time, c.volt, c.ohm):
+                    w.writerow([c.model, c.port, c.source, f"{t * 1e12:.4f}", f"{v:.6g}", f"{z:.4f}"])
+            return
+        curves = [c for c in curves if len(c.time) > 1]
+        several = len({_tag(c) for c in curves}) > 1
+        name = (lambda c: f"{_tag(c)}|{c.port}") if several else (lambda c: c.port)
+        w.writerow(["time_ps"] + [f"{name(c)} Z (Ω)" for c in curves]
+                   + [f"{name(c)} V" for c in curves])
+        if not curves:
+            return
+        t = common_time(curves)
+        cols = []
+        for vals, fmt in (([c.ohm for c in curves], "{:.4f}"), ([c.volt for c in curves], "{:.6g}")):
+            for c, y in zip(curves, vals):
+                yi = np.interp(t, c.time, y)
+                inside = (t >= c.time[0] - 1e-18) & (t <= c.time[-1] + 1e-18)
+                cols.append([fmt.format(v) if ok else "" for v, ok in zip(yi, inside)])
+        for i, ti in enumerate(t):
+            w.writerow([f"{ti * 1e12:.4f}"] + [col[i] for col in cols])
 
 
 def write_html(curves: Sequence[TdrCurve], path: str, title: str = "TDR",

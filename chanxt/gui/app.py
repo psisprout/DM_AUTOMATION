@@ -3965,7 +3965,9 @@ class TdrPanel(SpiceWait, QtWidgets.QWidget):
         row.addWidget(QtWidgets.QLabel("<b>Results</b>"))
         row.addStretch(1)
         self.btn_html = small_button("Save HTML...")
-        self.btn_csv = small_button("Save CSV...")
+        self.btn_csv = small_button("Save CSV...",
+                                    "The waveforms (time, then each curve's impedance and voltage):\n"
+                                    "the rows selected below, or every one when none is selected")
         self.btn_clear = small_button("Clear results")
         for b in (self.btn_html, self.btn_csv, self.btn_clear):
             row.addWidget(b)
@@ -4208,14 +4210,23 @@ class TdrPanel(SpiceWait, QtWidgets.QWidget):
         if not self.curves:
             self.main._warn("TDR", "Run TDR first.")
             return
+        curves = self._selected_curves()
         if not path:
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save TDR values",
+            what = f"{len(curves)} selected" if len(curves) < len(self.curves) else "every"
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, f"Save TDR waveforms ({what})",
                                                             os.path.join(os.getcwd(), "tdr.csv"),
                                                             "CSV (*.csv)")
         if not path:
             return
-        self.tdr.write_csv(list(self.curves.values()), path)
-        self.main._status(f"saved {path}")
+        self.tdr.write_csv(curves, path)
+        self.main._status(f"saved {path} ({len(curves)} curve(s))")
+
+    def _selected_curves(self) -> list:
+        """The curves of the rows selected in the table, in its order; all without a selection."""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        keys = [tuple(self.table.item(r, c).text() for c in range(3)) for r in rows]
+        picked = [self.curves[k] for k in keys if k in self.curves]
+        return picked or list(self.curves.values())
 
 
 class SbrPanel(SpiceWait, QtWidgets.QWidget):

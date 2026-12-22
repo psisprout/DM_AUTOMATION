@@ -913,6 +913,22 @@ class GuiTests(unittest.TestCase):
         s = tp.curves[("lines", "B_SoC", "spice")]
         self.assertAlmostEqual(float(s.ohm[len(s.ohm) // 2]), 50.0, delta=0.01)
         self.assertEqual(tp.table.rowCount(), 4)
+        # CSV: every curve, or only the rows selected
+        out = os.path.join(self.tmp.name, "tdr.csv")
+        tp.save_csv(out)
+        with open(out, encoding="utf-8-sig") as fh:
+            head = fh.readline().strip().split(",")
+        self.assertEqual(len(head), 1 + 2 * 4)
+        self.assertIn("lines (SPICE)|B_SoC Z (Ω)", head)
+        tp.table.clearSelection()
+        row = next(r for r in range(4) if (tp.table.item(r, 1).text(), tp.table.item(r, 2).text())
+                   == ("A_SoC", "builtin"))
+        tp.table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(row, 0, row, 5), True)
+        tp.save_csv(out)
+        with open(out, encoding="utf-8-sig") as fh:
+            head = fh.readline().strip().split(",")
+        self.assertEqual(head, ["time_ps", "A_SoC Z (Ω)", "A_SoC V"])
+        tp.table.clearSelection()
         out = os.path.join(self.tmp.name, "tdr.html")
         tp.save_html(out)
         self.assertTrue(os.path.getsize(out) > 1000)
