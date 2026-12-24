@@ -121,6 +121,18 @@ class Deck(unittest.TestCase):
         self.assertIn("Rtx1 src1 in1", flat)
         self.assertIn("Rrx1 out1 0", flat)
 
+    def test_no_fanout(self):
+        cfg = Config(l1_mm=0.0, w1_um=0.0, direction="fan-out at OUT")
+        self.assertEqual(cfg.problems(), [])
+        text = deck_text(cfg, 15.0, 20.0)
+        flat = re.sub(r"\n\+", "", text)
+        w2 = re.search(r"^W2 .*", flat, re.M).group(0).split()
+        self.assertEqual((w2[1], w2[8], w2[10], w2[17]), ("in1", "in8", "out1", "out8"))
+        self.assertNotRegex(text, r"sec1|mid|W1")
+        self.assertEqual(text, deck_text(Config(l1_mm=0.0), 15.0, 20.0))  # nothing left to turn round
+        self.assertAlmostEqual(delay(cfg, 20.0), delay(Config(l1_mm=5.0), 15.0))
+        self.assertTrue(Config(l1_mm=-1.0).problems())
+
 
 class Eye(unittest.TestCase):
     def test_widest(self):
@@ -216,7 +228,10 @@ class Running(unittest.TestCase):
         self.assertIsNone(load_waves(cfg, (5, 5)))
         self.go(cfg)
         self.assertIsNotNone(load_waves(cfg, (5, 5)))
-        cfg.direction = "fan-out at IN"
+        cfg.l1_mm = 0.0
+        self.assertIsNone(load_waves(cfg, (5, 5)))
+        self.assertEqual(len(self.go(cfg)[0]), 1)
+        cfg.direction, cfg.l1_mm = "fan-out at IN", 5.0
         self.assertIsNotNone(load_waves(cfg, (5, 5)))
 
     def test_missing_command_keeps_old_results(self):

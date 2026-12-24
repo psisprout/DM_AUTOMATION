@@ -1,7 +1,8 @@
 """The HSPICE deck of one (space, length) case.
 
 IN: ideal 0 / VDDQ source - Rtx - (Ctx) - section 1 (fan-out) - section 2 -
-(Crx, Rrx to VSS): OUT, or section 2 first when the fan-out is at OUT.  Both sections are W-elements whose RLGC HSPICE's 2D
+(Crx, Rrx to VSS): OUT, or section 2 first when the fan-out is at OUT,
+or section 2 alone when section 1 has no length.  Both sections are W-elements whose RLGC HSPICE's 2D
 field solver gets from the stack.
 """
 
@@ -74,18 +75,22 @@ def deck_text(cfg, space: float, length: float) -> str:
         f"LAYER=({plane},{cfg.t_top_um:g}u)",
         f".fsoptions fsopt {cfg.fsoptions}".rstrip(),
         "",
-        f"* section 1 ({ends[0]}, fan-out): width {cfg.w1_um:g} um, space {cfg.s1_um:g} um",
-        *_line_model(cfg, "sec1", cfg.w1_um, cfg.s1_um),
-        f"* section 2 ({ends[1]}): width {cfg.w2_um:g} um, space {space:g} um",
-        *_line_model(cfg, "sec2", cfg.w2_um, space),
-        "",
     ]
-    first, second = ("in", "mid"), ("mid", "out")
-    if cfg.reverse:
-        first, second = second, first
-    for name, (a, b), mm in (("W1", first, cfg.l1_mm), ("W2", second, length)):
+    if cfg.fanout:
+        lines += [f"* section 1 ({ends[0]}, fan-out): width {cfg.w1_um:g} um, space {cfg.s1_um:g} um",
+                  *_line_model(cfg, "sec1", cfg.w1_um, cfg.s1_um)]
+    else:
+        ends = ("", "IN to OUT, no fan-out")
+    lines += [f"* section 2 ({ends[1]}): width {cfg.w2_um:g} um, space {space:g} um",
+              *_line_model(cfg, "sec2", cfg.w2_um, space), ""]
+    where = {2: ("in", "out")}
+    if cfg.fanout:
+        where = dict(zip(cfg.order, (("in", "mid"), ("mid", "out"))))
+    for k in sorted(where):
+        a, b = where[k]
         nodes = [f"{a}{i}" for i in n] + ["0"] + [f"{b}{i}" for i in n] + ["0"]
-        lines += _wrap([name] + nodes + [f"FSMODEL=sec{name[1]}", f"N={cfg.lanes}", f"L={mm:g}m"])
+        lines += _wrap([f"W{k}"] + nodes + [f"FSMODEL=sec{k}", f"N={cfg.lanes}",
+                                            f"L={cfg.l1_mm if k == 1 else length:g}m"])
     bits = lane_bits(cfg)
     for i in n:
         lines += ["", f"* DQ{i - 1}", f"Rtx{i} src{i} in{i} {cfg.tx_r:g}"]

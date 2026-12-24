@@ -39,7 +39,7 @@ FORM = (
                                    "fan-out at OUT: TX - section 2 - section 1 - RX"),
     )),
     ("Section 1: fan-out (fixed)", (
-        ("w1_um", "Width (µm)", ""), ("s1_um", "Space (µm)", ""), ("l1_mm", "Length (mm)", ""),
+        ("w1_um", "Width (µm)", ""), ("s1_um", "Space (µm)", ""), ("l1_mm", "Length (mm), 0 = none", "0: no fan-out, section 2 alone from IN to OUT"),
     )),
     ("Section 2 (sweep)", (
         ("w2_um", "Width (µm)", ""),
@@ -414,7 +414,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _ads_folder(self) -> None:
         folder = ads.ads_dir(Config(work_dir=self.fields["work_dir"].text().strip() or ".",
-                                    direction=self.fields["direction"].currentText()))
+                                    direction=self.fields["direction"].currentText(),
+                                    l1_mm=self._fanout_mm()))
         if os.path.isdir(folder):
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(folder))
         else:
@@ -532,12 +533,20 @@ class MainWindow(QtWidgets.QMainWindow):
             raise ValueError("\n".join(bad))
         return replace(base, **values)
 
+    def _fanout_mm(self) -> float:
+        try:
+            return float(self.fields["l1_mm"].text())
+        except ValueError:
+            return Config.l1_mm
+
     def _refresh(self, *_args) -> None:
         if not hasattr(self, "info") or len(self.fields) < sum(len(r) for _, r in FORM):
             return
         self.fields["custom_bits"].setEnabled(self.fields["pattern"].currentText() == "custom")
         try:
             cfg = self.config()
+            for name in ("w1_um", "s1_um", "direction"):
+                self.fields[name].setEnabled(cfg.fanout)
             problems = cfg.problems()
         except ValueError as exc:
             problems = str(exc).splitlines()
@@ -545,7 +554,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.info.setText("Check: " + "; ".join(problems))
             return
         level = cfg.voh
-        text = (f"{len(cfg.spaces())} spaces x {len(cfg.lengths())} lengths = {len(cfg.cases())} runs. "
+        text = ("" if cfg.fanout else "No fan-out: section 2 alone. ") + (f"{len(cfg.spaces())} spaces x {len(cfg.lengths())} lengths = {len(cfg.cases())} runs. "
                 f"UI {cfg.ui * 1e12:.4g} ps. Source slew rate {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns. DC high level at OUT about {level:.3f} V (middle {level / 2:.3f} V).")
         if not cfg.vref_start <= level / 2 <= cfg.vref_stop:
             text += " The middle of the swing is outside the Vref sweep."

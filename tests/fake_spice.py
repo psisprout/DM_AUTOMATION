@@ -29,7 +29,8 @@ src = np.array(src)
 rt = float(re.search(r"^Rtx1 \S+ \S+ (\S+)", text, re.M).group(1))
 rr = float(re.search(r"^Rrx1 \S+ \S+ (\S+)", text, re.M).group(1))
 length = float(re.search(r"^W2 .* L=(\S+)m$", text, re.M).group(1)) * 1e-3
-total = length + float(re.search(r"^W1 .* L=(\S+)m$", text, re.M).group(1)) * 1e-3
+fan = re.search(r"^W1 .* L=(\S+)m$", text, re.M)
+total = length + (float(fan.group(1)) * 1e-3 if fan else 0.0)
 space = float(re.search(r"space (\S+) um, length", text).group(1))
 er = float(re.search(r"ER=(\S+)", text).group(1))
 td = total * math.sqrt(er) / 299792458.0

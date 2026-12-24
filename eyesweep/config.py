@@ -43,7 +43,7 @@ class Config:
     direction: str = DIRECTIONS[0]
     w1_um: float = 12.0
     s1_um: float = 5.0
-    l1_mm: float = 5.0
+    l1_mm: float = 5.0  # 0 = no section 1: section 2 alone from IN to OUT
     w2_um: float = 20.0
     s2_um: str = "5:25:5"
     l2_mm: str = "5:40:5"
@@ -81,13 +81,22 @@ class Config:
 
     @property
     def reverse(self) -> bool:
-        return self.direction == DIRECTIONS[1]
+        return self.fanout and self.direction == DIRECTIONS[1]
+
+    @property
+    def fanout(self) -> bool:
+        return self.l1_mm > 0
+
+    @property
+    def order(self) -> Tuple[int, ...]:
+        """The sections from IN to OUT."""
+        return (2,) if not self.fanout else (2, 1) if self.reverse else (1, 2)
 
     @property
     def out_dir(self) -> str:
-        """Where results go: the other direction has its own folder, so neither overwrites the other."""
+        """Where results go: each order of the sections has its own folder, so none overwrites another."""
         folder = os.path.abspath(self.work_dir)
-        return os.path.join(folder, "fanout_at_out") if self.reverse else folder
+        return os.path.join(folder, {(1, 2): "", (2, 1): "fanout_at_out", (2,): "no_fanout"}[self.order]).rstrip(os.sep)
 
     def spaces(self) -> List[float]:
         return parse_list(self.s2_um)
@@ -107,13 +116,14 @@ class Config:
     def problems(self) -> List[str]:
         out = []
         positive = ("data_rate_mtps", "vddq", "ramp_ps", "tx_r", "rx_r", "t_bot_um", "h_below_um",
-                    "t_trace_um", "h_above_um", "t_top_um", "sigma", "w1_um", "s1_um", "l1_mm",
-                    "w2_um", "vref_step_mv")
+                    "t_trace_um", "h_above_um", "t_top_um", "sigma", "w2_um", "vref_step_mv")
+        if self.fanout:
+            positive += ("w1_um", "s1_um")
         for name in positive:
             if not getattr(self, name) > 0:
                 out.append(f"{name} must be above 0")
         for name in ("tx_c_pf", "rx_c_pf", "tand", "eye_height_mv", "target_ew_ps", "skip_bits",
-                     "timeout_min"):
+                     "timeout_min", "l1_mm"):
             if getattr(self, name) < 0:
                 out.append(f"{name} must not be negative")
         for name, low in (("lanes", 1), ("cpu", 1), ("parallel", 1), ("samples_per_ui", 16)):

@@ -12,6 +12,8 @@ IN ─ TX R//C ─ [1번 구간: fan-out, 고정] ─ [2번 구간: space x leng
 *Direction*을 `fan-out at OUT`으로 바꾸면 `IN ─ 2번 구간 ─ 1번 구간(fan-out) ─ OUT` 순서가 됩니다. TX는 항상 IN, RX는 항상 OUT입니다.
 이 방향의 결과(리포트, CSV, case 폴더, ads)는 `<작업 폴더>/fanout_at_out/`에 따로 저장됩니다.
 
+1번 구간의 *Length*를 `0`으로 두면 그 구간이 덱에서 빠지고 `IN ─ 2번 구간 ─ OUT`만 남습니다. 결과는 `<작업 폴더>/no_fanout/`에 저장됩니다.
+
 ### 실행
 
 ```bash

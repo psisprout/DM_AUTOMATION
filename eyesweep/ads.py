@@ -43,7 +43,6 @@ def corners(cfg: Config) -> List[Case]:
 def setup_text(cfg: Config) -> str:
     up = (cfg.h_above_um + cfg.t_trace_um, cfg.h_below_um)
     down = (cfg.h_above_um, cfg.h_below_um + cfg.t_trace_um)
-    order = ("2번 구간", "1번 구간") if cfg.reverse else ("1번 구간", "2번 구간")
     n = cfg.lanes
     cases = corners(cfg)
     step = cfg.ui / cfg.samples_per_ui
@@ -69,8 +68,9 @@ def setup_text(cfg: Config) -> str:
         f"      H[1] = {cfg.h_above_um:g} um, H[2] = {cfg.h_below_um:g} um",
         "  거칠기는 0, 유전체 손실은 주파수에 따라 Dk가 변하지 않는 모델로.",
         "",
-        f"[2] 선로: ML{n}CTL_C 두 개를 직렬로, Layer = 2",
-        f"  순서: IN - {order[0]} - {order[1]} - OUT",
+        f"[2] 선로: ML{n}CTL_C {'두 개를 직렬로' if cfg.fanout else '하나'}, Layer = 2",
+        "  순서: IN - " + " - ".join(f"{k}번 구간" for k in cfg.order) + " - OUT",
+        "  1번 구간 (fan-out): 없음" if not cfg.fanout else
         f"  1번 구간 (fan-out): W = {cfg.w1_um:g} um, S = {cfg.s1_um:g} um, Length = {cfg.l1_mm:g} mm",
         f"  2번 구간 (sweep):   W = {cfg.w2_um:g} um, S와 Length는 아래 case",
         "",

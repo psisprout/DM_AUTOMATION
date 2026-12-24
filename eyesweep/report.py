@@ -89,21 +89,25 @@ def write_matrix(cfg: Config, results: Results, key: str, path: str) -> None:
                 for s in cfg.spaces()])
 
 
+def order_text(cfg: Config) -> str:
+    return " - ".join({1: "section 1 (fan-out)", 2: "section 2"}[k] for k in cfg.order)
+
+
 def setup_text(cfg: Config) -> str:
     """Every setting in words, for people; the .json of Save settings is the one to load again."""
-    order = ("section 2", "section 1 (fan-out)") if cfg.reverse else ("section 1 (fan-out)", "section 2")
     um, mm, ohm, pf, v, mv, ps = "um", "mm", "ohm", "pF", "V", "mV", "ps"
     groups = (
         ("Channel", (
-            ("Order", f"IN (TX) - {order[0]} - {order[1]} - OUT (RX)"),
-            ("Direction", cfg.direction), ("DQ lanes", cfg.lanes))),
+            ("Order", f"IN (TX) - {order_text(cfg)} - OUT (RX)"),
+            ("DQ lanes", cfg.lanes))),
         ("Stack (bottom to top)", (
             ("Bottom plane thickness", cfg.t_bot_um, um), ("Dielectric below the trace", cfg.h_below_um, um),
             ("Trace thickness", cfg.t_trace_um, um), ("Dielectric above the trace", cfg.h_above_um, um),
             ("Top plane thickness", cfg.t_top_um, um), ("Dielectric Dk", cfg.er), ("Dielectric Df", cfg.tand),
             ("Conductivity", cfg.sigma, "S/m"), ("Plane material", cfg.planes))),
         ("Section 1: fan-out (fixed)", (
-            ("Width", cfg.w1_um, um), ("Space", cfg.s1_um, um), ("Length", cfg.l1_mm, mm))),
+            ("Width", cfg.w1_um, um), ("Space", cfg.s1_um, um), ("Length", cfg.l1_mm, mm))
+         if cfg.fanout else (("Length", "0 mm: not in the channel"),)),
         ("Section 2 (sweep)", (
             ("Width", cfg.w2_um, um), ("Space", ", ".join(f"{x:g}" for x in cfg.spaces()), um),
             ("Length", ", ".join(f"{x:g}" for x in cfg.lengths()), mm), ("Cases", len(cfg.cases())))),
@@ -235,9 +239,9 @@ def write_html(cfg: Config, results: Results, path: str, stopped=lambda: False) 
                        f"rise {cfg.ramp_ps:g} ps (0-100 %, {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns), {cfg.pattern}, {cfg.lanes} DQ"],
             ["IN (TX)", f"{cfg.tx_r:g} Ω, {cfg.tx_c_pf:g} pF"],
             ["OUT (RX, LTT)", f"{cfg.rx_r:g} Ω to VSS // {cfg.rx_c_pf:g} pF"],
-            ["Direction", "IN - " + " - ".join(("section 2", "section 1 (fan-out)") if cfg.reverse
-                                             else ("section 1 (fan-out)", "section 2")) + " - OUT"],
-            ["Section 1 (fan-out)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"],
+            ["Channel", f"IN - {order_text(cfg)} - OUT"],
+            ["Section 1 (fan-out)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"
+             if cfg.fanout else "none"],
             ["Section 2 (sweep)", f"width {cfg.w2_um:g} µm, space {cfg.s2_um} µm, length {cfg.l2_mm} mm"],
             ["Stack", f"plane {cfg.t_bot_um:g} / dielectric {cfg.h_below_um:g} + trace {cfg.t_trace_um:g} + "
                       f"{cfg.h_above_um:g} / plane {cfg.t_top_um:g} µm, Dk {cfg.er:g}, Df {cfg.tand:g}"],
@@ -279,7 +283,7 @@ def write_eye_grid(cfg: Config, results: Results, cases: List[Tuple[float, float
     data = {"spaces": [f"{s:g}" for s in sorted({c[0] for c in cases})],
             "lengths": [f"{l:g}" for l in sorted({c[1] for c in cases})],
             "eyes": eyes, "v": [v0, v1], "height": cfg.eye_height_mv,
-            "note": f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), {cfg.direction}, "
+            "note": f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), IN - {order_text(cfg)} - OUT, "
                     + ("worst DQ of each case" if lane < 0 else f"DQ{lane}")
                     + f", eye height {cfg.eye_height_mv:g} mV"}
     page = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eyes.html")
