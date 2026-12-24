@@ -50,9 +50,9 @@ def main(argv=None) -> int:
     if not results:
         print("no results", file=sys.stderr)
         return 1
-    write_csv(cfg, results, cfg.work_dir)
-    write_html(cfg, results, os.path.join(cfg.work_dir, "report.html"))
-    print(f"{len(results)} of {len(cfg.cases())} cases: {os.path.join(cfg.work_dir, 'report.html')}")
+    write_csv(cfg, results, cfg.out_dir)
+    write_html(cfg, results, os.path.join(cfg.out_dir, "report.html"))
+    print(f"{len(results)} of {len(cfg.cases())} cases: {os.path.join(cfg.out_dir, 'report.html')}")
     return 0 if len(results) == len(cfg.cases()) else 1
 
 

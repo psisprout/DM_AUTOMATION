@@ -173,8 +173,10 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
                        f"rise {cfg.ramp_ps:g} ps (0-100 %, {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns), {cfg.pattern}, {cfg.lanes} DQ"],
             ["IN (TX)", f"{cfg.tx_r:g} Ω, {cfg.tx_c_pf:g} pF"],
             ["OUT (RX, LTT)", f"{cfg.rx_r:g} Ω to VSS // {cfg.rx_c_pf:g} pF"],
-            ["Section 1 (IN side)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"],
-            ["Section 2 (OUT side)", f"width {cfg.w2_um:g} µm, space {cfg.s2_um} µm, length {cfg.l2_mm} mm"],
+            ["Direction", "IN - " + " - ".join(("section 2", "section 1 (fan-out)") if cfg.reverse
+                                             else ("section 1 (fan-out)", "section 2")) + " - OUT"],
+            ["Section 1 (fan-out)", f"width {cfg.w1_um:g} µm, space {cfg.s1_um:g} µm, length {cfg.l1_mm:g} mm"],
+            ["Section 2 (sweep)", f"width {cfg.w2_um:g} µm, space {cfg.s2_um} µm, length {cfg.l2_mm} mm"],
             ["Stack", f"plane {cfg.t_bot_um:g} / dielectric {cfg.h_below_um:g} + trace {cfg.t_trace_um:g} + "
                       f"{cfg.h_above_um:g} / plane {cfg.t_top_um:g} µm, Dk {cfg.er:g}, Df {cfg.tand:g}"],
             ["Eye", f"height {cfg.eye_height_mv:g} mV (Vref ± {cfg.eye_height_mv / 2:g} mV), Vref "

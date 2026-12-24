@@ -13,6 +13,7 @@ COMMANDS = (
 )
 PATTERNS = ("prbs7", "prbs9", "custom")
 PLANES = ("conductor", "pec")
+DIRECTIONS = ("fan-out at IN", "fan-out at OUT")
 
 
 @dataclass
@@ -38,7 +39,8 @@ class Config:
     tand: float = 0.01
     sigma: float = 5.8e7
     planes: str = "conductor"
-    # section 1 (IN side, fan-out, fixed) and section 2 (OUT side, swept)
+    # section 1 (fan-out, fixed) and section 2 (swept); which of them the driver sees first
+    direction: str = DIRECTIONS[0]
     w1_um: float = 12.0
     s1_um: float = 5.0
     l1_mm: float = 5.0
@@ -76,6 +78,16 @@ class Config:
     def voh(self) -> float:
         """DC high level at the receiver (line resistance left out)."""
         return self.vddq * self.rx_r / (self.rx_r + self.tx_r)
+
+    @property
+    def reverse(self) -> bool:
+        return self.direction == DIRECTIONS[1]
+
+    @property
+    def out_dir(self) -> str:
+        """Where results go: the other direction has its own folder, so neither overwrites the other."""
+        folder = os.path.abspath(self.work_dir)
+        return os.path.join(folder, "fanout_at_out") if self.reverse else folder
 
     def spaces(self) -> List[float]:
         return parse_list(self.s2_um)
@@ -117,6 +129,8 @@ class Config:
                     out.append(f"every section 2 {label} must be above 0")
             except ValueError as exc:
                 out.append(f"section 2 {label}: {exc}")
+        if self.direction not in DIRECTIONS:
+            out.append(f"direction must be one of {', '.join(DIRECTIONS)}")
         if self.planes not in PLANES:
             out.append(f"planes must be one of {', '.join(PLANES)}")
         if not out and self.ramp >= self.ui:
@@ -196,4 +210,4 @@ def case_name(space: float, length: float) -> str:
 
 
 def case_dir(cfg: Config, space: float, length: float) -> str:
-    return os.path.join(os.path.abspath(cfg.work_dir), case_name(space, length))
+    return os.path.join(cfg.out_dir, case_name(space, length))

@@ -11,7 +11,7 @@ import traceback
 from dataclasses import replace
 
 from . import ads
-from .config import COMMANDS, PATTERNS, PLANES, Config, case_name
+from .config import COMMANDS, DIRECTIONS, PATTERNS, PLANES, Config, case_name
 from .deck import deck_text
 from .eye import picture
 from .pattern import slots
@@ -34,10 +34,14 @@ FORM = (
         ("sigma", "Conductivity (S/m)", "copper 5.8e7"),
         ("planes", "Plane material", "conductor: same metal as the trace; pec: ideal, lossless planes"),
     )),
-    ("Section 1: fan-out, IN side (fixed)", (
+    ("Direction", (
+        ("direction", "IN to OUT", "fan-out at IN: TX - section 1 - section 2 - RX; "
+                                   "fan-out at OUT: TX - section 2 - section 1 - RX"),
+    )),
+    ("Section 1: fan-out (fixed)", (
         ("w1_um", "Width (µm)", ""), ("s1_um", "Space (µm)", ""), ("l1_mm", "Length (mm)", ""),
     )),
-    ("Section 2: OUT side (sweep)", (
+    ("Section 2 (sweep)", (
         ("w2_um", "Width (µm)", ""),
         ("s2_um", "Space sweep (µm)", "start:stop:step, or a list such as 5, 8, 12, or both"),
         ("l2_mm", "Length sweep (mm)", "start:stop:step, or a list such as 5, 10, 40, or both"),
@@ -72,7 +76,7 @@ FORM = (
         ("fsoptions", "Field solver options", "the .fsoptions line"),
     )),
 )
-CHOICES = {"pattern": PATTERNS, "planes": PLANES}
+CHOICES = {"pattern": PATTERNS, "planes": PLANES, "direction": DIRECTIONS}
 
 
 def ticks(lo: float, hi: float, n: int):
@@ -397,7 +401,8 @@ class MainWindow(QtWidgets.QMainWindow):
                               + ", ".join(f"{case_name(*c)}.csv" for c in ads.corners(cfg)) + ".")
 
     def _ads_folder(self) -> None:
-        folder = ads.ads_dir(Config(work_dir=self.fields["work_dir"].text().strip() or "."))
+        folder = ads.ads_dir(Config(work_dir=self.fields["work_dir"].text().strip() or ".",
+                                    direction=self.fields["direction"].currentText()))
         if os.path.isdir(folder):
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(folder))
         else:
@@ -634,8 +639,8 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             results = runner.run()
             if results:
-                write_csv(cfg, results, cfg.work_dir)
-                report = os.path.join(os.path.abspath(cfg.work_dir), "report.html")
+                write_csv(cfg, results, cfg.out_dir)
+                report = os.path.join(cfg.out_dir, "report.html")
                 write_html(cfg, results, report)
                 events.put(("log", f"written: {report}, summary.csv and matrix_*.csv next to it"))
         except Exception:

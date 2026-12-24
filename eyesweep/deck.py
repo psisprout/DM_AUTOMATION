@@ -1,7 +1,7 @@
 """The HSPICE deck of one (space, length) case.
 
 IN: ideal 0 / VDDQ source - Rtx - (Ctx) - section 1 (fan-out) - section 2 -
-(Crx, Rrx to VSS): OUT.  Both sections are W-elements whose RLGC HSPICE's 2D
+(Crx, Rrx to VSS): OUT, or section 2 first when the fan-out is at OUT.  Both sections are W-elements whose RLGC HSPICE's 2D
 field solver gets from the stack.
 """
 
@@ -61,6 +61,7 @@ def _line_model(cfg, name: str, width: float, space: float) -> List[str]:
 def deck_text(cfg, space: float, length: float) -> str:
     n = range(1, cfg.lanes + 1)
     plane = "PEC" if cfg.planes == "pec" else "metal"
+    ends = ("OUT", "IN") if cfg.reverse else ("IN", "OUT")
     dielectric = cfg.h_below_um + cfg.t_trace_um + cfg.h_above_um
     lines = [f"* eyesweep: section 2 space {space:g} um, length {length:g} mm"]
     lines += [x for x in cfg.options.splitlines() if x.strip()]
@@ -73,13 +74,16 @@ def deck_text(cfg, space: float, length: float) -> str:
         f"LAYER=({plane},{cfg.t_top_um:g}u)",
         f".fsoptions fsopt {cfg.fsoptions}".rstrip(),
         "",
-        f"* section 1 (IN, fan-out): width {cfg.w1_um:g} um, space {cfg.s1_um:g} um",
+        f"* section 1 ({ends[0]}, fan-out): width {cfg.w1_um:g} um, space {cfg.s1_um:g} um",
         *_line_model(cfg, "sec1", cfg.w1_um, cfg.s1_um),
-        f"* section 2 (OUT): width {cfg.w2_um:g} um, space {space:g} um",
+        f"* section 2 ({ends[1]}): width {cfg.w2_um:g} um, space {space:g} um",
         *_line_model(cfg, "sec2", cfg.w2_um, space),
         "",
     ]
-    for name, a, b, mm in (("W1", "in", "mid", cfg.l1_mm), ("W2", "mid", "out", length)):
+    first, second = ("in", "mid"), ("mid", "out")
+    if cfg.reverse:
+        first, second = second, first
+    for name, (a, b), mm in (("W1", first, cfg.l1_mm), ("W2", second, length)):
         nodes = [f"{a}{i}" for i in n] + ["0"] + [f"{b}{i}" for i in n] + ["0"]
         lines += _wrap([name] + nodes + [f"FSMODEL=sec{name[1]}", f"N={cfg.lanes}", f"L={mm:g}m"])
     bits = lane_bits(cfg)

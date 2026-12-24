@@ -109,6 +109,17 @@ class Deck(unittest.TestCase):
         self.assertLess(max(map(len, text.splitlines())), 160)
 
 
+    def test_other_direction(self):
+        flat = re.sub(r"\n\+", "", deck_text(Config(direction="fan-out at OUT"), 15.0, 20.0))
+        w1 = re.search(r"^W1 .*", flat, re.M).group(0).split()
+        w2 = re.search(r"^W2 .*", flat, re.M).group(0).split()
+        self.assertEqual((w2[1], w2[10], w1[1], w1[10]), ("in1", "mid1", "mid1", "out1"))
+        self.assertEqual(w1[-3:], ["FSMODEL=sec1", "N=8", "L=5m"])  # still the fan-out
+        self.assertEqual(w2[-3:], ["FSMODEL=sec2", "N=8", "L=20m"])
+        self.assertIn("Rtx1 src1 in1", flat)
+        self.assertIn("Rrx1 out1 0", flat)
+
+
 class Eye(unittest.TestCase):
     def test_widest(self):
         x = np.arange(6.0)
@@ -179,6 +190,16 @@ class Running(unittest.TestCase):
         self.assertEqual(results, {})
         self.assertIn("failed", {s for _, s, _ in seen})
         self.assertIsNone(load_waves(cfg, (5, 5)))
+
+    def test_directions_do_not_overwrite_each_other(self):
+        cfg = fake_config(self.tmp.name, s2_um="5", l2_mm="5")
+        self.go(cfg)
+        cfg.direction = "fan-out at OUT"
+        self.assertIsNone(load_waves(cfg, (5, 5)))
+        self.go(cfg)
+        self.assertIsNotNone(load_waves(cfg, (5, 5)))
+        cfg.direction = "fan-out at IN"
+        self.assertIsNotNone(load_waves(cfg, (5, 5)))
 
     def test_missing_command_keeps_old_results(self):
         cfg = fake_config(self.tmp.name, s2_um="5", l2_mm="5")

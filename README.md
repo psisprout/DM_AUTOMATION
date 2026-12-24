@@ -9,6 +9,9 @@ GUI에서 값을 넣고 **RUN**을 누르면 덱 생성, 실행, 결과 읽기, 
 IN ─ TX R//C ─ [1번 구간: fan-out, 고정] ─ [2번 구간: space x length sweep] ─ RX R//C (R은 VSS로, LTT) ─ OUT
 ```
 
+*Direction*을 `fan-out at OUT`으로 바꾸면 `IN ─ 2번 구간 ─ 1번 구간(fan-out) ─ OUT` 순서가 됩니다. TX는 항상 IN, RX는 항상 OUT입니다.
+이 방향의 결과(리포트, CSV, case 폴더, ads)는 `<작업 폴더>/fanout_at_out/`에 따로 저장됩니다.
+
 ### 실행
 
 ```bash

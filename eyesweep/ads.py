@@ -27,7 +27,7 @@ Waves = Tuple[np.ndarray, np.ndarray]
 
 
 def ads_dir(cfg: Config) -> str:
-    return os.path.join(os.path.abspath(cfg.work_dir), "ads")
+    return os.path.join(cfg.out_dir, "ads")
 
 
 def corners(cfg: Config) -> List[Case]:
@@ -43,6 +43,7 @@ def corners(cfg: Config) -> List[Case]:
 def setup_text(cfg: Config) -> str:
     up = (cfg.h_above_um + cfg.t_trace_um, cfg.h_below_um)
     down = (cfg.h_above_um, cfg.h_below_um + cfg.t_trace_um)
+    order = ("2번 구간", "1번 구간") if cfg.reverse else ("1번 구간", "2번 구간")
     n = cfg.lanes
     cases = corners(cfg)
     step = cfg.ui / cfg.samples_per_ui
@@ -69,8 +70,9 @@ def setup_text(cfg: Config) -> str:
         "  거칠기는 0, 유전체 손실은 주파수에 따라 Dk가 변하지 않는 모델로.",
         "",
         f"[2] 선로: ML{n}CTL_C 두 개를 직렬로, Layer = 2",
-        f"  1번 구간 (IN 쪽):  W = {cfg.w1_um:g} um, S = {cfg.s1_um:g} um, Length = {cfg.l1_mm:g} mm",
-        f"  2번 구간 (OUT 쪽): W = {cfg.w2_um:g} um, S와 Length는 아래 case",
+        f"  순서: IN - {order[0]} - {order[1]} - OUT",
+        f"  1번 구간 (fan-out): W = {cfg.w1_um:g} um, S = {cfg.s1_um:g} um, Length = {cfg.l1_mm:g} mm",
+        f"  2번 구간 (sweep):   W = {cfg.w2_um:g} um, S와 Length는 아래 case",
         "",
         "[3] DQ마다",
         f"  소스 -> 직렬 R {cfg.tx_r:g} Ohm -> IN 노드, IN에서 GND로 C {cfg.tx_c_pf:g} pF",
