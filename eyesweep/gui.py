@@ -16,7 +16,7 @@ from .deck import deck_text
 from .eye import picture
 from .pattern import slots
 from .qtcompat import QtCore, QtGui, QtWidgets
-from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_eye_grid, write_html
+from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_eye_grid, write_html, write_matrix, write_setup
 from .runner import Runner, load_waves
 
 Qt = QtCore.Qt
@@ -321,6 +321,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_grid = self._button("Save them as HTML...", self._save_grid)
         self.btn_grid.setToolTip("the same grid on one page that zooms and pans; uses the lane chosen in the Eye tab")
         line.addWidget(self.btn_grid)
+        lay.addLayout(line)
+        line = QtWidgets.QHBoxLayout()
+        line.addStretch(1)
+        self.btn_table = self._button("Save table as CSV...", self._save_table)
+        self.btn_table.setToolTip("the whole space x length table of the value chosen on the left")
+        line.addWidget(self.btn_table)
+        self.btn_setup = self._button("Save setup as TXT...", self._save_setup)
+        self.btn_setup.setToolTip("the settings these results were made with; before any run, the ones on the left")
+        line.addWidget(self.btn_setup)
         lay.addLayout(line)
         self.matrix = QtWidgets.QTableWidget()
         self.matrix.setStyleSheet("QTableWidget::item:selected { background: #f47230; color: #191919; }")
@@ -748,6 +757,39 @@ class MainWindow(QtWidgets.QMainWindow):
         if not cells:
             self._warn("Select one or more cells that have a result.")
         return cells
+
+    def _save_as(self, title: str, path: str, kind: str, write) -> None:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, path, kind)
+        if not path:
+            return
+        try:
+            write(path)
+        except OSError as exc:
+            self._warn(f"Could not write {path}: {exc.strerror or exc}")
+            return
+        self.log.appendPlainText(f"written: {path}")
+
+    def _save_table(self) -> None:
+        cfg, key = self.result_cfg, METRICS[self.metric.currentIndex()][0]
+        if cfg is None or not self.results:
+            self._warn("There is no result yet. Press RUN or 'Read results in work dir' first.")
+            return
+        self._save_as("Save table", os.path.join(cfg.out_dir, f"matrix_{key}.csv"), "Table (*.csv)",
+                      lambda path: write_matrix(cfg, self.results, key, path))
+
+    def _save_setup(self) -> None:
+        cfg = self.result_cfg
+        if cfg is None or not self.results:
+            try:
+                cfg = self.config()
+                problems = cfg.problems()
+            except ValueError as exc:
+                problems = [str(exc)]
+            if problems:
+                self._warn("\n".join(problems))
+                return
+        self._save_as("Save setup", os.path.join(cfg.out_dir, "setup.txt"), "Text (*.txt)",
+                      lambda path: write_setup(cfg, path))
 
     def _save_grid(self) -> None:
         cases = self._selected()

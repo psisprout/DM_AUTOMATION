@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import fields, replace
 
 import numpy as np
 
@@ -13,6 +14,7 @@ from eyesweep.config import Config, parse_list
 from eyesweep.deck import deck_text, delay, stop_time
 from eyesweep.eye import evaluate, widest
 from eyesweep.pattern import lane_bits, prbs, slots
+from eyesweep.report import setup_text
 from eyesweep.runner import Runner, load_waves
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_spice.py")
@@ -281,6 +283,14 @@ class Running(unittest.TestCase):
         self.assertEqual(results, {})
         self.assertIn("stops at", seen[-1][2])
 
+    def test_setup_text_has_every_setting(self):
+        base = Config(pattern="custom", custom_bits="0101")
+        for f in fields(Config):
+            old = getattr(base, f.name)
+            new = {"pattern": "PRBS9", "planes": "pec", "direction": "fan-out at OUT", "custom_bits": "0110",
+                   "s2_um": "7", "l2_mm": "7"}.get(f.name, old + "x" if isinstance(old, str) else old + 1)
+            self.assertNotEqual(setup_text(base), setup_text(replace(base, **{f.name: new})), f.name)
+
     def test_cli_writes_the_tables(self):
         cfg = fake_config(self.tmp.name, target_ew_ps=100.0)
         path = os.path.join(self.tmp.name, "s.json")
@@ -422,6 +432,19 @@ class Window(unittest.TestCase):
             while win.thread is not None and time.time() < end:
                 app.processEvents()
             self.assertTrue(os.path.exists(report))
+            out = os.path.join(folder, "mine")
+            win.fields["rx_r"].setText("77")  # not what the results were made with
+            QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a: (out, ""))
+            win.metric.setCurrentIndex(2)
+            win._save_table()
+            with open(out, encoding="utf-8-sig") as fh:
+                rows = list(csv.reader(fh))
+            self.assertEqual(rows[0], ["Best Vref (V)", "space 5 um", "space 25 um"])
+            self.assertEqual(float(rows[2][1]), round(win.results[(5.0, 40.0)].vref, 3))
+            win._save_setup()
+            with open(out, encoding="utf-8") as fh:
+                self.assertRegex(fh.read(), r"RX R to VSS \(LTT\) +50 ohm")
+            win.fields["rx_r"].setText("50")
             win.matrix.selectAll()
             grid = os.path.join(folder, "eyes.html")
             QtGui.QDesktopServices.openUrl = lambda *_: True

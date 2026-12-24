@@ -82,7 +82,8 @@ DQ2  V  A  A  V
   *Save them as HTML...*는 고른 eye를 표와 같은 순서(가로 space, 세로 length)로 놓은 페이지를 만듭니다.
   휠로 확대 / 축소, 끌어서 이동, eye를 더블클릭하면 그 eye만 크게 봅니다.
   length별로 목표를 만족하는 최소 space와, eye가 거의 포화되는 space도 나옵니다.
-* `summary.csv`(case마다 한 줄), `matrix_*.csv`(space x length 표), `vref_sweep.csv`
+* `summary.csv`(case마다 한 줄), `matrix_*.csv`(space x length 표), `vref_sweep.csv`, `setup.txt`(시뮬레이션 설정 전체)
+  GUI의 *Space x length* 탭에서 *Save table as CSV...*(지금 보는 표)와 *Save setup as TXT...*로 원하는 곳에 저장할 수도 있습니다.
 * `s5um_l20mm/`처럼 case마다 폴더: `case.sp`, 시뮬레이터 출력, `waves.npz`(파형).
   기본 설정이면 case당 약 20 MB입니다. `waves.npz`만 남기고 지워도 다시 계산할 수 있습니다.
 

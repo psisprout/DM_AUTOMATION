@@ -73,10 +73,74 @@ def by_length(cfg: Config, results: Results) -> List[dict]:
     return out
 
 
-def write_csv(cfg: Config, results: Results, folder: str) -> List[str]:
-    def num(x, digits):
-        return "" if x != x else f"{x:.{digits}f}"
+def _num(x: float, digits: int) -> str:
+    return "" if x != x else f"{x:.{digits}f}"
 
+
+def write_matrix(cfg: Config, results: Results, key: str, path: str) -> None:
+    """One value of ``METRICS`` as the space x length table; empty where there is no result."""
+    title, digits = {k: (t, d) for k, t, d in METRICS}[key]
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow([title] + [f"space {s:g} um" for s in cfg.spaces()])
+        for length in cfg.lengths():
+            w.writerow([f"length {length:g} mm"] + [
+                _num(getattr(results[(s, length)], key), digits) if (s, length) in results else ""
+                for s in cfg.spaces()])
+
+
+def setup_text(cfg: Config) -> str:
+    """Every setting in words, for people; the .json of Save settings is the one to load again."""
+    order = ("section 2", "section 1 (fan-out)") if cfg.reverse else ("section 1 (fan-out)", "section 2")
+    um, mm, ohm, pf, v, mv, ps = "um", "mm", "ohm", "pF", "V", "mV", "ps"
+    groups = (
+        ("Channel", (
+            ("Order", f"IN (TX) - {order[0]} - {order[1]} - OUT (RX)"),
+            ("Direction", cfg.direction), ("DQ lanes", cfg.lanes))),
+        ("Stack (bottom to top)", (
+            ("Bottom plane thickness", cfg.t_bot_um, um), ("Dielectric below the trace", cfg.h_below_um, um),
+            ("Trace thickness", cfg.t_trace_um, um), ("Dielectric above the trace", cfg.h_above_um, um),
+            ("Top plane thickness", cfg.t_top_um, um), ("Dielectric Dk", cfg.er), ("Dielectric Df", cfg.tand),
+            ("Conductivity", cfg.sigma, "S/m"), ("Plane material", cfg.planes))),
+        ("Section 1: fan-out (fixed)", (
+            ("Width", cfg.w1_um, um), ("Space", cfg.s1_um, um), ("Length", cfg.l1_mm, mm))),
+        ("Section 2 (sweep)", (
+            ("Width", cfg.w2_um, um), ("Space", ", ".join(f"{x:g}" for x in cfg.spaces()), um),
+            ("Length", ", ".join(f"{x:g}" for x in cfg.lengths()), mm), ("Cases", len(cfg.cases())))),
+        ("Signal", (
+            ("Data rate", cfg.data_rate_mtps, "MT/s"), ("UI", round(cfg.ui * 1e12, 3), ps), ("VDDQ", cfg.vddq, v),
+            ("Rise / fall time 0-100 %", cfg.ramp_ps, ps),
+            ("Source slew rate", round(cfg.vddq / cfg.ramp_ps * 1e3, 4), "V/ns"), ("Pattern V", cfg.pattern))
+         + ((("Custom bits", "".join(cfg.custom_bits.split())),) if cfg.pattern == "custom" else ())),
+        ("IN (TX) and OUT (RX)", (
+            ("TX R", cfg.tx_r, ohm), ("TX C", cfg.tx_c_pf, pf), ("RX R to VSS (LTT)", cfg.rx_r, ohm),
+            ("RX C", cfg.rx_c_pf, pf))),
+        ("Eye", (
+            ("Eye height", cfg.eye_height_mv, mv),
+            ("Vref sweep", f"{cfg.vref_start:g} to {cfg.vref_stop:g} V in {cfg.vref_step_mv:g} mV steps"),
+            ("Target eye width", *((cfg.target_ew_ps, ps) if cfg.target_ew_ps else ("none",))),
+            ("Bits skipped per slot", cfg.skip_bits))),
+        ("Simulation", (
+            ("Command", cfg.command), ("CPUs per run", cfg.cpu), ("Runs at once", cfg.parallel),
+            ("Time limit per run", *((cfg.timeout_min, "min") if cfg.timeout_min else ("none",))),
+            ("Time steps per UI", cfg.samples_per_ui), ("Deck options", " | ".join(cfg.options.split("\n"))),
+            ("Field solver options", cfg.fsoptions), ("Work dir", os.path.abspath(cfg.work_dir)))),
+    )
+    out = ["eyesweep simulation setup"]
+    for title, rows in groups:
+        out += ["", f"[{title}]"]
+        for name, value, *unit in rows:
+            text = f"{value:.10g}" if isinstance(value, float) else str(value)
+            out.append(f"{name:<28}{' '.join([text] + unit)}")
+    return "\n".join(out) + "\n"
+
+
+def write_setup(cfg: Config, path: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(setup_text(cfg))
+
+
+def write_csv(cfg: Config, results: Results, folder: str) -> List[str]:
     os.makedirs(folder, exist_ok=True)
     rows = [results[c] for c in cfg.cases() if c in results]
     paths = [os.path.join(folder, "summary.csv")]
@@ -87,20 +151,15 @@ def write_csv(cfg: Config, results: Results, folder: str) -> List[str]:
                    + [f"dq{i}_ew_ps" for i in range(cfg.lanes)])
         for r in rows:
             ok = passes(cfg, r)
-            w.writerow([f"{r.space:g}", f"{r.length:g}", num(r.ew_ps, 2), num(r.ew_ui, 4), num(r.vref, 4),
-                        f"DQ{r.lane}", num(r.eh_mv, 2), num(r.ew_common_ps, 2),
+            w.writerow([f"{r.space:g}", f"{r.length:g}", _num(r.ew_ps, 2), _num(r.ew_ui, 4), _num(r.vref, 4),
+                        f"DQ{r.lane}", _num(r.eh_mv, 2), _num(r.ew_common_ps, 2),
                         "" if ok is None else "PASS" if ok else "FAIL", "yes" if r.at_edge else ""]
-                       + [num(x, 2) for x in r.lane_ew_ps])
-    for key, title, digits in METRICS:
-        path = os.path.join(folder, f"matrix_{key}.csv")
-        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
-            w = csv.writer(fh)
-            w.writerow([title] + [f"space {s:g} um" for s in cfg.spaces()])
-            for length in cfg.lengths():
-                w.writerow([f"length {length:g} mm"] + [
-                    num(getattr(results[(s, length)], key), digits) if (s, length) in results else ""
-                    for s in cfg.spaces()])
-        paths.append(path)
+                       + [_num(x, 2) for x in r.lane_ew_ps])
+    for key, _title, _digits in METRICS:
+        paths.append(os.path.join(folder, f"matrix_{key}.csv"))
+        write_matrix(cfg, results, key, paths[-1])
+    paths.append(os.path.join(folder, "setup.txt"))
+    write_setup(cfg, paths[-1])
     path = os.path.join(folder, "vref_sweep.csv")
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
