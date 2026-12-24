@@ -189,3 +189,40 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(html.replace("/*DATA*/null", blob))
+
+
+def write_eye_grid(cfg: Config, results: Results, cases: List[Tuple[float, float]], path: str,
+                   lane: int = -1) -> int:
+    """The chosen eyes laid out as in the table (space across, length down) on one page
+    that zooms and pans.  ``lane`` -1 is the worst DQ of each case.  Returns how many were drawn."""
+    from .runner import load_waves
+
+    v0, v1 = voltage_range(results)
+    cases = [c for c in cases if c in results]
+    eyes = {}
+    for case in cases:
+        stored = load_waves(cfg, case)
+        if stored is None:
+            continue
+        r = results[case]
+        dq = lane if lane >= 0 else r.lane
+        pic = picture(cfg, r, stored[0], stored[1], dq, cols=1200, rows=760)
+        full = rgba(pic)
+        eyes[f"{case[0]:g}|{case[1]:g}"] = {
+            "big": base64.b64encode(png(full)).decode(),
+            "small": base64.b64encode(png(halved(halved(full)))).decode(),
+            "v0": pic.v_min, "v1": pic.v_max, "mask": pic.mask, "dq": dq, "ew": round(r.lane_ew_ps[dq], 1),
+            "vref": round(r.vref, 4) if r.vref == r.vref else None, "ok": passes(cfg, r)}
+    data = {"spaces": [f"{s:g}" for s in sorted({c[0] for c in cases})],
+            "lengths": [f"{l:g}" for l in sorted({c[1] for c in cases})],
+            "eyes": eyes, "v": [v0, v1], "height": cfg.eye_height_mv,
+            "note": f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), {cfg.direction}, "
+                    + ("worst DQ of each case" if lane < 0 else f"DQ{lane}")
+                    + f", eye height {cfg.eye_height_mv:g} mV"}
+    page = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eyes.html")
+    with open(page, encoding="utf-8") as fh:
+        html = fh.read()
+    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(html.replace("/*DATA*/null", blob))
+    return len(eyes)

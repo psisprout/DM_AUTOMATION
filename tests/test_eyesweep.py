@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from eyesweep import ads, cli
+from eyesweep import ads, cli, waves
 from eyesweep.config import Config, parse_list
 from eyesweep.deck import deck_text, delay, stop_time
 from eyesweep.eye import evaluate, widest
@@ -156,11 +156,27 @@ class Eye(unittest.TestCase):
         self.assertNotEqual(res.vref, res.vref)
 
 
+class EndLines(unittest.TestCase):
+    def mark(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "case.log"), "w") as fh:
+                fh.write(text)
+            return waves.end_mark(os.path.join(d, "case.log")), waves.error_line(d)
+
+    def test_standing_advice_is_not_a_failure(self):
+        for text in ("If PrimeSim terminated abnormally, send the\nerror messages and associated data to Synopsys.\n",
+                     "PrimeSim failed runs: please send the\nerror messages and associated data to synopsys.\n"):
+            self.assertEqual(self.mark(text + "loading netlist\n"), ("", ""))
+            self.assertEqual(self.mark(text + "PrimeSim successfully completed\n"), ("ok", ""))
+            self.assertEqual(self.mark(text + "Error: no model sec1\nPrimeSim terminated\n"),
+                             ("failed", "Error: no model sec1"))
+
+
 class Running(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for name, value in (("POLL_S", 0.1), ("GRACE_S", 0.5)):
+        for name, value in (("POLL_S", 0.1), ("GRACE_S", 0.5), ("FAIL_S", 0.5)):
             old = getattr(Runner, name)
             setattr(Runner, name, value)
             self.addCleanup(setattr, Runner, name, old)
@@ -209,6 +225,42 @@ class Running(unittest.TestCase):
         self.assertEqual(results, {})
         self.assertIn("'no_such_simulator' was not found", seen[-1][2])
         self.assertIsNotNone(load_waves(cfg, (5, 5)))
+
+    def late(self, folder, seconds):
+        """A submitter: returns at once, the end line comes first and the table later."""
+        path = os.path.join(self.tmp.name, "late.py")
+        with open(path, "w") as fh:
+            fh.write("import subprocess, sys, time\n"
+                     "if len(sys.argv) < 4:\n"
+                     "    subprocess.Popen([sys.executable] + sys.argv + ['job'], start_new_session=True)\n"
+                     "else:\n"
+                     "    open('case.log', 'w').write('PrimeSim successfully completed\\n')\n"
+                     f"    time.sleep({seconds})\n"
+                     "    subprocess.call([sys.executable, sys.argv[1], sys.argv[2], 'hspice'])\n")
+        return fake_config(folder, command=f'"{sys.executable}" "{path}" "{FAKE}" {{deck}}', s2_um="5", l2_mm="5")
+
+    def test_data_later_than_the_end_line(self):
+        Runner.GRACE_S = 20.0
+        results, seen = self.go(self.late(os.path.join(self.tmp.name, "w"), 1))
+        self.assertEqual(len(results), 1)
+        self.assertNotIn("failed", [s for _, s, _ in seen])
+
+    def test_next_run_reads_data_that_came_too_late(self):
+        cfg = self.late(os.path.join(self.tmp.name, "w"), 3)
+        results, seen = self.go(cfg)
+        self.assertEqual((results, seen[-1][1]), ({}, "failed"))
+        time.sleep(4)
+        cfg.command, cfg.target_ew_ps = "no_such_simulator", 200.0
+        self.assertEqual(len(self.go(cfg)[0]), 1)
+
+    def test_read_names_the_changed_setting(self):
+        cfg = fake_config(self.tmp.name, s2_um="5", l2_mm="5")
+        self.go(cfg)
+        cfg.target_ew_ps, cfg.eye_height_mv, cfg.vref_stop = 111.0, 40.0, 0.6
+        self.assertEqual(len(self.go(cfg, simulate=False)[0]), 1)
+        cfg.rx_r = 61.0
+        _, seen = self.go(cfg, simulate=False)
+        self.assertIn("Rrx1 out1 0 61", seen[-1][2])
 
     def test_failure_shows_the_error(self):
         results, seen = self.go(fake_config(self.tmp.name, "abort", s2_um="5", l2_mm="5"))
@@ -331,7 +383,7 @@ class Window(unittest.TestCase):
     def test_run_from_the_window(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
-            from eyesweep.gui import MainWindow, QtWidgets
+            from eyesweep.gui import MainWindow, QtGui, QtWidgets
         except ImportError as exc:
             self.skipTest(str(exc))
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -357,6 +409,17 @@ class Window(unittest.TestCase):
             self.assertEqual(len(win.eye_views), 4)
             self.assertTrue(all(v.pic is not None for v in win.eye_views.values()))
             self.assertEqual(len({v.v_range for v in win.eye_views.values()}), 1)
+            grid = os.path.join(folder, "eyes.html")
+            QtGui.QDesktopServices.openUrl = lambda *_: True
+            win.save_grid(win._selected(), grid)
+            end = time.time() + 60
+            while not win.btn_grid.isEnabled() and time.time() < end:
+                app.processEvents()
+                time.sleep(0.02)
+            with open(grid, encoding="utf-8") as fh:
+                page = fh.read()
+            self.assertEqual(page.count('"big": '), 4)
+            self.assertIn('"spaces": ["5", "25"], "lengths": ["5", "40"]', page)
             ads_file(win.config(), (5.0, 40.0), os.path.join(ads.export(win.config()), "s5um_l40mm.csv"))
             win._ads_compare()
             end = time.time() + 60

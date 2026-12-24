@@ -3,6 +3,9 @@
 As in chanxt's TDR: the run command may be a submitter that returns at once,
 so its exit is not the end of the simulation.  A case is finished when every
 probe reaches the end of the ``.tran`` and its files have stopped changing.
+An "ended" line without that data may only mean that the data is late (queues,
+network disks), so a case is given up only after a quiet time, is still watched
+after that, and its files are read, not deleted, by the next run.
 
 A case whose deck did not change keeps its waveforms (``waves.npz``), so a new
 Vref range, eye height or target only re-reads them, and an interrupted sweep
@@ -84,12 +87,29 @@ def read_outputs(cfg: Config, case: Case) -> Tuple[Optional[Tuple[np.ndarray, np
     return None, why
 
 
+def deck_changes(cfg: Config, case: Case) -> str:
+    """"" if the deck in the case's folder is the one these settings give, else what differs."""
+    try:
+        with open(os.path.join(case_dir(cfg, *case), DECK), encoding="utf-8") as fh:
+            old = fh.read()
+    except OSError:
+        return f"not run yet in {cfg.out_dir}"
+    new = deck_text(cfg, *case)
+    if old == new:
+        return ""
+    for a, b in zip(old.splitlines(), new.splitlines()):
+        if a != b:
+            return f"run with other settings: '{a[:70]}' there, '{b[:70]}' now"
+    return "run with other settings"
+
+
 class _Job:
     def __init__(self, case: Case, proc, started: float) -> None:
         self.case, self.proc, self.started = case, proc, started
         self.signature: tuple = ()
         self.read: tuple = ()  # the signature last parsed
         self.why = "no output yet"
+        self.changed = started  # when the files last changed
         self.ended = 0.0  # when the end of the run was first seen
 
 
@@ -97,7 +117,8 @@ class Runner:
     """``on_case(case, state, text, result)`` and ``log(text)`` are called from :meth:`run`'s thread."""
 
     POLL_S = 2.0
-    GRACE_S = 30.0  # files may show up late (network disks) after the run ended
+    GRACE_S = 120.0  # quiet time after "completed" before the missing data is called a failure
+    FAIL_S = 20.0  # the same after "aborted" or a failed run command
 
     def __init__(self, cfg: Config, on_case: Callable, log: Callable = print, force: bool = False,
                  simulate: bool = True) -> None:
@@ -119,6 +140,12 @@ class Runner:
             if stored is not None:
                 self._evaluate(case, stored, "stored")
             elif self.simulate:
+                if not self.force and not deck_changes(self.cfg, case):  # a run that ended after we left
+                    got, _ = read_outputs(self.cfg, case)
+                    if got is not None:
+                        self._store(case, got)
+                        self._evaluate(case, got, "done")
+                        continue
                 queue.append(case)
                 self.on_case(case, "queued", "", None)
             else:
@@ -132,15 +159,21 @@ class Runner:
         if queue and not self._stop.is_set():
             self.log(f"{len(queue)} case(s) to simulate, {len(self.results)} already there")
         jobs: List[_Job] = []
+        given_up: List[_Job] = []
         try:
             while (queue or jobs) and not self._stop.is_set():
                 while queue and len(jobs) < self.cfg.parallel:
                     job = self._launch(queue.pop(0))
                     if job:
                         jobs.append(job)
-                jobs = [j for j in jobs if not self._finished(j)]
+                given_up = [j for j in given_up if not self._arrived(j)]
+                ended = [j for j in jobs if self._finished(j)]
+                jobs = [j for j in jobs if j not in ended]
+                given_up += [j for j in ended if j.case not in self.results]
                 if jobs:
                     self._stop.wait(self.POLL_S)
+            for job in given_up:  # one last look
+                self._arrived(job, last=True)
         finally:
             for job in jobs:
                 self._kill(job)
@@ -152,15 +185,9 @@ class Runner:
     # ------------------------------------------------------------------
     def _collect(self, case: Case) -> None:
         """Read an earlier run's files without starting anything."""
-        folder = case_dir(self.cfg, *case)
-        try:
-            with open(os.path.join(folder, DECK), encoding="utf-8") as fh:
-                same = fh.read() == deck_text(self.cfg, *case)
-        except OSError:
-            self.on_case(case, "missing", "not run yet", None)
-            return
-        if not same:
-            self.on_case(case, "missing", "the deck there was made with other settings", None)
+        changes = deck_changes(self.cfg, case)
+        if changes:
+            self.on_case(case, "missing", changes, None)
             return
         got, why = read_outputs(self.cfg, case)
         if got is None:
@@ -191,31 +218,47 @@ class Runner:
         self.on_case(case, "running", "", None)
         return _Job(case, proc, time.time())
 
-    def _finished(self, job: _Job) -> bool:
-        cfg, folder, now = self.cfg, case_dir(self.cfg, *job.case), time.time()
-        sig, marks = [], []
-        for path in waves.candidate_outputs(folder):
+    def _arrived(self, job: _Job, last: bool = False) -> bool:
+        """Read the case once its data is complete and its files hold still."""
+        sig = []
+        for path in waves.candidate_outputs(case_dir(self.cfg, *job.case)):
             try:
                 st = os.stat(path)
                 sig.append((path, st.st_size, st.st_mtime))
-                marks.append(waves.end_mark(path))
             except OSError:
                 continue
         signature = tuple(sig)
-        still = bool(signature) and signature == job.signature
-        job.signature = signature
-        if still and signature != job.read:
-            job.read = signature
-            got, job.why = read_outputs(cfg, job.case)
-            if got is not None:
-                self._store(job.case, got)
-                self._evaluate(job.case, got, "done")
-                return True
+        if signature != job.signature:
+            job.signature, job.changed = signature, time.time()
+            if not last:
+                return False
+        if not signature or signature == job.read:
+            return False
+        job.read = signature
+        got, job.why = read_outputs(self.cfg, job.case)
+        if got is None:
+            return False
+        self._store(job.case, got)
+        self._evaluate(job.case, got, "done")
+        return True
+
+    def _finished(self, job: _Job) -> bool:
+        cfg, now = self.cfg, time.time()
+        if self._arrived(job):
+            return True
+        marks = []
+        for path in waves.candidate_outputs(case_dir(cfg, *job.case)):
+            try:
+                marks.append(waves.end_mark(path))
+            except OSError:
+                continue
         code = job.proc.poll()
         crashed = code not in (None, 0)
-        if "failed" in marks or "ok" in marks or crashed:
+        # while the command started here still runs, no line in a log means the end
+        if code is not None and ("failed" in marks or "ok" in marks or crashed):
             job.ended = job.ended or now
-            if now - job.ended > self.GRACE_S or (crashed and still) or ("failed" in marks and still):
+            wait = self.FAIL_S if "failed" in marks or crashed else self.GRACE_S
+            if now - max(job.ended, job.changed) > wait:
                 how = f"the run command exited with {code}" if crashed else "the run ended"
                 self._fail(job, f"{how}, {job.why}")
                 return True

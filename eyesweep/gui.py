@@ -16,7 +16,7 @@ from .deck import deck_text
 from .eye import picture
 from .pattern import slots
 from .qtcompat import QtCore, QtGui, QtWidgets
-from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_html
+from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_eye_grid, write_html
 from .runner import Runner, load_waves
 
 Qt = QtCore.Qt
@@ -318,6 +318,9 @@ class MainWindow(QtWidgets.QMainWindow):
         line.addWidget(self.metric, 1)
         self.btn_eyes = self._button("Draw eyes of the selected cells", self._draw_selected)
         line.addWidget(self.btn_eyes)
+        self.btn_grid = self._button("Save them as HTML...", self._save_grid)
+        self.btn_grid.setToolTip("the same grid on one page that zooms and pans; uses the lane chosen in the Eye tab")
+        line.addWidget(self.btn_grid)
         lay.addLayout(line)
         self.matrix = QtWidgets.QTableWidget()
         self.matrix.setStyleSheet("QTableWidget::item:selected { background: #f47230; color: #191919; }")
@@ -733,14 +736,60 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.matrix.setItem(i, j, item)
                 item.setSelected((i, j) in chosen)
 
-    def _draw_selected(self) -> None:
+    def _selected(self):
         cfg = self.result_cfg
         cells = [] if cfg is None else [(cfg.spaces()[i.column()], cfg.lengths()[i.row()])
                                         for i in self.matrix.selectedIndexes()]
-        self.eye_cases = [c for c in cells if c in self.results]
-        if not self.eye_cases:
+        cells = [c for c in cells if c in self.results]
+        if not cells:
             self._warn("Select one or more cells that have a result.")
+        return cells
+
+    def _save_grid(self) -> None:
+        cases = self._selected()
+        if not cases:
             return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save eyes", os.path.join(self.result_cfg.out_dir, "eyes.html"), "Web page (*.html)")
+        if path:
+            self.save_grid(cases, path)
+
+    def save_grid(self, cases, path: str) -> None:
+        cfg, results, lane = self.result_cfg, dict(self.results), self.eye_lane.currentIndex() - 1
+        done = queue.Queue()
+        self.btn_grid.setEnabled(False)
+        self.btn_grid.setText(f"Saving {len(cases)} eyes...")
+
+        def work():
+            try:
+                done.put((write_eye_grid(cfg, results, cases, path, lane), ""))
+            except Exception as exc:
+                done.put((0, str(exc) or repr(exc)))
+
+        def check():
+            if done.empty():
+                return
+            timer.stop()
+            timer.deleteLater()
+            count, problem = done.get()
+            self.btn_grid.setEnabled(True)
+            self.btn_grid.setText("Save them as HTML...")
+            if problem or not count:
+                self._warn(f"{path}: {problem or 'no stored waveform for these cells'}")
+                return
+            self.log.appendPlainText(f"written: {path} ({count} eyes)")
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.abspath(path)))
+
+        timer = QtCore.QTimer(self)
+        timer.timeout.connect(check)
+        timer.start(150)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _draw_selected(self) -> None:
+        cases = self._selected()
+        if not cases:
+            return
+        self.eye_cases = cases
         self._draw_eyes()
         self.tabs.setCurrentIndex(2)
 

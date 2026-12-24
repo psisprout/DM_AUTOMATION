@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eyes: space x length</title>
+<style>
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:#fff;color:#191919;color-scheme:light;font:14px/1.4 system-ui,"Malgun Gothic",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px 14px;border-bottom:1px solid #ddd}
+header span{color:#666}button{font:inherit;padding:3px 12px}
+#wrap{position:relative;flex:1;min-height:0;overflow:hidden}
+svg{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none;user-select:none}
+svg text{font-family:inherit;fill:#666}
+.far .big,svg:not(.far) .small{display:none}
+</style></head><body>
+<header><b>Eyes by space and length</b><span id="note"></span>
+<button id="out" title="zoom out">−</button><button id="in" title="zoom in">+</button><button id="fit">Fit all</button>
+<span>Wheel: zoom. Drag: move. Double-click an eye: fill the window, again: all.</span></header>
+<div id="wrap"><svg id="s" role="img" aria-label="Eye diagrams, space across and length down"></svg></div>
+<script>
+const D=/*DATA*/null;
+const s=document.getElementById('s'),W=300,H=215,L=34,R=6,T=36,B=18,X0=70,Y0=34,GAP=10;
+const nice=(a,b,n)=>{const r=(b-a)/n,p=10**Math.floor(Math.log10(r)),q=[1,2,5,10].map(m=>m*p).find(x=>x>=r*.999),o=[];for(let v=Math.ceil(a/q-1e-9)*q;v<=b+q*1e-9;v+=q)o.push(+v.toFixed(10));return o};
+const ox=i=>X0+i*(W+GAP),oy=j=>Y0+j*(H+GAP),full=[0,0,ox(D.spaces.length),oy(D.lengths.length)];
+document.getElementById('note').textContent=D.note;
+let h='';
+D.spaces.forEach((v,i)=>h+=`<text x="${ox(i)+(L+W-R)/2}" y="22" text-anchor="middle" font-size="16" style="fill:#191919">Space ${v} µm</text>`);
+D.lengths.forEach((l,j)=>{
+ h+=`<text transform="translate(38 ${oy(j)+(T+H-B)/2}) rotate(-90)" text-anchor="middle" font-size="16" style="fill:#191919">Length ${l} mm</text>`;
+ D.spaces.forEach((v,i)=>{
+  const e=D.eyes[v+'|'+l];if(!e)return;
+  const X=t=>L+(t+1)/2*(W-L-R),Y=u=>H-B-(u-D.v[0])/(D.v[1]-D.v[0])*(H-T-B),hh=D.height/2000;
+  h+=`<g transform="translate(${ox(i)} ${oy(j)})"><rect width="${W}" height="${H}" fill="#fff" stroke="#ddd" stroke-width=".7"/>
+<text x="6" y="14" font-size="11" style="fill:#191919">${v} µm, ${l} mm${e.ok===false?' ✕':''}</text><text x="6" y="28" font-size="11" style="fill:#191919">DQ${e.dq}: ${e.ew.toFixed(1)} ps${e.vref==null?'':` at ${e.vref.toFixed(3)} V`}</text>`;
+  for(const u of nice(...D.v,5))h+=`<line x1="${L}" x2="${W-R}" y1="${Y(u)}" y2="${Y(u)}" stroke="#ddd" stroke-width=".5"/><text x="${L-4}" y="${Y(u)+3}" text-anchor="end" font-size="8.5">${u}</text>`;
+  for(const t of [-1,-.5,0,.5,1])h+=`<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H-B}" stroke="#ddd" stroke-width=".5"/><text x="${X(t)}" y="${H-B+11}" text-anchor="middle" font-size="8.5">${t}</text>`;
+  for(const k of ['small','big'])h+=`<image class="${k}" x="${X(-1)}" y="${Y(e.v1)}" width="${X(1)-X(-1)}" height="${Y(e.v0)-Y(e.v1)}" preserveAspectRatio="none" href="data:image/png;base64,${e[k]}"/>`;
+  if(e.vref!=null&&e.mask[1]>e.mask[0])h+=`<rect x="${X(e.mask[0])}" y="${Y(e.vref+hh)}" width="${X(e.mask[1])-X(e.mask[0])}" height="${Y(e.vref-hh)-Y(e.vref+hh)}" fill="none" stroke="#dc3c3d" stroke-width="1"/>`;
+  h+='</g>'})});
+s.innerHTML=h;
+let v=[...full];
+const scale=()=>{const r=s.getBoundingClientRect();return Math.min(r.width/v[2],r.height/v[3])};
+function show(){s.setAttribute('viewBox',v.join(' '));s.classList.toggle('far',scale()*W*devicePixelRatio<480)}
+function at(ev){const r=s.getBoundingClientRect(),k=scale();return [v[0]+v[2]/2+(ev.clientX-r.left-r.width/2)/k,v[1]+v[3]/2+(ev.clientY-r.top-r.height/2)/k]}
+function zoom(f,p){const w=Math.min(Math.max(v[2]*f,20),full[2]*2),g=w/v[2];p=p||[v[0]+v[2]/2,v[1]+v[3]/2];v=[p[0]-(p[0]-v[0])*g,p[1]-(p[1]-v[1])*g,v[2]*g,v[3]*g];show()}
+s.addEventListener('wheel',ev=>{ev.preventDefault();zoom(Math.exp(Math.max(-1,Math.min(1,ev.deltaY/(ev.deltaMode?3:100)))*.2),at(ev))},{passive:false});
+const pts=new Map();let gap=0,one='';
+s.onpointerdown=ev=>{pts.set(ev.pointerId,ev);s.setPointerCapture(ev.pointerId);gap=0};
+s.onpointermove=ev=>{const old=pts.get(ev.pointerId);if(!old)return;
+ if(pts.size==1){const k=scale();v[0]-=(ev.clientX-old.clientX)/k;v[1]-=(ev.clientY-old.clientY)/k;show()}
+ pts.set(ev.pointerId,ev);
+ if(pts.size==2){const [a,b]=[...pts.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(gap)zoom(gap/d,at({clientX:(a.clientX+b.clientX)/2,clientY:(a.clientY+b.clientY)/2}));gap=d}};
+s.onpointerup=s.onpointercancel=ev=>{pts.delete(ev.pointerId);gap=0};
+const fit=()=>{one='';v=[...full];show()};
+s.ondblclick=ev=>{const [x,y]=at(ev),i=Math.floor((x-X0)/(W+GAP)),j=Math.floor((y-Y0)/(H+GAP)),k=D.spaces[i]+'|'+D.lengths[j];
+ if(!D.eyes[k]||one===k){fit();return}one=k;v=[ox(i)-4,oy(j)-4,W+8,H+8];show()};
+document.getElementById('in').onclick=()=>zoom(1/1.4);document.getElementById('out').onclick=()=>zoom(1.4);document.getElementById('fit').onclick=fit;
+addEventListener('resize',show);show();
+</script></body></html>

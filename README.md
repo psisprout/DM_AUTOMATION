@@ -44,6 +44,9 @@ chanxt TDR 탭과 같은 `primesim_sub -spice -cpu {cpu} -i {deck}`이 기본이
 
 * 완료 판정은 chanxt와 같은 방식입니다. submit 명령이 끝난 것으로 보지 않고, `.pt0` / `.lis`의 모든 출력이
   `.tran` 끝까지 왔고 파일이 더 바뀌지 않을 때 읽습니다.
+* 끝났다는 문구가 데이터보다 먼저 보일 수 있어서, 문구가 나온 뒤에도 파일이 2분 동안 그대로일 때만 실패로 봅니다
+  (aborted나 명령 실패는 20초). 실패로 표시한 case도 sweep이 끝날 때까지 계속 확인합니다. 그 뒤에 늦게 끝난 결과는
+  *Read results in work dir*나 RUN으로 읽습니다. RUN도 완성된 결과가 있으면 지우지 않고 읽습니다.
 * **덱이 바뀌지 않은 case는 다시 돌리지 않습니다.** Vref 범위, eye height, 목표값만 바꾸고 RUN하면 저장된 파형으로
   바로 다시 계산하고, 중간에 멈춘 sweep은 남은 case만 돕니다. 전부 다시 돌리려면 *Simulate again*을 켭니다.
 * `hspice`를 찾을 수 없다고 나오면, 터미널에서 `which hspice`가 경로를 보여 주는 환경(module load 등을 한 뒤)에서
@@ -75,6 +78,8 @@ DQ2  V  A  A  V
 * `report.html`: space x length 표. 칸을 누르면 그 case의 worst DQ eye와 Vref 곡선이 나옵니다.
   끌거나 Ctrl / Shift-클릭, 행·열 제목 클릭으로 여러 칸을 고르면 eye가 **같은 전압축**으로 나란히 나옵니다.
   GUI의 *Space x length* 탭도 같고, 고른 뒤 *Draw eyes of the selected cells*를 누릅니다.
+  *Save them as HTML...*는 고른 eye를 표와 같은 순서(가로 space, 세로 length)로 놓은 페이지를 만듭니다.
+  휠로 확대 / 축소, 끌어서 이동, eye를 더블클릭하면 그 eye만 크게 봅니다.
   length별로 목표를 만족하는 최소 space와, eye가 거의 포화되는 space도 나옵니다.
 * `summary.csv`(case마다 한 줄), `matrix_*.csv`(space x length 표), `vref_sweep.csv`
 * `s5um_l20mm/`처럼 case마다 폴더: `case.sp`, 시뮬레이터 출력, `waves.npz`(파형).

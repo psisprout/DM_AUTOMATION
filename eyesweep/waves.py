@@ -229,7 +229,18 @@ def tail(path: str, size: int = 262144) -> str:
 def end_mark(path: str) -> str:
     """``failed``, ``ok`` or ``""`` from the simulator's own last lines."""
     text = tail(path)
-    return "failed" if _END_FAIL.search(text) else "ok" if _END_OK.search(text) else ""
+    if any(not _advice(text, m.start()) for m in _END_FAIL.finditer(text)):
+        return "failed"
+    return "ok" if _END_OK.search(text) else ""
+
+
+def _advice(text: str, at: int) -> bool:
+    """Standing advice in the log ("if PrimeSim terminated ..., send the error messages
+    and associated data to Synopsys"), printed in good runs too."""
+    a = text.rfind("\n", 0, at) + 1
+    lines = text[a:a + 1000].splitlines()[:3]
+    return bool(re.search(r"\b(if|when|should)\b", lines[0], re.I)
+                or re.search(r"\bassociated data\b|\bsend\b.*\bsynopsys\b", " ".join(lines), re.I))
 
 
 def error_line(folder: str) -> str:
@@ -238,6 +249,8 @@ def error_line(folder: str) -> str:
     for path in paths:
         try:
             for line in tail(path).splitlines():
+                if re.search(r"error messages|associated data", line, re.I):
+                    continue
                 if re.search(r"\berror\b", line, re.I) and not re.search(r"\b(0|no) errors?\b", line, re.I):
                     return line.strip()[:200]
         except OSError:
