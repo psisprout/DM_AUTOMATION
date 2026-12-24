@@ -291,18 +291,42 @@ def input_impedance(net, src, dst, each=False, chunk=64):
     return out if each else out[0]
 
 
+def impedance_per_source(net, src, dst, chunk=64):
+    """Impedance into each `src` port alone, the other src ports open, all `dst` shorted.
+
+    Returns (len(src), F). Drives 1 A into one src at a time, so one matrix serves all.
+    """
+    n = net.nports
+    eye, root = np.eye(n), np.sqrt(net.z0)
+    src, dst = np.asarray(src), np.asarray(dst)
+    k = np.arange(len(src))
+    out = np.empty((len(src), len(net.freq)), complex)
+    for lo in range(0, len(net.freq), chunk):
+        s = net.s[lo:lo + chunk]
+        volt = root[None, :, None] * (eye + s)
+        m = (eye - s) / root[None, :, None]
+        m[:, dst] = volt[:, dst]
+        rhs = np.zeros((len(s), n, len(src)), complex)
+        rhs[:, src, k] = 1.0
+        try:
+            x = np.linalg.solve(m, rhs)
+        except np.linalg.LinAlgError:
+            raise PkgError(f"{net.path.name}: singular S-matrix near {net.freq[lo]:.4g} Hz") from None
+        out[:, lo:lo + chunk] = np.einsum("fkn,fnk->kf", volt[:, src], x)
+    return out
+
+
 def build_paths(ports):
-    """List (net, kind, label, src, dst, each) jobs in port-map order."""
+    """List (net, kind, bump ports, target ports) jobs in port-map order."""
     jobs, notes = [], []
     for net in dict.fromkeys(p.net for p in ports if p.type != "ignore"):
         group = {t: [p for p in ports if p.net == net and p.type == t] for t in TYPES}
         if not group["bump"]:
             notes.append(f"net {net}: no bump port, skipped")
             continue
-        src = [p.num - 1 for p in group["bump"]]
         for t in ("decap", "ball"):
             if group[t]:
-                jobs.append((net, t, group[t], src, [p.num - 1 for p in group[t]]))
+                jobs.append((net, t, group["bump"], group[t]))
             else:
                 notes.append(f"net {net}: no {t} port, bump-to-{t} skipped")
     if not jobs:
@@ -311,19 +335,27 @@ def build_paths(ports):
 
 
 def analyse(net, jobs, individual=True):
-    """Return [(net, kind, target, R[ohm], L[H])] in job order."""
+    """Return [(net, kind, bump, target, R[ohm], L[H])] in job order.
+
+    "all" means tied together (bump) or shorted together (target).
+    """
     keep = net.freq > 0
     net = Network(net.path, net.freq[keep], net.s[keep], net.z0, net.names)
     if not len(net.freq):
         raise PkgError(f"{net.path.name}: only has a DC point, so L cannot be computed")
     omega = 2 * np.pi * net.freq
     rows = []
-    for name, kind, targets, src, dst in jobs:
-        z = [("all", input_impedance(net, src, dst))]
+    def tag(p):
+        return f"{p.num}:{p.name}" if p.name else f"port {p.num}"
+
+    for name, kind, bumps, targets in jobs:
+        src, dst = [p.num - 1 for p in bumps], [p.num - 1 for p in targets]
+        z = [("all", "all", input_impedance(net, src, dst))]
+        if individual and len(src) > 1:
+            z += [(tag(p), "all", zi) for p, zi in zip(bumps, impedance_per_source(net, src, dst))]
         if individual and len(dst) > 1:
-            z += [(f"{p.num}:{p.name}" if p.name else f"port {p.num}", zi)
-                  for p, zi in zip(targets, input_impedance(net, src, dst, each=True))]
-        rows += [(name, kind, label, zz.real, zz.imag / omega) for label, zz in z]
+            z += [("all", tag(p), zi) for p, zi in zip(targets, input_impedance(net, src, dst, each=True))]
+        rows += [(name, kind, bump, target, zz.real, zz.imag / omega) for bump, target, zz in z]
     return net.freq, rows
 
 
@@ -365,23 +397,23 @@ def write_csvs(outdir, labels, results, freqs):
 
     with open(outdir / "summary.csv", "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.writer(fh)
-        head = ["net", "path", "target", "freq_Hz"]
+        head = ["net", "path", "bump", "target", "freq_Hz"]
         for q in ("R_mOhm", "L_pH"):
             head += [f"{q} {l}" for l in labels] + [f"d{q[0]}_% {l}" for l in labels[1:]]
         w.writerow(head)
-        for i, (net, kind, target, *_) in enumerate(results[0][1]):
-            vals = [[interp(f, rows[i][c], freqs) * k for f, rows in results] for c, k in ((3, 1e3), (4, 1e12))]
+        for i, (net, kind, bump, target, *_) in enumerate(results[0][1]):
+            vals = [[interp(f, rows[i][c], freqs) * k for f, rows in results] for c, k in ((4, 1e3), (5, 1e12))]
             for j, fr in enumerate(freqs):
-                row = [net, f"bump-to-{kind}", target, f"{fr:g}"]
+                row = [net, f"bump-to-{kind}", bump, target, f"{fr:g}"]
                 for q in vals:
                     row += [num(v[j]) for v in q] + [delta(v[j], q[0][j]) for v in q[1:]]
                 w.writerow(row)
     with open(outdir / "sweep.csv", "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["file", "net", "path", "target", "freq_Hz", "R_mOhm", "L_pH"])
+        w.writerow(["file", "net", "path", "bump", "target", "freq_Hz", "R_mOhm", "L_pH"])
         for label, (f, rows) in zip(labels, results):
-            for net, kind, target, r, l in rows:
-                w.writerows([label, net, f"bump-to-{kind}", target, f"{a:.9g}", num(b * 1e3), num(c * 1e12)]
+            for net, kind, bump, target, r, l in rows:
+                w.writerows([label, net, f"bump-to-{kind}", bump, target, f"{a:.9g}", num(b * 1e3), num(c * 1e12)]
                             for a, b, c in zip(f, r, l))
 
 
@@ -393,11 +425,11 @@ def write_report(outdir, labels, nets, results, freqs, ports, notes):
         "files": [{"label": l, "name": n.path.name, "freq": [float(f"{v:.9g}") for v in f]}
                   for l, n, (f, _) in zip(labels, nets, results)],
         "freqs": [{"hz": f, "label": fmt_freq(f)} for f in freqs],
-        "paths": [{"net": row[0], "kind": row[1], "target": row[2],
-                   "r": [arr(rows[i][3] * 1e3) for _, rows in results],
-                   "l": [arr(rows[i][4] * 1e12) for _, rows in results],
-                   "rAt": [arr(interp(f, rows[i][3], freqs) * 1e3) for f, rows in results],
-                   "lAt": [arr(interp(f, rows[i][4], freqs) * 1e12) for f, rows in results]}
+        "paths": [{"net": row[0], "kind": row[1], "bump": row[2], "target": row[3],
+                   "r": [arr(rows[i][4] * 1e3) for _, rows in results],
+                   "l": [arr(rows[i][5] * 1e12) for _, rows in results],
+                   "rAt": [arr(interp(f, rows[i][4], freqs) * 1e3) for f, rows in results],
+                   "lAt": [arr(interp(f, rows[i][5], freqs) * 1e12) for f, rows in results]}
                   for i, row in enumerate(results[0][1])],
         "ports": [[p.num, p.name, p.type, p.net] for p in ports],
         "notes": notes,
@@ -410,12 +442,13 @@ def write_report(outdir, labels, nets, results, freqs, ports, notes):
 def sanity_notes(labels, results):
     notes = []
     for label, (f, rows) in zip(labels, results):
-        for net, kind, target, r, l in rows:
+        for net, kind, bump, target, r, l in rows:
+            where = f"{net} bump-to-{kind} [{bump} -> {target}]"
             if not (l[0] > 0 and r[0] < 10):
-                notes.append(f"{label}: {net} bump-to-{kind} [{target}] looks disconnected at {fmt_freq(f[0])} "
+                notes.append(f"{label}: {where} looks disconnected at {fmt_freq(f[0])} "
                              f"(R={r[0]:.3g} ohm, L={l[0] * 1e12:.3g} pH); check the port map")
             elif r.min() < 0:
-                notes.append(f"{label}: {net} bump-to-{kind} [{target}] has negative R at "
+                notes.append(f"{label}: {where} has negative R at "
                              f"{fmt_freq(f[r.argmin()])}; the S-parameters lack precision or are non-passive")
     return notes
 
@@ -423,14 +456,14 @@ def sanity_notes(labels, results):
 def print_summary(labels, results, freqs):
     for j, fr in enumerate(freqs):
         print(f"\n@ {fmt_freq(fr)}   (delta vs {labels[0]})")
-        for i, (net, kind, target, *_) in enumerate(results[0][1]):
+        for i, (net, kind, bump, target, *_) in enumerate(results[0][1]):
             if target != "all":
                 continue
-            print(f"  {net}  bump-to-{kind}")
+            print(f"  {net}  bump-to-{kind}" + ("" if bump == "all" else f"  [{bump}]"))
             base = None
             for label, (f, rows) in zip(labels, results):
-                r = interp(f, rows[i][3], [fr])[0] * 1e3
-                l = interp(f, rows[i][4], [fr])[0] * 1e12
+                r = interp(f, rows[i][4], [fr])[0] * 1e3
+                l = interp(f, rows[i][5], [fr])[0] * 1e12
                 line = f"    {label:<24} R {r:10.4g} mOhm   L {l:10.4g} pH"
                 if base and base[0] > 0 and base[1] > 0:
                     line += f"   dR {(r / base[0] - 1) * 100:+7.1f}%  dL {(l / base[1] - 1) * 100:+7.1f}%"
@@ -449,7 +482,7 @@ def main(argv=None):
     c.add_argument("--ports", help="port map CSV (default: guess from the port names)")
     c.add_argument("--labels", help="comma-separated labels, one per file")
     c.add_argument("--freqs", default="1M,10M,100M", help="table frequencies (default: %(default)s)")
-    c.add_argument("--no-individual", action="store_true", help="skip the one-target-at-a-time results")
+    c.add_argument("--no-individual", action="store_true", help="skip the per-bump and per-target results")
     c.add_argument("--ignore-names", action="store_true", help="allow port names to differ between files")
     c.add_argument("-o", "--output", default="pkg_rl_result", help="output folder (default: %(default)s)")
     args = ap.parse_args(argv)

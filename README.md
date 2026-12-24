@@ -32,11 +32,16 @@ port,name,type,net
 `net`이 같은 포트끼리만 경로를 만듭니다. 끝 숫자는 포트 번호로 보고 떼므로, `BUMP_VDD_1`과 `BUMP_VDD_2`가
 서로 다른 rail이면 초안의 net을 직접 고쳐야 합니다.
 
+Ball 하나에 bump가 여러 개로 나뉜 경우에는 그 bump들과 ball의 `net`을 같게 적습니다. 예를 들어 이름이
+`BUMP_VDD_A`, `BUMP_VDD_B`, `BUMP_VDD_C`, `BALL_VDD`라면 초안의 net이 서로 다르므로 모두 `VDD`로 고칩니다.
+
 ### 계산 정의
 
-- 같은 net의 bump를 모두 묶어 구동합니다. R = Re(Zin), L = Im(Zin) / 2πf 입니다.
-- `all`: 대상 포트(decap 또는 ball)를 모두 동시에 short, 나머지는 open.
-- 개별 항목: 대상 포트 하나만 short, 나머지는 open. `--no-individual`로 생략할 수 있습니다.
+- R = Re(Zin), L = Im(Zin) / 2πf 입니다.
+- 묶음 값(`all`): bump를 모두 묶고, 대상 포트(decap 또는 ball)를 모두 동시에 short, 나머지는 open.
+- bump별: bump 하나만 구동하고 다른 bump는 open, 대상 포트는 모두 short.
+- 대상별: bump를 모두 묶고, 대상 포트 하나만 short, 나머지는 open.
+- `--no-individual`은 bump별, 대상별 값을 생략합니다.
 - 각 포트가 power-ground 사이에 정의되어 있다고 가정하므로, 결과에는 ground return이 포함됩니다.
 - Decap 자체의 ESR/ESL은 포함하지 않습니다.
 

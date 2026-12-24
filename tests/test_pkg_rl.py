@@ -56,12 +56,15 @@ def test_rl_matches_circuit(tmp_path, fmt, unit):
     z = R[:, None] + 1j * w * L[:, None]
     zc = 1 / (1j * w * 1e-12)
     src = par(z[0], z[1])
-    want = {("decap", "all"): src + par(z[2], z[3], zc), ("decap", "3:VDD_C1"): src + par(z[2], zc),
-            ("decap", "4:VDD_C2"): src + par(z[3], zc), ("ball", "all"): src + par(z[4], zc)}
-    assert {r[1:3] for r in rows} == set(want)
-    for _, kind, target, r, l in rows:
-        np.testing.assert_allclose(r, want[kind, target].real, rtol=1e-5)
-        np.testing.assert_allclose(l, want[kind, target].imag / w, rtol=1e-5)
+    zd, zb = par(z[2], z[3], zc), par(z[4], zc)
+    want = {("decap", "all", "all"): src + par(z[2], z[3], zc), ("decap", "all", "3:VDD_C1"): src + par(z[2], zc),
+            ("decap", "all", "4:VDD_C2"): src + par(z[3], zc), ("ball", "all", "all"): src + zb,
+            ("decap", "1:BUMP_VDD_1", "all"): z[0] + zd, ("decap", "2:BUMP_VDD_2", "all"): z[1] + zd,
+            ("ball", "1:BUMP_VDD_1", "all"): z[0] + zb, ("ball", "2:BUMP_VDD_2", "all"): z[1] + zb}
+    assert {r[1:4] for r in rows} == set(want)
+    for _, kind, bump, target, r, l in rows:
+        np.testing.assert_allclose(r, want[kind, bump, target].real, rtol=1e-5)
+        np.testing.assert_allclose(l, want[kind, bump, target].imag / w, rtol=1e-5)
 
 
 def test_each_matches_direct_and_mixed_reference(tmp_path):
@@ -109,7 +112,7 @@ def test_compare_end_to_end(tmp_path, capsys):
     out = tmp_path / "out"
     assert m.main(["compare", str(a), str(b), "--ports", str(pm), "--freqs", "1M,5G", "-o", str(out)]) == 0
     rows = list(csv.DictReader(open(out / "summary.csv", encoding="utf-8-sig")))
-    assert len(rows) == 8
+    assert len(rows) == 16
     assert float(rows[0]["dR_% b"]) == pytest.approx(10, abs=0.1)
     assert float(rows[0]["dL_% b"]) == pytest.approx(20, abs=0.1)
     assert rows[1]["R_mOhm a"] == ""  # outside the simulated range: blank, not extrapolated
@@ -137,4 +140,4 @@ def test_disconnected_path_is_flagged(tmp_path, capsys):
     r[4] = 1e6
     a = write(tmp_path / "a.s5p", FREQ, star_s(FREQ, r, L))
     assert m.main(["compare", str(a), "-o", str(tmp_path / "o")]) == 0
-    assert "bump-to-ball [all] looks disconnected" in capsys.readouterr().err
+    assert "bump-to-ball [all -> all] looks disconnected" in capsys.readouterr().err

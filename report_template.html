@@ -30,13 +30,13 @@ tr.on{background:var(--sel)}td small{color:var(--ink2);margin-left:6px}
 <body>
 <h1>PKG R/L 비교</h1>
 <p id="ref"></p>
-<p>같은 net의 bump를 모두 묶어 구동하고, 대상 포트는 short, 나머지는 open으로 둔 loop R/L입니다. “전체”는 대상을 모두 동시에 short, 개별 항목은 그 포트 하나만 short한 값입니다.</p>
+<p>구동하는 bump와 short한 대상 포트를 뺀 나머지는 모두 open으로 둔 loop R/L입니다. “전체”는 bump라면 모두 묶어 구동, 대상이라면 모두 동시에 short한 값입니다. 개별 항목은 그 포트 하나만 구동하거나 short한 값입니다.</p>
 <div id="notes"></div>
 <div class="controls">
 <label>주파수<select id="freq"></select></label>
 <label>Net<select id="net"></select></label>
 <label>경로<select id="kind"><option value="">전체 경로</option><option value="decap">bump-to-decap</option><option value="ball">bump-to-ball</option></select></label>
-<label>대상<select id="scope"><option value="all">전체(동시 short)만</option><option value="">개별 포트 포함</option></select></label>
+<label>표시<select id="scope"><option value="">모두</option><option value="all">묶음 값만</option><option value="bump">묶음 + bump별</option><option value="target">묶음 + 대상별</option></select></label>
 </div>
 <div class="scroll"><table id="table"></table></div>
 <h2 id="pathTitle"></h2>
@@ -53,7 +53,7 @@ function sv(tag,a,text){const e=document.createElementNS("http://www.w3.org/2000
 const color=i=>`var(--s${i})`;
 const num=v=>v==null?"–":Math.abs(v)>=1e5?v.toExponential(2):String(+v.toPrecision(4));
 const hz=f=>f>=1e9?+(f/1e9).toPrecision(4)+" GHz":f>=1e6?+(f/1e6).toPrecision(4)+" MHz":f>=1e3?+(f/1e3).toPrecision(4)+" kHz":+f.toPrecision(4)+" Hz";
-const title=p=>`${p.net} bump-to-${p.kind}`+(p.target==="all"?" (전체)":` · ${p.target}`);
+const title=p=>`${p.net} bump-to-${p.kind}`+` · ${p.bump==="all"?"전체 bump":p.bump} → ${p.target==="all"?"전체 "+p.kind:p.target}`;
 let cur=0;
 
 $("ref").textContent="기준: "+D.files[0].label+(D.files.length>1?" · Δ%는 기준 파일 대비 변화율입니다.":"");
@@ -62,24 +62,26 @@ D.freqs.forEach((f,i)=>$("freq").append(new Option(f.label,i)));
 $("net").append(new Option("전체 net",""));
 [...new Set(D.paths.map(p=>p.net))].forEach(n=>$("net").append(new Option(n,n)));
 
+function inScope(p){const s=$("scope").value;return !s||(p.bump==="all"&&p.target==="all")||(s==="bump"&&p.bump!=="all")||(s==="target"&&p.target!=="all")}
+if(D.paths.length>40)$("scope").value="all";
 function drawTable(){
   const t=$("table"),fi=+$("freq").value;t.replaceChildren();
   const h1=el("tr"),h2=el("tr");
-  for(const x of["Net","경로","대상"]){const h=el("th",x,"t");h.rowSpan=2;h1.append(h)}
+  for(const x of["Net","경로","Bump","대상"]){const h=el("th",x,"t");h.rowSpan=2;h1.append(h)}
   for(const x of["L (pH)","R (mΩ)"]){const h=el("th",x);h.colSpan=D.files.length;h1.append(h);D.files.forEach(f=>h2.append(el("th",f.label)))}
   t.append(h1,h2);
-  const vis=D.paths.map((p,i)=>[p,i]).filter(([p])=>(!$("net").value||p.net===$("net").value)&&(!$("kind").value||p.kind===$("kind").value)&&(!$("scope").value||p.target==="all"));
+  const vis=D.paths.map((p,i)=>[p,i]).filter(([p])=>(!$("net").value||p.net===$("net").value)&&(!$("kind").value||p.kind===$("kind").value)&&inScope(p));
   if(vis.length&&!vis.some(([,i])=>i===cur)){cur=vis[0][1];drawCharts()}
   for(const[p,i]of vis){
     const r=el("tr",null,i===cur?"on":"");r.append(el("td",p.net,"t"));
     const c=el("td",null,"t"),b=el("button","bump-to-"+p.kind);b.onclick=()=>{cur=i;drawTable();drawCharts()};c.append(b);
-    r.append(c,el("td",p.target==="all"?"전체":p.target,"t"));
+    r.append(c,el("td",p.bump==="all"?"전체":p.bump,"t"),el("td",p.target==="all"?"전체":p.target,"t"));
     for(const q of[p.lAt,p.rAt])q.forEach((a,k)=>{
       const v=a[fi],ref=q[0][fi],d=el("td",num(v));
       if(k&&v!=null&&ref>0){const x=(v/ref-1)*100;d.append(el("small",(x>=0?"+":"")+x.toFixed(1)+"%"))}
       r.append(d)});
     t.append(r)}
-  if(!vis.length){const r=el("tr"),d=el("td","조건에 맞는 경로가 없습니다.","t");d.colSpan=3+2*D.files.length;r.append(d);t.append(r)}
+  if(!vis.length){const r=el("tr"),d=el("td","조건에 맞는 경로가 없습니다.","t");d.colSpan=4+2*D.files.length;r.append(d);t.append(r)}
 }
 function ticks(lo,hi,log){
   const o=[];
