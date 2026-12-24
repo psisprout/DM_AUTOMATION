@@ -9,13 +9,13 @@ from dataclasses import fields, replace
 
 import numpy as np
 
-from eyesweep import ads, cli, waves
+from eyesweep import ads, cli, freq, waves
 from eyesweep.config import PRBS, PRBS_ORDERS, VA_CUSTOM, VA_PRBS, Config, parse_list
 from eyesweep.deck import deck_text, delay, stop_time
 from eyesweep.eye import evaluate, widest
 from eyesweep.pattern import lane_bits, prbs, seeds, slots, used_bits
 from eyesweep.report import setup_text
-from eyesweep.runner import Runner, load_waves
+from eyesweep.runner import Runner, load_waves, read_outputs
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_spice.py")
 
@@ -345,6 +345,67 @@ class Running(unittest.TestCase):
             self.assertNotIn("/*DATA*/null", fh.read())
 
 
+class Frequency(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.old = Runner.POLL_S
+        Runner.POLL_S = 0.1
+        cls.cfg = fake_config(cls.tmp.name, "primesim", lanes=4)
+        cls.eyes = Runner(cls.cfg, lambda *_: None, lambda *_: None).run()
+        cls.got = freq.FreqRunner(cls.cfg, lambda *_: None, lambda *_: None).run()
+
+    @classmethod
+    def tearDownClass(cls):
+        Runner.POLL_S = cls.old
+        cls.tmp.cleanup()
+
+    def test_eye_comes_back_from_the_frequency_response(self):
+        self.assertEqual(len(self.got), 4)
+        for case, r in self.got.items():
+            self.assertEqual(r.ew_ps, self.eyes[case].ew_ps)
+            self.assertAlmostEqual(r.rebuilt_ps, r.ew_ps, delta=1.0)
+            self.assertGreater(r.alone_ps, r.rebuilt_ps)  # crosstalk only costs
+            self.assertAlmostEqual(r.band[-1][1], r.rebuilt_ps, delta=2.0)
+            self.assertAlmostEqual(r.band[0][1], r.alone_ps, delta=2.0)
+            self.assertEqual(r.note, "")
+
+    def test_known_response(self):
+        r = self.got[(5, 40)]  # the toy: one pole, S21 = 1 at DC, and an echo of 0.1 at IN
+        tau = 25e-12 + 1.5e-9 * 45e-3
+        pole = 1 / np.sqrt(1 + (2 * np.pi * r.f * tau) ** 2)
+        good = r.f < 7.2e9
+        for curve in (r.through, r.s21):
+            self.assertLess(np.abs(curve[good, 1] - pole[good]).max(), 0.02)
+        self.assertLess(np.abs(r.s11[good, 1] - 0.2).max(), 0.01)
+        self.assertAlmostEqual(r.metrics["bw"], 1 / (2 * np.pi * tau) / 1e9, delta=0.1)
+
+    def test_stored_apart_from_the_eye(self):
+        self.assertIsNotNone(load_waves(self.cfg, (5, 5)))
+        again = freq.FreqRunner(self.cfg, lambda *_: None, lambda *_: None, simulate=False).run()
+        self.assertEqual(again[(5, 5)].metrics, self.got[(5, 5)].metrics)
+        path = freq.write_csv(self.cfg, self.got, self.tmp.name)
+        with open(path, encoding="utf-8-sig") as fh:
+            rows = list(csv.reader(fh))
+        self.assertEqual((len(rows[0]), rows[1][:2]), (len(rows[1]), ["5", "5"]))
+        self.assertLess(freq.link(self.got, "icn"), 0)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "freq_curves", "s5um_l5mm.csv")))
+
+    def test_probes_spread_over_files(self):
+        folder = freq.FREQ.folder(self.cfg, (5, 5))
+        with open(os.path.join(folder, "case.pt0")) as fh:
+            rows = [x.split() for x in fh]
+        try:
+            for n, (a, b) in enumerate(((1, 5), (5, 9), (9, 13))):
+                with open(os.path.join(folder, f"case.pt{n}"), "w") as fh:
+                    fh.writelines(" ".join([x[0]] + x[a:b]) + "\n" for x in rows)
+            got, why = read_outputs(self.cfg, (5, 5), freq.FREQ)
+            self.assertEqual((why, got[1].shape[1]), ("", 12))
+        finally:
+            for n in (1, 2):
+                os.remove(os.path.join(folder, f"case.pt{n}"))
+
+
 def ads_file(cfg, case, path, late=37e-12, style="csv", gain=1.0, digits=9):
     """The stored waveforms written the way ADS might: later, on uneven steps."""
     t, v = load_waves(cfg, case)
@@ -472,6 +533,14 @@ class Window(unittest.TestCase):
             while win.thread is not None and time.time() < end:
                 app.processEvents()
             self.assertTrue(os.path.exists(report))
+            win.start_freq()
+            end = time.time() + 60
+            while win.thread is not None and time.time() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual((len(win.freq_results), win.freq_table.rowCount(), len(win.results)), (4, 4, 4))
+            self.assertTrue(all(p.series for p in win.freq_plots))
+            self.assertTrue(win.btn_run.isEnabled() and win.btn_freq.isEnabled())
             out = os.path.join(folder, "mine")
             win.fields["rx_r"].setText("77")  # not what the results were made with
             QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a: (out, ""))

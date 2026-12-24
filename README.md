@@ -98,6 +98,20 @@ DQ2  V  A  A  V
 * `s5um_l20mm/`처럼 case마다 폴더: `case.sp`, 시뮬레이터 출력, `waves.npz`(파형).
   기본 설정이면 case당 약 20 MB입니다. `waves.npz`만 남기고 지워도 다시 계산할 수 있습니다.
 
+### 주파수 분석 (*Frequency* 탭)
+
+Eye sweep을 돌린 뒤 같은 설정으로 *Run frequency analysis*를 누르면 case마다 짧은 시뮬레이션을 하나 더 돌립니다
+(`<case>/freq/`, eye 결과는 그대로). DQ를 하나씩 0에서 1 V로 올린 응답을 FFT해서 주파수 응답을 얻습니다.
+
+* **Eye circuit**: eye와 같은 TX / RX R//C를 붙인 상태의 신호와 crosstalk. Eye와 직접 이어지는 값입니다.
+* **50 ohm**: 채널만 50 옴 기준으로 본 S21, S11, near-end / far-end crosstalk (나머지 DQ 전부의 power sum).
+* **Lost to ISI / Lost to crosstalk**: 채널이 선형이므로 응답으로 eye를 다시 만들고, crosstalk을 뺀 eye와 비교해 나눕니다.
+  둘의 합은 UI - *Rebuilt*입니다. *Rebuilt*가 *Eye width*와 3 % UI 넘게 다르면 *Note*에 나옵니다.
+* **Eye width if only the crosstalk below a frequency existed**: 선이 떨어지는 대역의 crosstalk이 eye를 닫는 대역입니다.
+* **r**: case들에 걸친 상관계수(-1 ~ 1). Space와 length가 같이 변하므로 상관이 곧 원인은 아닙니다.
+
+`freq_summary.csv`와 `freq_curves/<case>.csv`도 씁니다. 창 없이는 `python -m eyesweep.cli settings.json --freq`.
+
 ### ADS와 비교 (*ADS check* 탭)
 
 1. *Export for ADS*: `<작업 폴더>/ads/`에 `ads_setup.txt`(MLSUBSTRATE3, ML8CTL_C, 소스, Transient에 넣을 값),

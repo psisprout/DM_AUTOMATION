@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import queue
 import sys
@@ -10,11 +9,12 @@ import threading
 import traceback
 from dataclasses import replace
 
-from . import ads
+from . import ads, freq
 from .config import COMMANDS, DIRECTIONS, PATTERNS, PLANES, PRBS, PRBS_ORDERS, VA_CUSTOM, Config, case_name
 from .deck import deck_text
 from .eye import picture
 from .pattern import describe, lane_bits, seeds, slots
+from .plots import COLOURS, Plot, Series, ticks
 from .qtcompat import QtCore, QtGui, QtWidgets
 from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_eye_grid, write_html, write_matrix, write_setup
 from .runner import Runner, load_waves
@@ -79,16 +79,6 @@ FORM = (
     )),
 )
 CHOICES = {"pattern": PATTERNS, "prbs_order": [str(n) for n in PRBS_ORDERS], "planes": PLANES, "direction": DIRECTIONS}
-
-
-def ticks(lo: float, hi: float, n: int):
-    raw = (hi - lo) / n
-    power = 10.0 ** math.floor(math.log10(raw))
-    step = next(m * power for m in (1, 2, 5, 10) if m * power >= raw * 0.999)
-    k = math.ceil(lo / step - 1e-9)
-    while k * step <= hi + step * 1e-9:
-        yield k * step
-        k += 1
 
 
 class EyeView(QtWidgets.QWidget):
@@ -363,9 +353,163 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pattern.setReadOnly(True)
         self.pattern.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         self.tabs.addTab(self.pattern, "Pattern")
+        self.tabs.addTab(self._freq_page(), "Frequency")
         self.tabs.addTab(self._ads_page(), "ADS check")
         col.addWidget(self.tabs, 1)
         return right
+
+    def _freq_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        line = QtWidgets.QHBoxLayout()
+        self.btn_freq = self._button("Run frequency analysis", lambda: self.start_freq())
+        self.btn_freq.setToolTip("one more, short run per case; stored in <case>/freq, the eye results stay")
+        self.btn_freq_read = self._button("Read stored", lambda: self.start_freq(simulate=False))
+        line.addWidget(self.btn_freq)
+        line.addWidget(self.btn_freq_read)
+        line.addWidget(QtWidgets.QLabel("Compare the eye width with"))
+        self.freq_metric = QtWidgets.QComboBox()
+        self.freq_metric.addItems([t for _, t, _ in freq.METRICS])
+        self.freq_metric.setCurrentIndex(3)
+        self.freq_metric.setMinimumContentsLength(30)
+        self.freq_metric.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.freq_metric.currentIndexChanged.connect(self._freq_show)
+        line.addWidget(self.freq_metric, 1)
+        lay.addLayout(line)
+        self.freq_note = QtWidgets.QLabel("Run the eye sweep first, then the frequency analysis with the same settings.")
+        self.freq_note.setWordWrap(True)
+        lay.addWidget(self.freq_note)
+        split = QtWidgets.QSplitter(Qt.Vertical)
+        self.freq_table = QtWidgets.QTableWidget()
+        self.freq_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.freq_table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.freq_table.itemSelectionChanged.connect(self._freq_show)
+        self.freq_table.setMinimumHeight(165)
+        self.freq_table.verticalHeader().setDefaultSectionSize(22)
+        split.addWidget(self.freq_table)
+        plots = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(plots)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.freq_plots = [Plot() for _ in range(4)]
+        for k, plot in enumerate(self.freq_plots):
+            grid.addWidget(plot, k // 2, k % 2)
+        split.addWidget(plots)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 3)
+        lay.addWidget(split, 1)
+        self.freq_results, self.freq_cfg, self.freq_cases = {}, None, []
+        return page
+
+    # -- frequency -----------------------------------------------------
+    def start_freq(self, simulate: bool = True) -> None:
+        if self.thread is not None:
+            return
+        cfg = self._checked()
+        if cfg is None:
+            return
+        self.freq_results, self.freq_cfg, self.freq_cases = {}, cfg, []
+        self._freq_fill()
+        self._freq_bad = {}
+        self._busy(True)
+        self.progress.setMaximum(len(cfg.cases()))
+        self.progress.setValue(0)
+        self.freq_note.setText("Running..." if simulate else "Reading...")
+        self._launch(freq.FreqRunner, cfg, simulate, self._freq_work)
+
+    @staticmethod
+    def _freq_work(runner, cfg, events) -> None:
+        note = ""
+        try:
+            results = runner.run()
+            if results and not runner.stopped:
+                note = f"Also written: {freq.write_csv(cfg, results, cfg.out_dir)} and freq_curves next to it."
+        except Exception:
+            events.put(("log", traceback.format_exc()))
+            note = "Failed, see the log in the Runs tab."
+        events.put(("freq_end", note))
+
+    def _freq_event(self, case, state, note, result) -> None:
+        if result is not None:
+            self.freq_results[case] = result
+        elif state not in ("queued", "running"):
+            self._freq_bad[case] = f"{state}: {note}" if note else state
+        self.progress.setValue(len(self.freq_results) + len(self._freq_bad))
+
+    def _freq_done(self, note: str) -> None:
+        bad = self._freq_bad
+        text = f"{len(self.freq_results)} of {len(self.freq_cfg.cases())} case(s). "
+        if bad:
+            first = next(iter(bad))
+            text += f"{len(bad)} without a result, first {case_name(*first)}: {bad[first]}. "
+        if any(r.ew_ps != r.ew_ps for r in self.freq_results.values()):
+            text += "'not run': no eye simulation with these settings; the rebuilt eye width is used instead. "
+        self.freq_note.setText(text + note)
+        self._freq_fill()
+
+    def _freq_fill(self) -> None:
+        head, *rows = freq.table(self.freq_cfg, self.freq_results)
+        self.freq_cases = [c for c in self.freq_cfg.cases() if c in self.freq_results]
+        table = self.freq_table
+        table.blockSignals(True)
+        table.clear()
+        table.setColumnCount(len(head))
+        table.setRowCount(len(rows))
+        table.setHorizontalHeaderLabels([h.replace(": ", ":\n") if ": " in h else h.replace(" (", "\n(") for h in head])
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                item = QtWidgets.QTableWidgetItem(text)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                item.setToolTip(text)
+                table.setItem(i, j, item)
+        table.resizeColumnsToContents()
+        table.blockSignals(False)
+        for k, (key, title, _) in enumerate(freq.METRICS):
+            r = freq.link(self.freq_results, key)
+            self.freq_metric.setItemText(k, title + (f"   r = {r:+.2f}" if r == r else ""))
+        if rows:
+            table.selectRow(0)
+        self._freq_show()
+
+    def _freq_show(self, *_args) -> None:
+        if self.freq_cfg is None:
+            return
+        cfg = self.freq_cfg
+        chosen = [self.freq_cases[i.row()] for i in self.freq_table.selectionModel().selectedRows()
+                  if i.row() < len(self.freq_cases)][:3]
+        got = [self.freq_results[c] for c in chosen]
+        name = lambda r: f"{r.space:g} µm, {r.length:g} mm"
+        nyquist = (cfg.data_rate_mtps / 2000, "Nyquist")
+        eye, line50, band, scatter = self.freq_plots
+        empty = "Select up to three rows of the table."
+        series = []
+        for r, colour in zip(got, COLOURS):
+            series.append(Series(name(r), colour, r.f / 1e9, freq.db(r.through[:, r.lane]),
+                                 labels=[name(r) + " signal"]))
+        for r, colour in zip(got, COLOURS):
+            series.append(Series("dashed: crosstalk" if r is got[-1] else "", colour, r.f / 1e9,
+                                 freq.db(r.cross[:, r.lane]), dashed=True, labels=[name(r) + " crosstalk"]))
+        eye.show_series("Eye circuit, worst DQ: signal and all crosstalk (dB)", "Frequency (GHz)",
+                        series, nyquist, -60, empty)
+        series = []
+        if got:
+            r = got[0]
+            series = [Series(n, c, r.f / 1e9, freq.db(v[:, r.lane]))
+                      for n, c, v in zip(("S21", "S11", "Near-end crosstalk", "Far-end crosstalk"), COLOURS,
+                                         (r.s21, r.s11, r.near, r.far))]
+        line50.show_series("Channel only, 50 Ω" + (f": {name(got[0])}, DQ{got[0].lane} (dB)" if got else ""),
+                           "Frequency (GHz)", series, nyquist, -60, empty)
+        band.show_series("Eye width (ps) if only the crosstalk below a frequency existed", "Up to (GHz)",
+                         [Series(name(r), c, [f / 1e9 for f, _ in r.band], [w for _, w in r.band])
+                          for r, c in zip(got, COLOURS) if r.band], nyquist, None, empty)
+        key, title, _ = freq.METRICS[self.freq_metric.currentIndex()]
+        rest = [r for c, r in self.freq_results.items() if c not in chosen]
+        dots = [Series("other cases" if got else "", "#a9a9a9", [r.metrics[key] for r in rest], [r.eye_ps for r in rest],
+                       dots=True, labels=[name(r) for r in rest])] if rest else []
+        dots += [Series(name(r), c, [r.metrics[key]], [r.eye_ps], dots=True, labels=[name(r)])
+                 for r, c in zip(got, COLOURS)]
+        link = freq.link(self.freq_results, key)
+        scatter.show_series("Eye width (ps) of every case" + (f", r = {link:+.2f}" if link == link else ""), title, dots,
+                            note="One dot per case.")
 
     def _ads_page(self):
         page = QtWidgets.QWidget()
@@ -655,14 +799,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.eye_lane.blockSignals(False)
         self._draw_eyes()
         self._fill_matrix()
-        self.btn_run.setEnabled(False)
-        self.btn_read.setEnabled(False)
         self.btn_report.setEnabled(False)
-        self.btn_stop.setEnabled(True)
+        self._busy(True)
+        self._launch(Runner, cfg, simulate, self._work)
+
+    def _busy(self, on: bool) -> None:
+        for b in (self.btn_run, self.btn_read, self.btn_freq, self.btn_freq_read):
+            b.setEnabled(not on)
+        self.btn_stop.setEnabled(on)
+
+    def _launch(self, runner, cfg: Config, simulate: bool, work) -> None:
         self.events = events = queue.Queue()
-        self.runner = Runner(cfg, lambda *a: events.put(("case",) + a), lambda t: events.put(("log", t)),
+        kind = "case" if runner is Runner else "freq"
+        self.runner = runner(cfg, lambda *a: events.put((kind,) + a), lambda t: events.put(("log", t)),
                              force=self.force.isChecked(), simulate=simulate)
-        self.thread = threading.Thread(target=self._work, args=(self.runner, cfg, events), daemon=True)
+        self.thread = threading.Thread(target=work, args=(self.runner, cfg, events), daemon=True)
         self.thread.start()
         self.timer.start()
 
@@ -703,14 +854,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.log.appendPlainText(data[0])
             elif kind == "case":
                 fresh = self._case_event(*data) or fresh
+            elif kind == "freq":
+                self._freq_event(*data)
+            elif kind == "freq_end":
+                self.timer.stop()
+                problem = self.runner.problem
+                self.thread = self.runner = None
+                self._busy(False)
+                self._freq_done(data[0])
+                if problem:
+                    self._warn(f"Not run: {problem}")
             else:
                 self.timer.stop()
                 problem = self.runner.problem
                 self.thread = self.runner = None
                 self.report_path = data[0]
-                self.btn_run.setEnabled(True)
-                self.btn_read.setEnabled(True)
-                self.btn_stop.setEnabled(False)
+                self._busy(False)
                 self.btn_report.setEnabled(bool(data[0]))
                 self.log.appendPlainText(f"finished: {len(self.results)} of {len(self.rows)} case(s) have a result")
                 if self.results:

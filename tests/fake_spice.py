@@ -37,16 +37,27 @@ td = total * math.sqrt(er) / 299792458.0
 k = 0.02 + 0.12 * math.exp(-space / 8) * length / (length + 10e-3)
 tau = 25e-12 + 1.5e-9 * total
 a = math.exp(-step / tau)
-out = np.empty_like(src)
-for i, v in enumerate(src):
-    near = [src[j] for j in (i - 1, i + 1) if 0 <= j < len(src)]
-    y = v * rr / (rr + rt) + k * sum(np.gradient(x, step) for x in near) * 60e-12
-    acc, z = y[0], np.empty_like(y)
-    for m, q in enumerate(y):
-        acc = a * acc + (1 - a) * q
-        z[m] = acc
-    out[i] = np.interp(t - td, t, z)
+
+
+def far(gain):
+    out = np.empty_like(src)
+    for i, v in enumerate(src):
+        near = [src[j] for j in (i - 1, i + 1) if 0 <= j < len(src)]
+        y = v * gain + k * sum(np.gradient(x, step) for x in near) * 60e-12
+        acc, z = y[0], np.empty_like(y)
+        for m, q in enumerate(y):
+            acc = a * acc + (1 - a) * q
+            z[m] = acc
+        out[i] = np.interp(t - td, t, z)
+    return out
+
+
+out = far(rr / (rr + rt))
 names = [f"out{i + 1}" for i in range(len(src))]
+if re.search(r"^Rsa1 ", text, re.M):  # the frequency deck's second channel
+    back = 0.5 * src + 0.1 * np.array([np.interp(t - 2 * td, t, v) for v in src])
+    out = np.concatenate([out, back, far(0.5)])
+    names += [f"{g}{i + 1}" for g in ("sa", "sb") for i in range(len(src))]
 if style == "primesim":
     with open("case.pt0", "w") as fh:
         fh.write("time " + " ".join(f"v({n})" for n in names) + "\n")

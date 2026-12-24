@@ -51,50 +51,64 @@ def missing_command(cfg: Config) -> str:
             "(a shell alias does not work here)")
 
 
-def load_waves(cfg: Config, case: Case) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+class Kind:
+    """What one kind of run writes and must get back; every case has a folder per kind."""
+
+    def __init__(self, folder: str, deck: Callable, probes: Callable, stop: Callable, step: Callable) -> None:
+        self.sub, self.deck, self.probes, self.stop, self.step = folder, deck, probes, stop, step
+
+    def folder(self, cfg: Config, case: Case) -> str:
+        return os.path.join(case_dir(cfg, *case), self.sub) if self.sub else case_dir(cfg, *case)
+
+
+EYE = Kind("", deck_text, lambda cfg: [f"out{i}" for i in range(1, cfg.lanes + 1)], stop_time,
+           lambda cfg, length: cfg.ui / cfg.samples_per_ui)
+
+
+def load_waves(cfg: Config, case: Case, kind: Kind = EYE) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """The stored waveforms, if they belong to the deck these settings give."""
     try:
-        with np.load(os.path.join(case_dir(cfg, *case), NPZ)) as z:
-            if str(z["deck"]) == _hash(deck_text(cfg, *case)):
+        with np.load(os.path.join(kind.folder(cfg, case), NPZ)) as z:
+            if str(z["deck"]) == _hash(kind.deck(cfg, *case)):
                 return z["time"], z["volts"]
     except (OSError, KeyError, ValueError, EOFError):
         pass
     return None
 
 
-def read_outputs(cfg: Config, case: Case) -> Tuple[Optional[Tuple[np.ndarray, np.ndarray]], str]:
+def read_outputs(cfg: Config, case: Case, kind: Kind = EYE) -> Tuple[Optional[Tuple[np.ndarray, np.ndarray]], str]:
     """(waveforms, "") or (None, what is missing)."""
-    probes = [f"out{i}" for i in range(1, cfg.lanes + 1)]
-    end = stop_time(cfg, case[1]) - 2 * cfg.ui / cfg.samples_per_ui
-    why = "no .print table found"
-    for path in waves.candidate_outputs(case_dir(cfg, *case)):
-        cols = waves.scan_file(path).cols
-        have = [p for p in probes if p in cols]
-        if not have:
-            continue
-        short = [p for p in have if cols[p][0][-1] < end]
-        if len(have) < len(probes):
-            why = f"{len(have)} of {len(probes)} outputs in {os.path.basename(path)}"
-        elif short:
-            why = f"{os.path.basename(path)} stops at {cols[short[0]][0][-1] * 1e9:.4g} ns"
-        else:
-            t = cols[probes[0]][0]
-            volts = np.stack([np.interp(t, *cols[p]) for p in probes], axis=1)
-            if not np.isfinite(volts).all():
-                why = f"{os.path.basename(path)} holds values that are not numbers"
+    probes = kind.probes(cfg)
+    end = kind.stop(cfg, case[1]) - 2 * kind.step(cfg, case[1])
+    why, found = "no .print table found", {}
+    for path in waves.candidate_outputs(kind.folder(cfg, case)):  # probes may be spread over .pt0, .pt1 ...
+        cols, name = waves.scan_file(path).cols, os.path.basename(path)
+        for p in probes:
+            if p in found or p not in cols:
                 continue
-            return (t, volts.astype(np.float32)), ""
+            if cols[p][0][-1] < end:
+                why = f"{name} stops at {cols[p][0][-1] * 1e9:.4g} ns"
+            elif not np.isfinite(cols[p][1]).all():
+                why = f"{name} holds values that are not numbers"
+            else:
+                found[p] = cols[p]
+        if len(found) == len(probes):
+            t = found[probes[0]][0]
+            return (t, np.stack([np.interp(t, *found[p]) for p in probes], axis=1).astype(np.float32)), ""
+    if found and why.startswith("no "):
+        why = f"only {len(found)} of {len(probes)} outputs found"
     return None, why
 
 
-def deck_changes(cfg: Config, case: Case) -> str:
+def deck_changes(cfg: Config, case: Case, kind: Kind = EYE) -> str:
     """"" if the deck in the case's folder is the one these settings give, else what differs."""
+    folder = kind.folder(cfg, case)
     try:
-        with open(os.path.join(case_dir(cfg, *case), DECK), encoding="utf-8") as fh:
+        with open(os.path.join(folder, DECK), encoding="utf-8") as fh:
             old = fh.read()
     except OSError:
         return f"not run yet in {cfg.out_dir}"
-    new = deck_text(cfg, *case)
+    new = kind.deck(cfg, *case)
     if old == new:
         return ""
     for a, b in zip(old.splitlines(), new.splitlines()):
@@ -116,6 +130,7 @@ class _Job:
 class Runner:
     """``on_case(case, state, text, result)`` and ``log(text)`` are called from :meth:`run`'s thread."""
 
+    KIND = EYE
     POLL_S = 2.0
     GRACE_S = 120.0  # quiet time after "completed" before the missing data is called a failure
     FAIL_S = 20.0  # the same after "aborted" or a failed run command
@@ -140,12 +155,12 @@ class Runner:
         for case in self.cfg.cases():
             if self._stop.is_set():
                 break
-            stored = None if self.force and self.simulate else load_waves(self.cfg, case)
+            stored = None if self.force and self.simulate else load_waves(self.cfg, case, self.KIND)
             if stored is not None:
                 self._evaluate(case, stored, "stored")
             elif self.simulate:
-                if not self.force and not deck_changes(self.cfg, case):  # a run that ended after we left
-                    got, _ = read_outputs(self.cfg, case)
+                if not self.force and not deck_changes(self.cfg, case, self.KIND):  # a run that ended after we left
+                    got, _ = read_outputs(self.cfg, case, self.KIND)
                     if got is not None:
                         self._store(case, got)
                         self._evaluate(case, got, "done")
@@ -190,11 +205,11 @@ class Runner:
     # ------------------------------------------------------------------
     def _collect(self, case: Case) -> None:
         """Read an earlier run's files without starting anything."""
-        changes = deck_changes(self.cfg, case)
+        changes = deck_changes(self.cfg, case, self.KIND)
         if changes:
             self.on_case(case, "missing", changes, None)
             return
-        got, why = read_outputs(self.cfg, case)
+        got, why = read_outputs(self.cfg, case, self.KIND)
         if got is None:
             self.on_case(case, "missing", why, None)
         else:
@@ -202,7 +217,7 @@ class Runner:
             self._evaluate(case, got, "done")
 
     def _launch(self, case: Case) -> Optional[_Job]:
-        cfg, folder = self.cfg, case_dir(self.cfg, *case)
+        cfg, folder = self.cfg, self.KIND.folder(self.cfg, case)
         try:
             os.makedirs(folder, exist_ok=True)
             for name in os.listdir(folder):  # results of an older deck must not be read as new
@@ -210,7 +225,7 @@ class Runner:
                     os.remove(os.path.join(folder, name))
             path = os.path.join(folder, DECK)
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(deck_text(cfg, *case))
+                fh.write(self.KIND.deck(cfg, *case))
             argv = [a.format(deck=DECK, deck_abs=path, base="case", dir=folder, cpu=cfg.cpu)
                     for a in shlex.split(cfg.command)]
             with open(os.path.join(folder, waves.LAUNCHER_LOG), "wb") as out:
@@ -226,7 +241,7 @@ class Runner:
     def _arrived(self, job: _Job, last: bool = False) -> bool:
         """Read the case once its data is complete and its files hold still."""
         sig = []
-        for path in waves.candidate_outputs(case_dir(self.cfg, *job.case)):
+        for path in waves.candidate_outputs(self.KIND.folder(self.cfg, job.case)):
             try:
                 st = os.stat(path)
                 sig.append((path, st.st_size, st.st_mtime))
@@ -240,7 +255,7 @@ class Runner:
         if not signature or signature == job.read:
             return False
         job.read = signature
-        got, job.why = read_outputs(self.cfg, job.case)
+        got, job.why = read_outputs(self.cfg, job.case, self.KIND)
         if got is None:
             return False
         self._store(job.case, got)
@@ -252,7 +267,7 @@ class Runner:
         if self._arrived(job):
             return True
         marks = []
-        for path in waves.candidate_outputs(case_dir(cfg, *job.case)):
+        for path in waves.candidate_outputs(self.KIND.folder(cfg, job.case)):
             try:
                 marks.append(waves.end_mark(path))
             except OSError:
@@ -274,15 +289,15 @@ class Runner:
         return False
 
     def _fail(self, job: _Job, why: str) -> None:
-        line = waves.error_line(case_dir(self.cfg, *job.case))
+        line = waves.error_line(self.KIND.folder(self.cfg, job.case))
         text = f"{why}: {line}" if line else why
         self.log(f"{case_name(*job.case)}: FAILED - {text}")
         self.on_case(job.case, "failed", text, None)
 
     def _store(self, case: Case, got) -> None:
-        path = os.path.join(case_dir(self.cfg, *case), NPZ)
+        path = os.path.join(self.KIND.folder(self.cfg, case), NPZ)
         np.savez_compressed(path + ".tmp.npz", time=got[0], volts=got[1],
-                            deck=_hash(deck_text(self.cfg, *case)))
+                            deck=_hash(self.KIND.deck(self.cfg, *case)))
         os.replace(path + ".tmp.npz", path)
 
     def _evaluate(self, case: Case, got, state: str) -> None:
