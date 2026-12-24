@@ -375,7 +375,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     <dl>
       <dt>확대 / 이동</dt><dd>휠 = 시간축 확대·축소, Shift+휠 = 그 패널 Y축. '영역 확대'로 가로 드래그 = 시간축, 대각선 = 그 패널 X·Y. '이동' 도구 / Space+드래그 / 가운데 버튼. ← → 키, + − 키.</dd>
       <dt>보기 되돌리기</dt><dd>더블클릭, F, 0 = 전체 보기. Backspace = 이전 보기. Y 키 = 지금 패널 Y축 고정/자동.</dd>
-      <dt>신호 고르기</dt><dd>그래프의 선을 클릭해도 그 신호가 골라짐 (굵게 표시). Delete = 패널에서 빼기, F2 = 이름 바꾸기, ● = 숨기기, 색 막대 클릭 = 색 바꾸기.</dd>
+      <dt>신호 고르기</dt><dd>그래프의 선을 클릭해도 그 신호가 골라짐 (굵게 표시). Delete = 패널에서 빼기, F2 = 이름 바꾸기, ● = 숨기기, 색 막대 클릭 = 색 바꾸기. 선은 기본이 실선(색 16개)이고, 우클릭 → '점선으로'/'실선으로'로 바꿈.</dd>
       <dt>커서</dt><dd>A / B 키 또는 '커서 A/B' 도구 → Δt, A–B 평균·최대·최소. V 키 또는 '측정 커서' → 세로선과 값이 그래프에 고정(PNG·캡처에 찍힘). Esc = 지우기. 이름 칸의 숫자 = 마우스 위치(없으면 측정 커서/A) 값.</dd>
       <dt>커서 옮기기·고정</dt><dd>커서 선을 마우스로 끌어서 옮김. 오른쪽 '커서' 칸에 시각(예: 10us, 1.5ms)을 넣고 Enter = 그 시각으로 (화면 밖이면 그쪽으로 이동), Δt 칸 = B를 A + Δt로. 커서를 클릭해 고르면 ← → 키로 1픽셀, Shift+← → 로 10픽셀씩. '고정'을 누르면 클릭·끌기·키로는 안 움직이고 '지우기'에서도 남음 (입력칸으로는 바꿀 수 있음).</dd>
       <dt>이동평균</dt><dd>창 길이(예: 10us, 1ms)를 넣고 Enter. 신호마다 진한 색 굵은 선. M 키 = 켜기/끄기.</dd>
@@ -390,8 +390,10 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
   'use strict';
   const D = JSON.parse(document.getElementById('cp-data').textContent);
   const PAL = {
-    light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-    dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+    light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647',
+      '#0aa2c0', '#9c6b30', '#8a9a00', '#c2185b', '#3f51b5', '#6f6f6f', '#b04fd0', '#1b4f8a'],
+    dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263',
+      '#33c1dd', '#c99256', '#b3c227', '#e0558f', '#7986e8', '#a8a8a8', '#cc7be6', '#5a8fd0'],
   };
   const PRE = { '-15': 'f', '-12': 'p', '-9': 'n', '-6': 'u', '-3': 'm', '0': '', '3': 'k', '6': 'M', '9': 'G' };
   const FF = 'system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif';
@@ -867,9 +869,9 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
   }
   const curWin = () => WINS[AW];
   const refName = (r) => r.alias || (SIG.get(r.sig) || {}).name || '?';
-  const refColor = (r) => r.c || PAL[TH && TH.dark ? 'dark' : 'light'][r.slot % 8];
+  const refColor = (r) => r.c || PAL[TH && TH.dark ? 'dark' : 'light'][r.slot % 16];
   const maColor = (r) => r.mc || shade(refColor(r), TH && TH.dark ? 0.5 : -0.5);
-  const isDash = (r) => r.slot >= 8;
+  const isDash = (r) => !!r.dash;   // 기본은 실선 (색 16개), 메뉴에서 점선으로 바꿀 수 있음
   const countRefs = (w) => w.panels.reduce((n, p) => n + p.refs.length, 0);
   const activePanel = (w) => w.panels.find((p) => p.id === w.active) || null;
   const panelOf = (w, pid) => w.panels.find((p) => p.id === pid) || null;
@@ -912,8 +914,9 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
     const f = findPanel(p.id);
     return '패널 ' + (f ? f.k + 1 : '');
   }
-  function pickSlot(panel, pref) {   // 같은 패널 안에서 색이 겹치지 않게 (먼저 다른 색, 다 쓰면 점선)
-    const used = new Set(panel.refs.map((r) => r.slot));
+  function pickSlot(panel, pref) {   // 같은 패널 안에서 색이 겹치지 않게 (앞의 8색 먼저, 다 쓰면 나머지 8색)
+    const used = new Set(panel.refs.map((r) => r.slot % 16));
+    pref = pref % 16;
     if (!used.has(pref)) return pref;
     const base = pref % 8;
     for (let k = 1; k < 8; k++) { const s = (base + k) % 8; if (!used.has(s)) return s; }
@@ -923,7 +926,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
   function newRef(sigId, panel, tmpl) {
     const s = SIG.get(sigId);
     return { id: 'r' + (++SEQ.r), sig: sigId, slot: pickSlot(panel, tmpl ? tmpl.slot : s.slot), c: tmpl ? tmpl.c : null,
-      mc: tmpl ? tmpl.mc : null, alias: tmpl ? tmpl.alias : null, hidden: tmpl ? tmpl.hidden : false };
+      mc: tmpl ? tmpl.mc : null, alias: tmpl ? tmpl.alias : null, hidden: tmpl ? tmpl.hidden : false, dash: tmpl ? !!tmpl.dash : false };
   }
   function clonePanel(p, w) {
     const q = JSON.parse(JSON.stringify(p));
@@ -2157,6 +2160,8 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       { label: '선 색 바꾸기…', disabled: !one, fn: () => pickColor(rid, 'c') },
       { label: '이동평균 선 색 바꾸기…', disabled: !one, fn: () => pickColor(rid, 'mc') },
       { label: '기본 색으로', fn: () => resetColors(ids) },
+      (() => { const anyDash = ids.some((id) => { const g = findRef(id); return g && g.r.dash; });
+        return { label: anyDash ? '실선으로' : '점선으로', fn: () => setDash(ids, !anyDash) }; })(),
       '-',
       { label: anyShown ? '숨기기' : '보이기', fn: () => toggleHidden(ids) },
       { label: '이것만 보이기 (같은 패널)', fn: () => soloRefs(ids) },
@@ -2169,6 +2174,12 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       '-',
       { label: '패널에서 빼기', key: 'Delete', fn: () => removeRefs(ids) },
     ], one ? refName(f.r) : '신호 ' + ids.length + '개');
+  }
+  function setDash(ids, on) {
+    snap();
+    for (const id of ids) { const f = findRef(id); if (f) f.r.dash = on; }
+    renderAll();
+    toast((ids.length === 1 ? "'" + refName(findRef(ids[0]).r) + "'" : '신호 ' + ids.length + '개') + (on ? ' 점선으로' : ' 실선으로') + ' — Ctrl+Z 되돌리기');
   }
   function panelMenu(e, pid) {
     const f = findPanel(pid); if (!f) return;
@@ -2187,6 +2198,7 @@ tr.grp td { text-align: left; font-weight: 600; color: var(--text-secondary); pa
       { label: isMax ? '원래 크기로' : '이 패널만 크게', fn: () => toggleMax(pid) },
       { label: p.autoY ? 'Y축 지금 범위로 고정' : 'Y축 자동', key: 'Y', fn: () => setAutoY(pid, !p.autoY) },
       { label: '숨긴 신호 모두 보이기', disabled: !p.refs.some((r) => r.hidden), fn: () => showAllRefs(pid) },
+      { label: '이 패널 모두 실선으로', disabled: !p.refs.some((r) => r.dash), fn: () => setDash(p.refs.map((r) => r.id), false) },
       { label: '신호마다 패널로 나누기', disabled: p.refs.length < 2, fn: () => { RSEL = new Set(); splitPanels([pid]); } },
       { label: '패널 복제', fn: () => duplicatePanel(pid) },
       { label: '새 창으로 옮기기', fn: () => movePanelTo(pid, { kind: 'newwin' }) },
