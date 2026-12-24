@@ -51,6 +51,7 @@ chanxt TDR 탭과 같은 `primesim_sub -spice -cpu {cpu} -i {deck}`이 기본이
   바로 다시 계산하고, 중간에 멈춘 sweep은 남은 case만 돕니다. 전부 다시 돌리려면 *Simulate again*을 켭니다.
 * `hspice`를 찾을 수 없다고 나오면, 터미널에서 `which hspice`가 경로를 보여 주는 환경(module load 등을 한 뒤)에서
   툴을 띄우거나 *Command*에 전체 경로를 적습니다. Shell alias는 쓸 수 없습니다.
+* *Stop*을 누르면 리포트를 만들지 않고 바로 멈춥니다. 그때까지의 결과로 리포트를 만들려면 *Read results in work dir*을 누릅니다.
 * *Stop*은 여기서 띄운 명령만 끝냅니다. 이미 queue에 들어간 job은 직접 취소해야 합니다.
 
 ### 패턴

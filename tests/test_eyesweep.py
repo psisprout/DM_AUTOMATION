@@ -409,6 +409,20 @@ class Window(unittest.TestCase):
             self.assertEqual(len(win.eye_views), 4)
             self.assertTrue(all(v.pic is not None for v in win.eye_views.values()))
             self.assertEqual(len({v.v_range for v in win.eye_views.values()}), 1)
+            report = os.path.join(folder, "report.html")
+            os.remove(report)
+            win.start(simulate=False)
+            win.stop()
+            end = time.time() + 20
+            while win.thread is not None and time.time() < end:
+                app.processEvents()
+            self.assertTrue(win.btn_read.isEnabled())
+            self.assertFalse(os.path.exists(report))
+            win.start(simulate=False)
+            while win.thread is not None and time.time() < end:
+                app.processEvents()
+            self.assertTrue(os.path.exists(report))
+            win.matrix.selectAll()
             grid = os.path.join(folder, "eyes.html")
             QtGui.QDesktopServices.openUrl = lambda *_: True
             win.save_grid(win._selected(), grid)

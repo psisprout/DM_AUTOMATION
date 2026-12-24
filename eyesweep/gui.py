@@ -641,11 +641,15 @@ class MainWindow(QtWidgets.QMainWindow):
         report = ""
         try:
             results = runner.run()
-            if results:
+            path = os.path.join(cfg.out_dir, "report.html")
+            if results and not runner.stopped:
+                events.put(("log", "all cases read; writing the report..."))
                 write_csv(cfg, results, cfg.out_dir)
-                report = os.path.join(cfg.out_dir, "report.html")
-                write_html(cfg, results, report)
-                events.put(("log", f"written: {report}, summary.csv and matrix_*.csv next to it"))
+                if write_html(cfg, results, path, lambda: runner.stopped):
+                    report = path
+                    events.put(("log", f"written: {path}, summary.csv and matrix_*.csv next to it"))
+            if results and not report:
+                events.put(("log", "stopped, so no new report.html; 'Read results in work dir' writes it"))
         except Exception:
             report = ""
             events.put(("log", traceback.format_exc()))

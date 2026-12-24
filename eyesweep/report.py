@@ -141,7 +141,8 @@ def png(pixels: np.ndarray) -> bytes:
             + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
-def write_html(cfg: Config, results: Results, path: str) -> None:
+def write_html(cfg: Config, results: Results, path: str, stopped=lambda: False) -> bool:
+    """False if ``stopped()`` turned true on the way: then nothing is written."""
     from .runner import load_waves
 
     def clean(x):
@@ -149,6 +150,8 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
 
     cases = {}
     for (s, l) in cfg.cases():
+        if stopped():
+            return False
         r = results.get((s, l))
         if r is None:
             continue
@@ -189,6 +192,7 @@ def write_html(cfg: Config, results: Results, path: str) -> None:
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(html.replace("/*DATA*/null", blob))
+    return True
 
 
 def write_eye_grid(cfg: Config, results: Results, cases: List[Tuple[float, float]], path: str,

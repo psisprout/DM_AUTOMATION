@@ -131,6 +131,10 @@ class Runner:
     def stop(self) -> None:
         self._stop.set()
 
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
     def run(self) -> Dict[Case, CaseResult]:
         queue: List[Case] = []
         for case in self.cfg.cases():
@@ -166,14 +170,15 @@ class Runner:
                     job = self._launch(queue.pop(0))
                     if job:
                         jobs.append(job)
-                given_up = [j for j in given_up if not self._arrived(j)]
-                ended = [j for j in jobs if self._finished(j)]
+                given_up = [j for j in given_up if self.stopped or not self._arrived(j)]
+                ended = [j for j in jobs if not self.stopped and self._finished(j)]
                 jobs = [j for j in jobs if j not in ended]
                 given_up += [j for j in ended if j.case not in self.results]
                 if jobs:
                     self._stop.wait(self.POLL_S)
             for job in given_up:  # one last look
-                self._arrived(job, last=True)
+                if not self.stopped:
+                    self._arrived(job, last=True)
         finally:
             for job in jobs:
                 self._kill(job)
