@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PKG R/L 비교</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#191919;--ink2:#666;--line:#e2e2e2;--sel:#eef4fc;
+--s0:#257de0;--s1:#f47230;--s2:#00b894;--s3:#f2a600;--s4:#ee7fac;--s5:#008a17;--s6:#6a4ce2;--s7:#ec4647}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#383838;--sel:#23303f;
+--s0:#338ced;--s1:#e76624;--s2:#00a888;--s3:#d28e05;--s4:#e24d8b;--s5:#0aac23;--s6:#9887ef;--s7:#eb6263}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1280px;padding:24px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Malgun Gothic",sans-serif}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px}h3{font-size:14px;margin:0 0 4px}
+p{margin:4px 0;color:var(--ink2);max-width:80ch}
+.controls{display:flex;flex-wrap:wrap;gap:16px;margin:16px 0;align-items:end}
+label{color:var(--ink2);display:grid;gap:2px}select{font:inherit;padding:4px 8px;max-width:360px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:5px 12px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--ink2);font-weight:500}.t{text-align:left}
+td button{font:inherit;color:inherit;background:none;border:0;padding:0;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+tr.on{background:var(--sel)}td small{color:var(--ink2);margin-left:6px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:24px;margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px}.key{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:6px}
+.plot{position:relative}svg{display:block;width:100%;height:auto;outline-offset:2px}svg text{fill:var(--ink2);font-size:12px}
+.tip{position:absolute;top:8px;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;white-space:nowrap}
+.tip span{color:var(--ink2)}ul{padding-left:20px;margin:4px 0}
+</style>
+</head>
+<body>
+<h1>PKG R/L 비교</h1>
+<p id="ref"></p>
+<p>같은 net의 bump를 모두 묶어 구동하고, 대상 포트는 short, 나머지는 open으로 둔 loop R/L입니다. “전체”는 대상을 모두 동시에 short, 개별 항목은 그 포트 하나만 short한 값입니다.</p>
+<div id="notes"></div>
+<div class="controls">
+<label>주파수<select id="freq"></select></label>
+<label>Net<select id="net"></select></label>
+<label>경로<select id="kind"><option value="">전체 경로</option><option value="decap">bump-to-decap</option><option value="ball">bump-to-ball</option></select></label>
+<label>대상<select id="scope"><option value="all">전체(동시 short)만</option><option value="">개별 포트 포함</option></select></label>
+</div>
+<div class="scroll"><table id="table"></table></div>
+<h2 id="pathTitle"></h2>
+<div class="legend" id="legend"></div>
+<div class="charts"><div><h3>L (pH)</h3><div class="plot" id="l"></div></div><div><h3>R (mΩ)</h3><div class="plot" id="r"></div></div></div>
+<h2>포트 맵</h2>
+<details><summary>포트별 분류 보기</summary><div class="scroll"><table id="ports"></table></div></details>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const D=JSON.parse(document.getElementById("data").textContent),$=i=>document.getElementById(i);
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function sv(tag,a,text){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const k in a)e.setAttribute(k,a[k]);if(text!=null)e.textContent=text;return e}
+const color=i=>`var(--s${i})`;
+const num=v=>v==null?"–":Math.abs(v)>=1e5?v.toExponential(2):String(+v.toPrecision(4));
+const hz=f=>f>=1e9?+(f/1e9).toPrecision(4)+" GHz":f>=1e6?+(f/1e6).toPrecision(4)+" MHz":f>=1e3?+(f/1e3).toPrecision(4)+" kHz":+f.toPrecision(4)+" Hz";
+const title=p=>`${p.net} bump-to-${p.kind}`+(p.target==="all"?" (전체)":` · ${p.target}`);
+let cur=0;
+
+$("ref").textContent="기준: "+D.files[0].label+(D.files.length>1?" · Δ%는 기준 파일 대비 변화율입니다.":"");
+if(D.notes.length){$("notes").append(el("h2","확인할 점"));const u=el("ul");D.notes.forEach(n=>u.append(el("li",n)));$("notes").append(u)}
+D.freqs.forEach((f,i)=>$("freq").append(new Option(f.label,i)));
+$("net").append(new Option("전체 net",""));
+[...new Set(D.paths.map(p=>p.net))].forEach(n=>$("net").append(new Option(n,n)));
+
+function drawTable(){
+  const t=$("table"),fi=+$("freq").value;t.replaceChildren();
+  const h1=el("tr"),h2=el("tr");
+  for(const x of["Net","경로","대상"]){const h=el("th",x,"t");h.rowSpan=2;h1.append(h)}
+  for(const x of["L (pH)","R (mΩ)"]){const h=el("th",x);h.colSpan=D.files.length;h1.append(h);D.files.forEach(f=>h2.append(el("th",f.label)))}
+  t.append(h1,h2);
+  const vis=D.paths.map((p,i)=>[p,i]).filter(([p])=>(!$("net").value||p.net===$("net").value)&&(!$("kind").value||p.kind===$("kind").value)&&(!$("scope").value||p.target==="all"));
+  if(vis.length&&!vis.some(([,i])=>i===cur)){cur=vis[0][1];drawCharts()}
+  for(const[p,i]of vis){
+    const r=el("tr",null,i===cur?"on":"");r.append(el("td",p.net,"t"));
+    const c=el("td",null,"t"),b=el("button","bump-to-"+p.kind);b.onclick=()=>{cur=i;drawTable();drawCharts()};c.append(b);
+    r.append(c,el("td",p.target==="all"?"전체":p.target,"t"));
+    for(const q of[p.lAt,p.rAt])q.forEach((a,k)=>{
+      const v=a[fi],ref=q[0][fi],d=el("td",num(v));
+      if(k&&v!=null&&ref>0){const x=(v/ref-1)*100;d.append(el("small",(x>=0?"+":"")+x.toFixed(1)+"%"))}
+      r.append(d)});
+    t.append(r)}
+  if(!vis.length){const r=el("tr"),d=el("td","조건에 맞는 경로가 없습니다.","t");d.colSpan=3+2*D.files.length;r.append(d);t.append(r)}
+}
+function ticks(lo,hi,log){
+  const o=[];
+  if(log){for(let e=Math.floor(Math.log10(lo));e<=Math.ceil(Math.log10(hi));e++){const v=10**e;if(v>=lo*.999&&v<=hi*1.001)o.push(v)}
+    if(o.length>1)return o;o.length=0}
+  const raw=(hi-lo)/5,m=10**Math.floor(Math.log10(raw)),s=[1,2,5,10].map(k=>k*m).find(k=>k>=raw);
+  for(let v=Math.ceil(lo/s)*s;v<=hi+s*1e-6;v+=s)o.push(+v.toPrecision(10));return o}
+function chart(id){
+  const box=$(id),p=D.paths[cur],W=580,H=320,L=62,R=28,T=12,B=40;box.replaceChildren();
+  const pts=p[id].map((a,k)=>a.map((y,i)=>[D.files[k].freq[i],y]));
+  const good=pts.flat().filter(q=>q[1]>0);
+  if(!good.length){box.append(el("p","표시할 양수 값이 없습니다."));return}
+  let x0=Infinity,x1=0,y0=Infinity,y1=0;
+  for(const F of D.files){x0=Math.min(x0,F.freq[0]);x1=Math.max(x1,F.freq.at(-1))}
+  for(const[,y]of good){y0=Math.min(y0,y);y1=Math.max(y1,y)}
+  const log=y1/y0>20;if(x0===x1){x0/=2;x1*=2}
+  if(log){y0*=.8;y1*=1.25}else{const g=(y1-y0)*.1||y1*.1;y0=Math.max(0,y0-g);y1+=g}
+  const X=f=>L+Math.log(f/x0)/Math.log(x1/x0)*(W-L-R),Y=v=>H-B-(log?Math.log(v/y0)/Math.log(y1/y0):(v-y0)/(y1-y0))*(H-T-B);
+  const s=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img",tabindex:0,"aria-label":`${title(p)} ${id.toUpperCase()} 주파수 그래프. 좌우 화살표로 값을 읽습니다.`});
+  for(const v of ticks(y0,y1,log)){s.append(sv("line",{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:"var(--line)"}),sv("text",{x:L-8,y:Y(v)+4,"text-anchor":"end"},num(v)))}
+  for(const f of ticks(x0,x1,true))s.append(sv("text",{x:X(f),y:H-B+18,"text-anchor":"middle"},hz(f)));
+  s.append(sv("text",{x:(L+W-R)/2,y:H-4,"text-anchor":"middle"},"주파수"+(log?" · 세로축 log":"")));
+  pts.forEach((a,k)=>{let d="",pen=false;for(const[x,y]of a){if(y>0){d+=(pen?"L":"M")+X(x).toFixed(1)+" "+Y(y).toFixed(1);pen=true}else pen=false}
+    s.append(sv("path",{d,fill:"none",stroke:color(k),"stroke-width":2,"stroke-linejoin":"round"}))});
+  const hair=sv("line",{y1:T,y2:H-B,stroke:"var(--ink2)",visibility:"hidden"});s.append(hair);
+  const tip=el("div",null,"tip");tip.hidden=true;box.append(s,tip);
+  const grid=[...new Set(D.files.flatMap(f=>f.freq))].sort((a,b)=>a-b);let at=0;
+  const near=(a,f)=>{let b=0;a.forEach((x,i)=>{if(Math.abs(Math.log(x/f))<Math.abs(Math.log(a[b]/f)))b=i});return b};
+  function show(i){at=Math.max(0,Math.min(grid.length-1,i));const f=grid[at],x=X(f);
+    hair.setAttribute("x1",x);hair.setAttribute("x2",x);hair.setAttribute("visibility","visible");
+    tip.replaceChildren(el("div",hz(f)));
+    D.files.forEach((F,k)=>{const j=near(F.freq,f),r=el("div"),key=el("i",null,"key");key.style.background=color(k);
+      const off=Math.abs(F.freq[j]/f-1)>1e-6;r.append(key,el("strong",num(p[id][k][j])),el("span"," "+F.label+(off?` @ ${hz(F.freq[j])}`:"")));tip.append(r)});
+    tip.hidden=false;const right=x>W/2;tip.style.left=right?"auto":x/W*100+2+"%";tip.style.right=right?100-x/W*100+2+"%":"auto"}
+  function hide(){tip.hidden=true;hair.setAttribute("visibility","hidden")}
+  s.onpointermove=e=>{const b=s.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*W;show(near(grid,x0*Math.pow(x1/x0,(x-L)/(W-L-R))))};
+  s.onpointerleave=hide;s.onblur=hide;s.onfocus=()=>{if(s.matches(":focus-visible"))show(at)};
+  s.onkeydown=e=>{const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){e.preventDefault();show(at+d)}};
+}
+function drawCharts(){$("pathTitle").textContent=title(D.paths[cur]);chart("l");chart("r")}
+D.files.forEach((f,k)=>{const s=el("span"),i=el("i",null,"key");i.style.background=color(k);s.append(i,f.label);$("legend").append(s)});
+const pr=(tag,c)=>{const r=el("tr");c.forEach(x=>r.append(el(tag,x,"t")));$("ports").append(r)};
+pr("th",["Port","이름","종류","Net"]);D.ports.forEach(p=>pr("td",p));
+for(const i of["freq","net","kind","scope"])$(i).onchange=drawTable;
+drawTable();drawCharts();
+</script>
+</body>
+</html>
