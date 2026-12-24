@@ -13,8 +13,9 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .config import Config
+from .config import PRBS, VA_CUSTOM, Config
 from .eye import CaseResult, EyePicture, picture
+from .pattern import base_bits, describe, lane_bits, seeds
 
 Results = Dict[Tuple[float, float], CaseResult]
 
@@ -114,8 +115,10 @@ def setup_text(cfg: Config) -> str:
         ("Signal", (
             ("Data rate", cfg.data_rate_mtps, "MT/s"), ("UI", round(cfg.ui * 1e12, 3), ps), ("VDDQ", cfg.vddq, v),
             ("Rise / fall time 0-100 %", cfg.ramp_ps, ps),
-            ("Source slew rate", round(cfg.vddq / cfg.ramp_ps * 1e3, 4), "V/ns"), ("Pattern V", cfg.pattern))
-         + ((("Custom bits", "".join(cfg.custom_bits.split())),) if cfg.pattern == "custom" else ())),
+            ("Source slew rate", round(cfg.vddq / cfg.ramp_ps * 1e3, 4), "V/ns"), ("Pattern", describe(cfg)),
+            ("Bits per DQ", lane_bits(cfg).shape[1]))
+         + (tuple((f"DQ{i} seed", x) for i, x in enumerate(seeds(cfg))) if cfg.pattern == PRBS else ())
+         + ((("Custom bits", "".join(map(str, base_bits(cfg)))),) if cfg.pattern == VA_CUSTOM else ())),
         ("IN (TX) and OUT (RX)", (
             ("TX R", cfg.tx_r, ohm), ("TX C", cfg.tx_c_pf, pf), ("RX R to VSS (LTT)", cfg.rx_r, ohm),
             ("RX C", cfg.rx_c_pf, pf))),
@@ -123,7 +126,7 @@ def setup_text(cfg: Config) -> str:
             ("Eye height", cfg.eye_height_mv, mv),
             ("Vref sweep", f"{cfg.vref_start:g} to {cfg.vref_stop:g} V in {cfg.vref_step_mv:g} mV steps"),
             ("Target eye width", *((cfg.target_ew_ps, ps) if cfg.target_ew_ps else ("none",))),
-            ("Bits skipped per slot", cfg.skip_bits))),
+            ("Bits skipped at the start", cfg.skip_bits))),
         ("Simulation", (
             ("Command", cfg.command), ("CPUs per run", cfg.cpu), ("Runs at once", cfg.parallel),
             ("Time limit per run", *((cfg.timeout_min, "min") if cfg.timeout_min else ("none",))),
@@ -236,7 +239,7 @@ def write_html(cfg: Config, results: Results, path: str, stopped=lambda: False) 
         "target": cfg.target_ew_ps, "saturated": SATURATED, "ui": cfg.ui * 1e12,
         "setup": [
             ["Signal", f"{cfg.data_rate_mtps:g} MT/s (UI {cfg.ui * 1e12:.1f} ps), VDDQ {cfg.vddq:g} V, "
-                       f"rise {cfg.ramp_ps:g} ps (0-100 %, {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns), {cfg.pattern}, {cfg.lanes} DQ"],
+                       f"rise {cfg.ramp_ps:g} ps (0-100 %, {cfg.vddq / cfg.ramp_ps * 1e3:.4g} V/ns), {describe(cfg)}, {cfg.lanes} DQ"],
             ["IN (TX)", f"{cfg.tx_r:g} Ω, {cfg.tx_c_pf:g} pF"],
             ["OUT (RX, LTT)", f"{cfg.rx_r:g} Ω to VSS // {cfg.rx_c_pf:g} pF"],
             ["Channel", f"IN - {order_text(cfg)} - OUT"],

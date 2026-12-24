@@ -31,7 +31,7 @@ Python 3.8 이상, `numpy`, Qt 바인딩 하나(PyQt5 / PyQt6 / PySide2 / PySide
 |---|---|
 | Stack | 1층 도체 두께 / 2층 유전체(trace 아래, trace 두께, trace 위) / 3층 도체 두께, Dk, Df, 도전율 |
 | Section 1, 2 | width, space, length. 2번 구간의 space, length는 `5:25:5`(시작:끝:간격)나 `5, 8, 12`처럼 입력 |
-| Signal | data rate, VDDQ, rise time(0-100 %, 일정한 slew rate), 패턴 V(PRBS7 / PRBS9 / 직접 입력) |
+| Signal | data rate, VDDQ, rise time(0-100 %, 일정한 slew rate), 패턴(PRBS / V/A 회전), PRBS 차수(7, 9, 10, 11, 13, 15) |
 | TX, RX | R과 C |
 | Eye | eye height, Vref 시작 / 끝 / 간격, 목표 eye width(PASS / FAIL, 0이면 안 씀) |
 | Run | 작업 폴더, 실행 명령, CPU 수, 동시 실행 수, 덱 옵션 |
@@ -57,6 +57,15 @@ chanxt TDR 탭과 같은 `primesim_sub -spice -cpu {cpu} -i {deck}`이 기본이
 * *Stop*은 여기서 띄운 명령만 끝냅니다. 이미 queue에 들어간 job은 직접 취소해야 합니다.
 
 ### 패턴
+
+* **PRBS, own seed per DQ** (기본): 모든 DQ가 같은 차수의 PRBS 한 주기를 보내되 seed(시작 위치)가 서로 다릅니다.
+  seed는 자동으로 정하고 *Pattern* 탭과 `setup.txt`에 나옵니다. 연속한 DQ 3개의 edge 조합은 모두 나오도록 골랐습니다.
+  나머지 7개가 동시에 반대로 움직이는 경우는 PRBS11 이하에서는 나오지 않습니다.
+* **V/A rotation**: 아래처럼 한 DQ만 V, 나머지는 모두 반전 A를 보냅니다. V는 PRBS나 직접 입력한 bit입니다.
+
+예전 설정 파일의 `prbs7`, `prbs9`, `custom`은 V/A rotation으로 읽습니다.
+패턴을 바꿔 같은 작업 폴더에서 RUN하면 전에 돌린 결과를 덮어씁니다. 둘 다 남기려면 작업 폴더를 나누세요.
+
 
 A는 V의 반전이고, T 하나는 V 패턴 전체입니다. T0 뒤로는 DQ가 하나씩 돌아가며 나머지 전부와 반대로 움직입니다.
 

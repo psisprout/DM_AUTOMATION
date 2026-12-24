@@ -10,10 +10,10 @@ from dataclasses import fields, replace
 import numpy as np
 
 from eyesweep import ads, cli, waves
-from eyesweep.config import Config, parse_list
+from eyesweep.config import PRBS, PRBS_ORDERS, VA_CUSTOM, VA_PRBS, Config, parse_list
 from eyesweep.deck import deck_text, delay, stop_time
 from eyesweep.eye import evaluate, widest
-from eyesweep.pattern import lane_bits, prbs, slots
+from eyesweep.pattern import lane_bits, prbs, seeds, slots, used_bits
 from eyesweep.report import setup_text
 from eyesweep.runner import Runner, load_waves
 
@@ -22,7 +22,7 @@ FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_spice.py")
 
 def fake_config(folder, style="hspice", **kw):
     base = dict(work_dir=folder, command=f'"{sys.executable}" "{FAKE}" {{deck}} {style}', s2_um="5,25",
-                l2_mm="5,40", pattern="custom", custom_bits="0010111011000101", samples_per_ui=32)
+                l2_mm="5,40", pattern=VA_CUSTOM, custom_bits="0010111011000101", samples_per_ui=32)
     base.update(kw)
     return Config(**base)
 
@@ -56,7 +56,7 @@ class Settings(unittest.TestCase):
 
     def test_problems(self):
         for kw in ({"ramp_ps": 400.0}, {"s2_um": "0"}, {"command": "x {nope}"}, {"tx_r": 0.0},
-                   {"pattern": "custom", "custom_bits": "000"}):
+                   {"pattern": VA_CUSTOM, "custom_bits": "000"}):
             self.assertTrue(Config(**kw).problems(), kw)
 
     def test_file(self):
@@ -75,14 +75,36 @@ class Pattern(unittest.TestCase):
         self.assertEqual(slots(4), ["VVAAA", "VAVAA", "VAAVA", "VAAAV"])
 
     def test_prbs(self):
-        for order in (7, 9):
+        for order in PRBS_ORDERS:
             seq = prbs(order)
             n = len(seq)
             words = {tuple((seq + seq)[i:i + order]) for i in range(n)}
             self.assertEqual((n, len(words)), (2 ** order - 1, 2 ** order - 1))
 
+    def test_prbs_with_a_seed_per_lane(self):
+        for order in PRBS_ORDERS:
+            cfg = Config(prbs_order=order, skip_bits=3)
+            bits, n = lane_bits(cfg), 2 ** order - 1
+            self.assertEqual((bits.shape, len(set(seeds(cfg)))), ((8, n), 8))
+            self.assertEqual(int(used_bits(cfg).sum()), n - 3)
+            for lane, seed in enumerate(seeds(cfg)):  # the same PRBS, started at the seed
+                self.assertEqual("".join(map(str, bits[lane, :order])), seed)
+                self.assertIn("".join(map(str, bits[lane])), "".join(map(str, prbs(order) * 2)))
+            for a in range(6):  # each lane's edge meets every pair of edges beside it
+                three = np.concatenate([bits[a:a + 3], np.roll(bits[a:a + 3], -1, axis=1)])
+                self.assertEqual(np.unique(three, axis=1).shape[1], 64)
+
+    def test_old_settings_keep_their_pattern(self):
+        with tempfile.TemporaryDirectory() as d:
+            for old, new in (("prbs7", (VA_PRBS, 7)), ("prbs9", (VA_PRBS, 9)), ("custom", (VA_CUSTOM, 7))):
+                path = os.path.join(d, "old.json")
+                with open(path, "w") as fh:
+                    fh.write('{"pattern": "%s", "custom_bits": "01"}' % old)
+                cfg = Config.load(path)
+                self.assertEqual((cfg.pattern, cfg.prbs_order), new)
+
     def test_each_lane_once_against_all(self):
-        cfg = Config()
+        cfg = Config(pattern=VA_PRBS)
         bits, n = lane_bits(cfg), 127
         self.assertEqual(bits.shape, (8, 9 * 127))
         for lane in range(8):
@@ -299,10 +321,13 @@ class Running(unittest.TestCase):
         self.assertIn("stops at", seen[-1][2])
 
     def test_setup_text_has_every_setting(self):
-        base = Config(pattern="custom", custom_bits="0101")
+        base = Config(pattern=VA_CUSTOM, custom_bits="0101")
         for f in fields(Config):
+            if f.name == "prbs_order":
+                self.assertNotEqual(setup_text(Config()), setup_text(Config(prbs_order=9)))
+                continue
             old = getattr(base, f.name)
-            new = {"pattern": "PRBS9", "planes": "pec", "direction": "fan-out at OUT", "custom_bits": "0110",
+            new = {"pattern": PRBS, "planes": "pec", "direction": "fan-out at OUT", "custom_bits": "0110",
                    "s2_um": "7", "l2_mm": "7"}.get(f.name, old + "x" if isinstance(old, str) else old + 1)
             self.assertNotEqual(setup_text(base), setup_text(replace(base, **{f.name: new})), f.name)
 

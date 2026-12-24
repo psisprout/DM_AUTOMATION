@@ -11,10 +11,10 @@ import traceback
 from dataclasses import replace
 
 from . import ads
-from .config import COMMANDS, DIRECTIONS, PATTERNS, PLANES, Config, case_name
+from .config import COMMANDS, DIRECTIONS, PATTERNS, PLANES, PRBS, PRBS_ORDERS, VA_CUSTOM, Config, case_name
 from .deck import deck_text
 from .eye import picture
-from .pattern import slots
+from .pattern import describe, lane_bits, seeds, slots
 from .qtcompat import QtCore, QtGui, QtWidgets
 from .report import METRICS, passes, ramp_colour, rgba, voltage_range, write_csv, write_eye_grid, write_html, write_matrix, write_setup
 from .runner import Runner, load_waves
@@ -50,8 +50,10 @@ FORM = (
         ("data_rate_mtps", "Data rate (MT/s)", ""),
         ("vddq", "VDDQ (V)", ""),
         ("ramp_ps", "Rise / fall time 0-100 % (ps)", "straight edge from 0 to VDDQ at the source, constant slew rate"),
-        ("pattern", "Pattern V", "A (the inverse) and the slots are made from it"),
-        ("custom_bits", "Custom bits", "0s and 1s, used when the pattern is custom"),
+        ("pattern", "Pattern", "PRBS: the same sequence on every DQ, each from its own seed; V/A rotation: "
+                               "each DQ in turn sends V while all others send its inverse A"),
+        ("prbs_order", "PRBS order", "7 = PRBS7, one period of 2^7 - 1 bits; one step up doubles the run time"),
+        ("custom_bits", "Custom bits", "0s and 1s, the V of the custom V/A rotation"),
     )),
     ("IN (TX) and OUT (RX, LTT: R to VSS)", (
         ("tx_r", "TX R (Ω)", "driver output resistance"),
@@ -64,7 +66,7 @@ FORM = (
         ("vref_start", "Vref start (V)", ""), ("vref_stop", "Vref stop (V)", ""),
         ("vref_step_mv", "Vref step (mV)", ""),
         ("target_ew_ps", "Target eye width (ps)", "pass / fail limit; 0 = none"),
-        ("skip_bits", "Bits skipped per slot", "0 = every bit counts; otherwise that many bits after each slot change are left out"),
+        ("skip_bits", "Bits skipped at the start", "0 = every bit counts; otherwise that many first bits of the PRBS, or of each V/A slot, are left out"),
     )),
     ("Run", (
         ("work_dir", "Work dir", ""),
@@ -76,7 +78,7 @@ FORM = (
         ("fsoptions", "Field solver options", "the .fsoptions line"),
     )),
 )
-CHOICES = {"pattern": PATTERNS, "planes": PLANES, "direction": DIRECTIONS}
+CHOICES = {"pattern": PATTERNS, "prbs_order": [str(n) for n in PRBS_ORDERS], "planes": PLANES, "direction": DIRECTIONS}
 
 
 def ticks(lo: float, hi: float, n: int):
@@ -542,7 +544,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh(self, *_args) -> None:
         if not hasattr(self, "info") or len(self.fields) < sum(len(r) for _, r in FORM):
             return
-        self.fields["custom_bits"].setEnabled(self.fields["pattern"].currentText() == "custom")
+        custom = self.fields["pattern"].currentText() == VA_CUSTOM
+        self.fields["custom_bits"].setEnabled(custom)
+        self.fields["prbs_order"].setEnabled(not custom)
         try:
             cfg = self.config()
             for name in ("w1_um", "s1_um", "direction"):
@@ -559,11 +563,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if not cfg.vref_start <= level / 2 <= cfg.vref_stop:
             text += " The middle of the swing is outside the Vref sweep."
         self.info.setText(text)
-        rows = slots(cfg.lanes)
-        self.pattern.setPlainText(
-            "One slot (T) is the whole pattern V; A is its inverse.\n\n"
-            + "       " + " ".join(f"T{k}" for k in range(len(rows[0]))) + "\n"
-            + "\n".join(f"DQ{i}    " + " ".join(f"{c} " for c in row) for i, row in enumerate(rows)))
+        bits = lane_bits(cfg)
+        head = f"{describe(cfg)}: {bits.shape[1]} bits, {bits.shape[1] * cfg.ui * 1e9:.4g} ns"
+        size = bits.shape[1] * cfg.samples_per_ui * 175 / 1e6  # bytes a printed row takes
+        head += f"\nThe simulator writes about {size:.0f} MB per run.\n\n"
+        if cfg.pattern == PRBS:
+            head += ("Every DQ sends the same PRBS from its own seed.\n\n       seed" + " " * max(cfg.prbs_order - 2, 1)
+                     + "first bits\n" + "\n".join(f"DQ{i}    {seed}  {''.join(map(str, row[:64]))}..."
+                                                  for i, (seed, row) in enumerate(zip(seeds(cfg), bits))))
+        else:
+            rows = slots(cfg.lanes)
+            head += ("One slot (T) is the whole pattern V; A is its inverse.\n\n"
+                     + "       " + " ".join(f"T{k}" for k in range(len(rows[0]))) + "\n"
+                     + "\n".join(f"DQ{i}    " + " ".join(f"{c} " for c in row) for i, row in enumerate(rows)))
+        self.pattern.setPlainText(head)
 
     def _checked(self):
         try:

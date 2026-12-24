@@ -11,7 +11,9 @@ COMMANDS = (
     "primesim_sub -spice -cpu {cpu} -i {deck}",  # what chanxt's TDR tab runs
     "hspice -mt {cpu} -i {deck} -o {base}",
 )
-PATTERNS = ("prbs7", "prbs9", "custom")
+PRBS, VA_PRBS, VA_CUSTOM = PATTERNS = ("PRBS, own seed per DQ", "V/A rotation, PRBS", "V/A rotation, custom")
+PRBS_ORDERS = (7, 9, 10, 11, 13, 15)
+_OLD_PATTERNS = {"prbs7": (VA_PRBS, 7), "prbs9": (VA_PRBS, 9), "custom": (VA_CUSTOM, 7)}
 PLANES = ("conductor", "pec")
 DIRECTIONS = ("fan-out at IN", "fan-out at OUT")
 
@@ -22,7 +24,8 @@ class Config:
     data_rate_mtps: float = 3600.0
     vddq: float = 1.2
     ramp_ps: float = 75.0  # 0-100 %, constant slew rate
-    pattern: str = "prbs7"
+    pattern: str = PRBS
+    prbs_order: int = 7
     custom_bits: str = ""
     # driver / receiver, LTT: the receiver's R goes to VSS
     tx_r: float = 37.5
@@ -177,6 +180,8 @@ class Config:
                 raw["ramp_ps"] = round(float(raw.pop("rise_ps")) / 0.8, 9)
             except (TypeError, ValueError):
                 raise ValueError("rise_ps is not a number")
+        if raw.get("pattern") in _OLD_PATTERNS and "prbs_order" not in raw:  # they were all V/A rotations
+            raw["pattern"], raw["prbs_order"] = _OLD_PATTERNS[raw["pattern"]]
         unknown = sorted(set(raw) - set(cls.__dataclass_fields__))
         if unknown:
             raise ValueError("unknown setting(s): " + ", ".join(unknown))
